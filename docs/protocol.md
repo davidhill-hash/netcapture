@@ -886,14 +886,17 @@ in three steps, each a bounded amount of work for the server:
    The blobs it may name are those no page's `refs` names and that are as old
    as it wants them to be. With `sweep`, a page answers the `409` below as soon
    as the mark is gone, so that a client does not read the rest of a project
-   for nothing.
+   for nothing, and a cursor belongs to that walk: one from any other is `400`.
+   The last page says `walked`, a string the client sends back as it is. A
+   page that has a `cursor` has none.
 3. **Remove.** `DELETE /api/captures?view=blobs&project={project}&sweep={sweep}`
    with a JSON body removes the blobs it names, at most 1,000 in a request. A
-   client with more sends more. `last: true` on the final request, with an
-   empty list when there is nothing to remove, takes the mark away:
+   client with more sends more. Each request carries the `walked` of the walk.
+   `last: true` on the final request, with an empty list when there is nothing
+   to remove, takes the mark away:
 
    ```json
-   { "digests": ["sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"], "last": true }
+   { "digests": ["sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"], "walked": "5f3a9c0e1b7d", "last": true }
    ```
 
    ```
@@ -911,7 +914,8 @@ in three steps, each a bounded amount of work for the server:
 - `project` is required: a sweep without one, or with one that is not a
   valid name, is `400`. There is no default project. So is a removal with a
   malformed `sweep`, without a list of digests, with a digest that is
-  malformed, or with more than 1,000.
+  malformed, or with more than 1,000, and one without the `walked` of this
+  sweep's walk, which removes nothing, whatever it names.
 - A sweep removes blobs of its project alone.
 - **A project that is written while a sweep runs is not swept.** Every
   [`POST /api/ingest`](#post-apiingest-upload) operation that can add a
@@ -955,9 +959,9 @@ in three steps, each a bounded amount of work for the server:
   lands before the blob is gone.
 - **The client chooses, and the server removes what it is told.** No request
   of a server's can tell whether a blob is referred to, which takes every
-  reference of the project: a server checks the mark, and that is all. A
-  client names a blob only after a whole walk made since it began the sweep,
-  and stops at a page that failed. How old a blob must be is the client's to
+  reference of the project: a server checks the mark, and that a whole walk
+  of this sweep was made (`walked`), and that is all. So a client names a blob
+  only from that walk, and stops at a page that failed. How old a blob must be is the client's to
   say too. A client that names a blob uploaded a moment ago can remove one
   that a recording has uploaded and not yet referred to, so it keeps a
   grace (`netcapture gc` keeps a day unless it is told otherwise). The grace

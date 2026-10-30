@@ -7,6 +7,15 @@
 // server would have to hold every digest of the project between requests,
 // and it has nowhere to hold them.
 //
+// What a server can still hold a client to is having made that walk. A sweep's
+// walk runs from its first page, as each cursor names the sweep, and its last
+// page says `walked`, a proof that only a server with the secret can make,
+// which each removal sends back (walkProof()). That costs no storage call,
+// and a removal with no walk behind it, as from a script with an old list, a
+// walk that stopped early or a client's mistake, removes nothing. It is not a
+// mark rewritten at the end of the walk: a write that removed the mark while
+// the last page was read would be undone by that rewrite.
+//
 // That leaves a sweep's one question the server can answer, and has to: was
 // anything written to the project since the walk began? A chunk stored behind
 // the walk's cursor, which refers to a blob the client is about to name, is
@@ -53,7 +62,7 @@
 //
 // Pure orchestration: the listing, the reads and the removal are the store's.
 
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 
 import { isDigest } from './blobs';
 import { readInOrder, StorageBusy } from './storage/shared';
@@ -95,17 +104,17 @@ interface WalkAt {
   at: string | null;
 }
 
-/** A cursor for a client to send back as it was sent, which names the project it belongs to. */
-function cursorFor(project: string | null, at: WalkAt): string {
-  return Buffer.from(JSON.stringify({ project, ...at })).toString('base64url');
+/** A cursor for a client to send back as it was sent, which names the project it belongs to, and the sweep whose walk it is. */
+function cursorFor(project: string | null, at: WalkAt, sweep: string | null = null): string {
+  return Buffer.from(JSON.stringify({ project, ...(sweep ? { sweep } : {}), ...at })).toString('base64url');
 }
 
 /**
  * Where a `cursor` parameter says a walk of `project` is, the start when
- * there is none, or null for one that view=blobs of this project did not
- * give, which the route refuses with 400.
+ * there is none, or null for one that view=blobs of this project, for this
+ * sweep or for none, did not give, which the route refuses with 400.
  */
-export function cursorOf(raw: string | null, project: string | null): WalkAt | null {
+export function cursorOf(raw: string | null, project: string | null, sweep: string | null = null): WalkAt | null {
   if (raw === null) return { walk: 'blobs', at: null };
   let value;
   try {
@@ -113,7 +122,7 @@ export function cursorOf(raw: string | null, project: string | null): WalkAt | n
   } catch {
     return null;
   }
-  const known = value?.project === project && (value?.walk === 'blobs' || (value?.walk === 'refs' && project !== null));
+  const known = value?.project === project && (value?.sweep ?? null) === sweep && (value?.walk === 'blobs' || (value?.walk === 'refs' && project !== null));
   return known && (value.at === null || typeof value.at === 'string') ? { walk: value.walk, at: value.at } : null;
 }
 
@@ -144,6 +153,8 @@ export interface BlobsPage {
   refs: string[];
   /** Where the next page begins; absent on the last. */
   cursor?: string;
+  /** On the last page of a sweep's walk, what its removals send back (walkProof()). */
+  walked?: string;
 }
 
 /**
@@ -152,7 +163,7 @@ export interface BlobsPage {
  * listed is listed itself. Bounded by BLOBS_PAGE and REFS_PAGE, whatever the
  * project holds. Removes nothing.
  */
-export async function blobsPage(store: CaptureStore, project: string, walk: WalkAt, limit: number): Promise<BlobsPage> {
+export async function blobsPage(store: CaptureStore, project: string, walk: WalkAt, limit: number, sweep: string | null = null): Promise<BlobsPage> {
   if (walk.walk === 'blobs') {
     const page = await store.blobPage(project, walk.at, Math.min(limit, BLOBS_PAGE));
     const now = Date.now();
@@ -161,7 +172,7 @@ export async function blobsPage(store: CaptureStore, project: string, walk: Walk
       blobs: page.blobs.map((blob) => ({ digest: blob.digest, bytes: blob.size, age: Math.max(0, Math.floor((now - blob.written) / 1000)) })),
       refs: [],
       // Past the last page of the blobs: the first of the references.
-      cursor: cursorFor(project, page.cursor === null ? { walk: 'refs', at: null } : { walk: 'blobs', at: page.cursor }),
+      cursor: cursorFor(project, page.cursor === null ? { walk: 'refs', at: null } : { walk: 'blobs', at: page.cursor }, sweep),
     };
   }
   const page = await store.refsPage(project, walk.at, Math.min(limit, REFS_PAGE), REFS_PAGE_BYTES);
@@ -171,7 +182,8 @@ export async function blobsPage(store: CaptureStore, project: string, walk: Walk
   for await (const digests of readInOrder(page.keys, (key) => store.readRefs(key), REFS_READS)) {
     for (const digest of digests ?? []) refs.add(digest);
   }
-  return { project, blobs: [], refs: [...refs], ...(page.cursor === null ? {} : { cursor: cursorFor(project, { walk: 'refs', at: page.cursor }) }) };
+  const end = sweep === null ? {} : { walked: walkProof(project, sweep) };
+  return { project, blobs: [], refs: [...refs], ...(page.cursor === null ? end : { cursor: cursorFor(project, { walk: 'refs', at: page.cursor }, sweep) }) };
 }
 
 /** A project's share of one page of view=blobs without a project: a client adds up a project's rows, which can span pages. */
@@ -197,13 +209,17 @@ export async function blobTotalsPage(store: CaptureStore, walk: WalkAt, limit: n
 /** A `sweep` parameter, an id beginSweep() made, or null for anything else, which the route refuses with 400. */
 export const sweepIdOf = (raw: string): string | null => (/^[0-9a-f]{32}$/.test(raw) ? raw : null);
 
-/** A removal's body: the blobs to remove, and whether it is the sweep's last. Null for anything else, which the route refuses with 400. */
-export function sweepBody(value: unknown): { digests: string[]; last: boolean } | null {
-  const body = value as { digests?: unknown; last?: unknown } | null;
+/** A removal's body: the blobs to remove, whether it is the sweep's last, and what the sweep's walk gave. Null for anything else, which the route refuses with 400. */
+export function sweepBody(value: unknown): { digests: string[]; last: boolean; walked: unknown } | null {
+  const body = value as { digests?: unknown; last?: unknown; walked?: unknown } | null;
   const digests = Array.isArray(body?.digests) ? body.digests : null;
   if (!digests || digests.length > SWEEP_BATCH || !digests.every(isDigest)) return null;
-  return { digests, last: body?.last === true };
+  return { digests, last: body?.last === true, walked: body?.walked };
 }
+
+/** What the last page of a sweep's walk says, and a removal of the sweep sends back: that the whole walk was made, as only a server can say. */
+export const walkProof = (project: string, sweep: string): string =>
+  createHmac('sha256', process.env.NETCAPTURE_SECRET ?? '').update(`netcapture-sweep-walked\n${project}\n${sweep}`).digest('hex');
 
 /** Begins a sweep of a project: stores its mark, in place of any other's, and returns its id. */
 export async function beginSweep(store: CaptureStore, project: string): Promise<string> {

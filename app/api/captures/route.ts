@@ -22,6 +22,7 @@ import {
   sweepBody,
   sweepIdOf,
   sweepIntact,
+  walkProof,
   WRITTEN_RETRY_AFTER,
 } from '../../../lib/sweep';
 import { forgetCapture } from '../../../lib/view';
@@ -67,14 +68,14 @@ async function reportBlobs(params: URLSearchParams): Promise<Response> {
   const named = params.has('project');
   const project = named ? safeName(params.get('project')) : null;
   if (named && !project) return refused('bad project');
-  const walk = cursorOf(params.get('cursor'), project);
-  if (!walk) return refused('bad cursor');
-  // The walk of a sweep: said as soon as it is known that it was for nothing.
   const sweep = params.has('sweep') ? sweepIdOf(params.get('sweep')!) : null;
   if (params.has('sweep') && (!sweep || !project)) return refused('bad sweep');
+  const walk = cursorOf(params.get('cursor'), project, sweep);
+  if (!walk) return refused('bad cursor');
   try {
+    // The walk of a sweep: said as soon as it is known that it was for nothing.
     if (sweep && project && !(await sweepIntact(store, project, sweep))) return writtenDuringSweep();
-    const page = project ? await blobsPage(store, project, walk, limit) : await blobTotalsPage(store, walk, limit);
+    const page = project ? await blobsPage(store, project, walk, limit, sweep) : await blobTotalsPage(store, walk, limit);
     return Response.json(page, { headers: RESPONSE_HEADERS });
   } catch (err) {
     return failed(err, 'blob report');
@@ -83,10 +84,10 @@ async function reportBlobs(params: URLSearchParams): Promise<Response> {
 
 /**
  * A sweep, one bounded request at a time (lib/sweep.ts). With no `sweep`, it
- * begins one: it stores the mark every operation that can add a reference removes, and
- * answers its id. With one, it removes the blobs the body names, which the
- * client found no capture refers to, if the mark is still there, or answers
- * 409 and removes nothing. The project is never a default: a sweep removes
+ * begins one: it stores the mark every operation that can add a reference
+ * removes, and answers its id. With one, it removes the blobs the body names,
+ * which the client found no capture refers to in a whole walk of the sweep,
+ * if the mark is still there, or answers 409 and removes nothing. The project is never a default: a sweep removes
  * blobs, of the project it names.
  */
 async function sweep(req: Request, params: URLSearchParams): Promise<Response> {
@@ -98,6 +99,7 @@ async function sweep(req: Request, params: URLSearchParams): Promise<Response> {
     if (!id) return refused('bad sweep');
     const body = sweepBody(await req.json().catch(() => null));
     if (!body) return refused(`a removal needs digests, a list of at most ${SWEEP_BATCH} sha256 digests`);
+    if (body.walked !== walkProof(project, id)) return refused("a removal needs the `walked` that the last page of its sweep's walk gave");
     const removed = await removeSwept(store, project, id, body.digests, body.last);
     return removed ? Response.json({ ok: true, removed }, { headers: RESPONSE_HEADERS }) : writtenDuringSweep();
   } catch (err) {

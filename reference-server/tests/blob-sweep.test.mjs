@@ -96,6 +96,8 @@ const content = (name, size = 2000) => utf8(`${name} ${RUN} `.padEnd(size, name.
 
 function client(base) {
   const headers = { 'x-netcapture-secret': SECRET };
+  /** What the last page of each sweep's walk gave, by sweep, which a removal sends back. */
+  const proofs = new Map();
   const ingest = async (payload) => {
     const res = await fetch(`${base}/api/ingest`, {
       method: 'POST',
@@ -151,7 +153,11 @@ function client(base) {
       res = await page(query, pages.at(-1)?.cursor);
       if (res.status !== 200) return { ...res, pages };
       pages.push(res.body);
-      if (!res.body.cursor) return { ...res, pages };
+      if (!res.body.cursor) {
+        const sweepId = /&sweep=([^&]+)/.exec(query)?.[1];
+        if (sweepId) proofs.set(sweepId, res.body.walked);
+        return { ...res, pages };
+      }
       await gap?.();
     }
   };
@@ -195,7 +201,9 @@ function client(base) {
     return { ...walked, body: { projects: [...rows.values()].sort((a, b) => (a.project < b.project ? -1 : 1)) } };
   };
   const begin = (project) => call('DELETE', `view=blobs&project=${project}`);
-  const removal = (project, id, digests, last) => call('DELETE', `view=blobs&project=${project}&sweep=${id}`, { digests, ...(last ? { last } : {}) });
+  /** One removal, with what the sweep's walk gave, unless `walked` says otherwise. */
+  const removal = (project, id, digests, last, walked = proofs.get(id)) =>
+    call('DELETE', `view=blobs&project=${project}&sweep=${id}`, { digests, ...(last ? { last } : {}), ...(walked ? { walked } : {}) });
   /**
    * A whole sweep, as a client makes one: it begins, walks, and removes what
    * it chose, `batch` blobs a request. It stops at the first answer that is
@@ -422,6 +430,7 @@ async function featureChecks(label, base, dir, { events }) {
     const s3 = await api.sweep(P, 0);
     check(`${label}: a sweep with nothing to remove removes nothing`, () => assert.deepEqual(s3.body, { ok: true, removed: 0, bytes: 0, kept: 2, keptBytes: stored.r1 + stored.r2 }));
     const nothingNamed = await api.begin(P);
+    await api.report(P, 0, undefined, nothingNamed.body.sweep);
     const ghost = sha(utf8(`no such blob ${RUN}`));
     const notThere = await api.removal(P, nothingNamed.body.sweep, [ghost], true);
     check(`${label}: a removal says which of the blobs it names it removed`, () => assert.deepEqual(notThere.body, { ok: true, removed: [] }));
@@ -672,13 +681,16 @@ async function featureChecks(label, base, dir, { events }) {
       // A second sweep's mark replaces the first's, and the first stops.
       const { project: R, digest } = await chosenIn('second');
       const first = await api.begin(R);
+      await api.report(R, 0, undefined, first.body.sweep);
       const second = await api.begin(R);
+      await api.report(R, 0, undefined, second.body.sweep);
       const walkOfFirst = await api.page(`&project=${R}&sweep=${first.body.sweep}`);
       const stale = await api.removal(R, first.body.sweep, [digest], true);
       const stillThere = await api.have(R, [digest]);
-      // That `have` was an operation of the project, and ended the second too.
+      // That `have` ended the second too.
       const ended = await api.removal(R, second.body.sweep, [digest], true);
       const third = await api.begin(R);
+      await api.report(R, 0, undefined, third.body.sweep);
       const removed = await api.removal(R, third.body.sweep, [digest], true);
       const left = await readdir(join(dir, 'blobs', R)).catch((err) => (err.code === 'ENOENT' ? null : err.code));
       check(`${label}: a sweep another sweep's mark replaced answers 409 to its walk and to its removal, and removes nothing`, () => {
@@ -691,6 +703,42 @@ async function featureChecks(label, base, dir, { events }) {
         assert.deepEqual(removed.body, { ok: true, removed: [digest] });
         assert.equal(left, null, JSON.stringify(left));
       });
+    }
+
+    {
+      // Which blobs nothing refers to is the client's to find out, by a walk,
+      // and what a server can hold it to is having made one: a removal with
+      // none behind it, of a blob a capture refers to, removes nothing.
+      const { project: R, digest, bytes } = await chosenIn('walked');
+      await api.start(R, '20261028T150500Z-walked');
+      await api.chunk(R, '20261028T150500Z-walked', 1, [entry(0, digest, bytes.length)]);
+      const { sweep: unwalked } = (await api.begin(R)).body;
+      const before = await api.removal(R, unwalked, [digest], true);
+      const part = await api.page(`&project=${R}&sweep=${unwalked}&limit=1`);
+      const partWay = await api.removal(R, unwalked, [digest], true, part.body.walked ?? null);
+      await api.report(R, 0, undefined, unwalked);
+      const { sweep: other } = (await api.begin(R)).body;
+      const walkedOther = await api.removal(R, other, [digest], true, (await api.report(R, 0, undefined, unwalked)).body.walked);
+      const present = await api.have(R, [digest]);
+      const plain = await api.walk(`&project=${R}`);
+      const cursor = plain.pages.at(-2).cursor;
+      const { sweep: joined } = (await api.begin(R)).body;
+      const offWalk = await api.page(`&project=${R}&sweep=${joined}`, cursor);
+      const whole = await api.report(R, 0, undefined, joined);
+      check(`${label}: a removal with no walk behind it, or one that stopped part-way, is 400, and removes nothing`, () => {
+        assert.equal(before.status, 400, JSON.stringify(before.body));
+        assert.ok(part.body.cursor && !part.body.walked, JSON.stringify(part.body));
+        assert.equal(partWay.status, 400, JSON.stringify(partWay.body));
+        assert.notEqual(walkedOther.status, 200, JSON.stringify(walkedOther.body));
+        assert.deepEqual(present, []);
+      });
+      check(`${label}: a page of a sweep's walk from the cursor of any other walk is 400, and only the last page of a sweep's walk says it was walked`, () => {
+        assert.equal(offWalk.status, 400, JSON.stringify(offWalk.body));
+        assert.equal(plain.body.walked, undefined);
+        assert.equal(typeof whole.pages.at(-1).walked, 'string');
+        assert.ok(whole.pages.slice(0, -1).every((one) => one.walked === undefined));
+      });
+      await api.remove(R, '20261028T150500Z-walked');
     }
 
     {

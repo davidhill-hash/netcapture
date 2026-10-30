@@ -580,6 +580,15 @@ try {
     const bytes = typeof payload.text === 'string' ? Buffer.from(payload.text, 'utf8') : typeof payload.data === 'string' ? Buffer.from(payload.data, 'base64') : null;
     return bytes ? `sha256:${createHash('sha256').update(bytes).digest('hex')}` : payload.digest;
   };
+  /** What the last page of a whole walk of a sweep says. */
+  const walkOf = async (project, sweep, secret) => {
+    for (let cursor; ; ) {
+      const res = await fetch(`${reference.base}/api/captures?view=blobs&project=${project}&sweep=${sweep}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { headers: secret });
+      const page = await res.json();
+      if (!page.cursor) return page.walked;
+      cursor = page.cursor;
+    }
+  };
   /** The digest of no bytes: one of the two blobs the suite uploads, and a server keeps (KEPT_BLOBS). */
   const EMPTY = 'sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
   /** Every well-formed digest a chunk carries, wherever it is. */
@@ -689,7 +698,7 @@ try {
         '  FAIL view=blobs with a malformed cursor is 400',
         '  FAIL view=blobs with a limit of 0 is 400',
         '  FAIL view=blobs without a project lists every project that has blobs, in pages that add up',
-        '  FAIL a page of the walk of a stopped sweep is 409',
+        "  FAIL the last page of a sweep's walk says it was walked",
       ],
     ],
     [
@@ -709,14 +718,19 @@ try {
           if (method !== 'DELETE' || url.searchParams.get('view') !== 'blobs' || !url.searchParams.has('sweep')) return null;
           const secret = { 'x-netcapture-secret': headers['x-netcapture-secret'] ?? '' };
           const project = url.searchParams.get('project');
+          const body = JSON.parse(raw.toString() || '{}');
+          // What a removal with no walk behind it gets, this one's own checks' concern.
+          if (!body.walked || body.walked === 'zzzz-verify') return null;
           const begun = await (await fetch(`${reference.base}/api/captures?view=blobs&project=${project}`, { method: 'DELETE', headers: secret })).json();
-          const res = await fetch(`${reference.base}/api/captures?view=blobs&project=${project}&sweep=${begun.sweep}`, { method: 'DELETE', headers: secret, body: raw });
+          const walked = await walkOf(project, begun.sweep, secret);
+          const res = await fetch(`${reference.base}/api/captures?view=blobs&project=${project}&sweep=${begun.sweep}`, { method: 'DELETE', headers: secret, body: JSON.stringify({ ...body, walked }) });
           return [res.status, await res.json()];
         },
       },
       [
         '  FAIL a write to the project stops a sweep, whose removal is 409 with Retry-After and removes nothing',
         '  FAIL a sweep begun after another stops the first',
+        '  FAIL a removal of a blob the project lacks removes nothing else',
         '  FAIL a removal removes the blobs it names and no other, and says which',
       ],
     ],
@@ -753,14 +767,38 @@ try {
       [],
     ],
     [
+      // As a server does that treats a sweep as a list of blobs to remove, which
+      // would remove what a capture refers to on the word of any client.
+      'a server whose removal does not ask for a walk',
+      {
+        answer: async (method, url, raw, headers) => {
+          if (method !== 'DELETE' || url.searchParams.get('view') !== 'blobs' || !url.searchParams.has('sweep')) return null;
+          const secret = { 'x-netcapture-secret': headers['x-netcapture-secret'] ?? '' };
+          const project = url.searchParams.get('project');
+          const body = JSON.parse(raw.toString() || '{}');
+          if (body.walked) return null;
+          const res = await fetch(`${reference.base}${url.pathname}${url.search}`, { method: 'DELETE', headers: secret, body: JSON.stringify({ ...body, walked: await walkOf(project, url.searchParams.get('sweep'), secret) }) });
+          return [res.status, await res.json()];
+        },
+      },
+      // What it removed is gone for the checks that follow.
+      [
+        "  FAIL a removal without the walk's word for it is 400, and removes nothing, whatever it names",
+        '  FAIL a write to the project stops a sweep, whose removal is 409 with Retry-After and removes nothing',
+        '  FAIL a removal removes the blobs it names and no other, and says which',
+      ],
+    ],
+    [
       // As one that takes the walk of a sweep for any walk.
       'a server that does not answer a page of a stopped sweep with 409',
       {
         answer: async (method, url, raw, headers) => {
           if (method !== 'GET' || url.searchParams.get('view') !== 'blobs' || !url.searchParams.has('sweep')) return null;
+          const secret = { 'x-netcapture-secret': headers['x-netcapture-secret'] ?? '' };
+          if ((await fetch(`${reference.base}/api/captures${url.search}`, { headers: secret })).status !== 409) return null;
           const query = new URLSearchParams(url.search);
           query.delete('sweep');
-          const res = await fetch(`${reference.base}/api/captures?${query}`, { headers: { 'x-netcapture-secret': headers['x-netcapture-secret'] ?? '' } });
+          const res = await fetch(`${reference.base}/api/captures?${query}`, { headers: secret });
           return [res.status, await res.json()];
         },
       },
@@ -774,9 +812,9 @@ try {
           if (method !== 'DELETE' || url.searchParams.get('view') !== 'blobs' || !url.searchParams.has('sweep')) return null;
           const secret = { 'x-netcapture-secret': headers['x-netcapture-secret'] ?? '' };
           const project = url.searchParams.get('project');
-          const { digests, last } = JSON.parse(raw.toString() || '{}');
+          const { digests, last, walked } = JSON.parse(raw.toString() || '{}');
           const { blobs } = await (await fetch(`${reference.base}/api/captures?view=blobs&project=${project}`, { headers: secret })).json();
-          const body = JSON.stringify({ digests: digests?.length ? [...digests, ...blobs.map((blob) => blob.digest)] : digests, ...(last ? { last } : {}) });
+          const body = JSON.stringify({ digests: digests?.length ? [...digests, ...blobs.map((blob) => blob.digest)] : digests, walked, ...(last ? { last } : {}) });
           const res = await fetch(`${reference.base}${url.pathname}${url.search}`, { method: 'DELETE', headers: secret, body });
           return [res.status, await res.json()];
         },

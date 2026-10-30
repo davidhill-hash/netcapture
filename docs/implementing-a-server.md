@@ -66,7 +66,8 @@ text and as data, and a short text it reads back in the download,
 must refuse, the references a chunk counts, and references to blobs no one
 uploads, and, in a project of the run's own, `view=blobs`, a page at a time and
 with a `limit` of 1, and sweeps: that a write to the project stops one, with
-`409`, that a second sweep stops the first, what a removal refuses, and that
+`409`, that a second sweep stops the first, that a removal needs a whole walk,
+what else it refuses, and that
 it removes what it names and no other, and after the capture is deleted, the
 blob the capture referred to. Those it names are blobs the run uploaded,
 never another project's. It checks what a sweep removed with `have`.
@@ -200,7 +201,16 @@ blob say `hasBody` or `posted`, and `blob: true`.
 
 **Sweep only when asked, and never a project that is being written.** A
 sweep removes blobs a client names, after it has walked the project, and
-nothing else removes a blob: not deleting a capture, and not a timer. Every
+nothing else removes a blob: not deleting a capture, and not a timer. A server
+cannot tell what a whole project refers to in one request, but it can hold a
+client to having made the walk: put the sweep's id in the walk's cursors, so
+that a walk of a sweep runs from its first page, and say `walked` on its last
+page, as both servers here do with an HMAC of the project and the sweep's id
+under the secret, which costs no storage. Refuse a removal without it with
+`400`. Do not store that the walk ended by writing the mark again: a write that
+removed the mark while the last page was read would be undone. A store that can
+tell what is referred to in one query, as a database can, should say so as
+well: see the `NOT EXISTS` below. Every
 request of it, like every request you serve, does a bounded amount of work,
 however much the project holds. Answer `view=blobs` a page at a time: at most
 a listing's worth of blobs, or one listing of the project's objects and a

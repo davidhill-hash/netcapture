@@ -29,7 +29,7 @@
 // its handshake names no viewOrigin. `netcapture snapshot` reads a snapshot
 // from it all the same, as a folder.
 
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, open, readFile, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -717,7 +717,13 @@ const blobHeaders = (hex) => ({
 // it walks every project that has blobs, a project whose captures are all
 // deleted included. A sweep is a series of requests that a client drives:
 // DELETE with view=blobs begins one, and DELETE with a `sweep` id removes
-// the blobs the body names. Deleting a capture never starts one.
+// the blobs the body names. Deleting a capture never starts one. It is the
+// client that says which blobs no capture refers to, and what a server can
+// hold it to is having made the walk: a walk of a sweep runs from its first
+// page, as each cursor names the sweep, and its last page says `walked`, which
+// each removal sends back. That is a value only a server with the secret can
+// make, so it costs no storage, and a removal with no walk behind it removes
+// nothing.
 //
 // A chunk stored behind the walk's cursor, which refers to a blob the client
 // is about to name, is seen by no walk. So a sweep begins by storing a mark,
@@ -787,11 +793,14 @@ function operationBegins(project) {
   };
 }
 
+/** What the last page of a sweep's walk says, and a removal of the sweep sends back: that the whole walk was made, as only a server can say. */
+const walkProof = (project, sweep) => createHmac('sha256', SECRET).update(`netcapture-sweep-walked\n${project}\n${sweep}`).digest('hex');
+
 /** A removal's body: the blobs to remove, and whether it is the sweep's last, or null for anything else. */
 function sweepBody(value) {
   const digests = Array.isArray(value?.digests) ? value.digests : null;
   if (!digests || digests.length > SWEEP_BATCH || !digests.every((digest) => typeof digest === 'string' && DIGEST.test(digest))) return null;
-  return { digests, last: value.last === true };
+  return { digests, last: value.last === true, walked: value.walked };
 }
 
 /**
@@ -882,11 +891,11 @@ const statOf = (path) =>
     throw err;
   });
 
-/** A cursor for a client to send back as it was sent, which names the project it belongs to. */
-const cursorFor = (project, walk, at) => Buffer.from(JSON.stringify({ project, walk, at })).toString('base64url');
+/** A cursor for a client to send back as it was sent, which names the project it belongs to, and the sweep whose walk it is. */
+const cursorFor = (project, walk, at, sweep = null) => Buffer.from(JSON.stringify({ project, ...(sweep ? { sweep } : {}), walk, at })).toString('base64url');
 
-/** Where a `cursor` parameter says a walk of `project` is, the start when there is none, or null for one this view did not give. */
-function cursorOf(raw, project) {
+/** Where a `cursor` parameter says a walk of `project` is, the start when there is none, or null for one this view, of this sweep or of none, did not give. */
+function cursorOf(raw, project, sweep = null) {
   if (raw === null) return { walk: 'blobs', at: [] };
   let value;
   try {
@@ -894,7 +903,7 @@ function cursorOf(raw, project) {
   } catch {
     return null;
   }
-  const known = value?.project === project && (value?.walk === 'blobs' || (value?.walk === 'refs' && project !== null));
+  const known = value?.project === project && (value?.sweep ?? null) === sweep && (value?.walk === 'blobs' || (value?.walk === 'refs' && project !== null));
   return known && Array.isArray(value.at) && value.at.every((name) => typeof name === 'string') ? { walk: value.walk, at: value.at } : null;
 }
 
@@ -947,7 +956,7 @@ async function refsPage(project, after, limit) {
  * walked is walked itself. Bounded by BLOBS_PAGE and REFS_PAGE, whatever the
  * project holds. Removes nothing.
  */
-async function blobsView(project, walk, limit) {
+async function blobsView(project, walk, limit, sweep = null) {
   if (walk.walk === 'blobs') {
     const { blobs, next } = await blobPage(project, walk.at, Math.min(limit, BLOBS_PAGE));
     const now = Date.now();
@@ -956,7 +965,7 @@ async function blobsView(project, walk, limit) {
       blobs: blobs.map((blob) => ({ digest: blob.digest, bytes: blob.size, age: Math.max(0, Math.floor((now - blob.written) / 1000)) })),
       refs: [],
       // Past the last page of the blobs: the first of the references.
-      cursor: next === null ? cursorFor(project, 'refs', []) : cursorFor(project, 'blobs', next),
+      cursor: next === null ? cursorFor(project, 'refs', [], sweep) : cursorFor(project, 'blobs', next, sweep),
     };
   }
   const { paths, next } = await refsPage(project, walk.at, Math.min(limit, REFS_PAGE));
@@ -966,7 +975,8 @@ async function blobsView(project, walk, limit) {
     // A refs file gone when it is read belonged to a capture deleted since it was listed, whose references no longer count.
     for (const digests of read) for (const digest of digests ?? []) refs.add(digest);
   }
-  return { project, blobs: [], refs: [...refs], ...(next === null ? {} : { cursor: cursorFor(project, 'refs', next) }) };
+  const end = sweep === null ? {} : { walked: walkProof(project, sweep) };
+  return { project, blobs: [], refs: [...refs], ...(next === null ? end : { cursor: cursorFor(project, 'refs', next, sweep) }) };
 }
 
 /** One page of every project's blobs, as what it found of each, in order by name: a client adds up a project's rows, which can span pages. */
@@ -1719,14 +1729,12 @@ async function listRoute(req, res, url) {
     const named = url.searchParams.has('project');
     const project = named ? safeName(url.searchParams.get('project')) : null;
     if (named && !project) return json(res, 400, { error: 'bad project' });
-    const walk = cursorOf(url.searchParams.get('cursor'), project);
+    if (sweepId !== null && (!project || !SWEEP_ID.test(sweepId))) return json(res, 400, { error: 'bad sweep' });
+    const walk = cursorOf(url.searchParams.get('cursor'), project, sweepId);
     if (!walk) return json(res, 400, { error: 'bad cursor' });
     // The walk of a sweep: said as soon as it is known that it was for nothing.
-    if (sweepId !== null) {
-      if (!project || !SWEEP_ID.test(sweepId)) return json(res, 400, { error: 'bad sweep' });
-      if (!(await sweepIntact(project, sweepId))) return written();
-    }
-    return json(res, 200, project ? await blobsView(project, walk, limit) : await blobTotalsView(walk, limit));
+    if (sweepId !== null && !(await sweepIntact(project, sweepId))) return written();
+    return json(res, 200, project ? await blobsView(project, walk, limit, sweepId) : await blobTotalsView(walk, limit));
   }
   if (BLOBS && url.searchParams.get('view') === 'blobs' && req.method === 'DELETE') {
     // Never a default project: a sweep removes blobs, of the project it names.
@@ -1736,6 +1744,7 @@ async function listRoute(req, res, url) {
     if (!SWEEP_ID.test(sweepId)) return json(res, 400, { error: 'bad sweep' });
     const body = sweepBody(await readPayload(req).catch(() => null));
     if (!body) return json(res, 400, { error: `a removal needs digests, a list of at most ${SWEEP_BATCH} sha256 digests` });
+    if (body.walked !== walkProof(project, sweepId)) return json(res, 400, { error: "a removal needs the `walked` that the last page of its sweep's walk gave" });
     const removed = await removeSwept(project, sweepId, body.digests, body.last);
     return removed ? json(res, 200, { ok: true, removed }) : written();
   }

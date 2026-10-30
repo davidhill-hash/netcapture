@@ -434,7 +434,7 @@ try {
       }
       if (method !== 'GET' || !isBlobs(url)) return null;
       return url.searchParams.has('cursor')
-        ? [200, {}, { project: 'acme-shop', blobs: [{ digest: A, bytes: 10, age: 9 * DAY }, { digest: B, bytes: 20, age: 9 * DAY }], refs: [] }]
+        ? [200, {}, { project: 'acme-shop', blobs: [{ digest: A, bytes: 10, age: 9 * DAY }, { digest: B, bytes: 20, age: 9 * DAY }], refs: [], walked: 'whole' }]
         : [200, {}, { project: 'acme-shop', blobs: [], refs: [A], cursor: 'next' }];
     });
     try {
@@ -446,6 +446,22 @@ try {
       });
     } finally {
       await reordered.close();
+    }
+
+    // A walk that does not end by saying so has not shown that it is whole.
+    const unproved = await proxy(server.base, async (method, url) => {
+      if (method === 'DELETE' && isBlobs(url) && !url.searchParams.has('sweep')) return [200, {}, { ok: true, sweep: 'a'.repeat(32) }];
+      return method === 'GET' && isBlobs(url) ? [200, {}, { project: 'acme-shop', blobs: [{ digest: A, bytes: 10, age: 9 * DAY }], refs: [] }] : null;
+    });
+    try {
+      const swept = await run(unproved.base, 'gc', '--project', 'acme-shop');
+      check('a server whose walk of a sweep never says it was walked is left, with nothing removed', () => {
+        assert.equal(swept.code, 1);
+        assert.match(swept.stderr, /^the last page of the server's walk of a sweep does not say it was walked/);
+        assert.ok(!unproved.log.includes('DELETE blobs sweep'), unproved.log.join(', '));
+      });
+    } finally {
+      await unproved.close();
     }
   }
 

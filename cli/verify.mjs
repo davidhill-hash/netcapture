@@ -273,6 +273,24 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     }
   };
 
+  /**
+   * Every page of a walk of view=blobs, `query` after the view: the pages, and
+   * the answer that ended it, the last page's or the first that was no page.
+   * A server whose cursors never end stops at 1,000.
+   */
+  const walk = async (query) => {
+    const pages = [];
+    for (;;) {
+      const cursor = pages.at(-1)?.cursor;
+      const [res, body] = await api(`/api/captures?view=blobs${query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+      if (res.status !== 200 || typeof body !== 'object' || body === null) return { res, body, pages };
+      pages.push(body);
+      if (typeof body.cursor !== 'string' || pages.length >= 1000) return { res, body, pages };
+    }
+  };
+  /** What the last page of a whole walk of a sweep of SWEPT says, which its removals send back. */
+  const walkedBy = async (id) => (await walk(`&project=${SWEPT}&sweep=${encodeURIComponent(id)}`)).body?.walked;
+
   // The entries of the main capture's first two chunks, as sent, for the
   // sections that read them back as stored.
   const SEQ1 = [
@@ -1323,21 +1341,6 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     await swept({ op: 'start', label: 'verify' });
     await swept({ op: 'chunk', seq: 1, pages: [], entries: [referring(11, ref(KEEP_DIGEST, { size: Buffer.byteLength(KEEP), mimeType: 'text/plain' }))] });
     const missingIn = async (digests) => (await swept({ op: 'have', digests }))[1]?.missing;
-    /**
-     * Every page of a walk of view=blobs, `query` after the view: the
-     * pages, and the answer that ended it, the last page's or the first
-     * that was no page. A server whose cursors never end stops at 1,000.
-     */
-    const walk = async (query) => {
-      const pages = [];
-      for (;;) {
-        const cursor = pages.at(-1)?.cursor;
-        const [res, body] = await api(`/api/captures?view=blobs${query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
-        if (res.status !== 200 || typeof body !== 'object' || body === null) return { res, body, pages };
-        pages.push(body);
-        if (typeof body.cursor !== 'string' || pages.length >= 1000) return { res, body, pages };
-      }
-    };
     const size = (n) => Number.isSafeInteger(n) && n >= 0;
 
     const rowsOf = (pages) => pages.flatMap((page) => (Array.isArray(page.blobs) ? page.blobs : []));
@@ -1379,7 +1382,7 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     // The sweeps, in the steps a client takes: begin, which leaves a mark that
     // whatever can add a reference removes; the walk; and removals of the
     // digests it names. Those it names are the run's own.
-    const removal = (id, digests, last) => sweeping(`&sweep=${encodeURIComponent(id)}`, { digests, ...(last ? { last } : {}) });
+    const removal = (id, walked, digests, last) => sweeping(`&sweep=${encodeURIComponent(id)}`, { digests, walked, ...(last ? { last } : {}) });
     const [begun, begunBody] = await sweeping('');
     ok(
       'a sweep begins with an id',
@@ -1390,8 +1393,22 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       log('  skip  the sweeps: the server gave no id to sweep with');
       return;
     }
+    const proof = await walkedBy(begunBody.sweep);
+    ok("the last page of a sweep's walk says it was walked", typeof proof === 'string' && proof.length > 0, JSON.stringify(proof));
+    if (typeof proof !== 'string') {
+      log('  skip  the removals: the server gave nothing to remove with');
+      return;
+    }
+    const [unwalked, unwalkedBody] = await removal(begunBody.sweep, undefined, [KEEP_DIGEST, DROP_DIGEST], true);
+    const [wrongProof] = await removal(begunBody.sweep, 'zzzz-verify', [KEEP_DIGEST, DROP_DIGEST], true);
+    const afterUnwalked = await walk(`&project=${SWEPT}`);
+    ok(
+      "a removal without the walk's word for it is 400, and removes nothing, whatever it names",
+      unwalked.status === 400 && wrongProof.status === 400 && rowsOf(afterUnwalked.pages).length === 2,
+      `${unwalked.status} ${JSON.stringify(unwalkedBody).slice(0, 200)}; ${wrongProof.status}; ${rowsOf(afterUnwalked.pages).length} blobs left`,
+    );
     await missingIn([]);
-    const [stopped, stoppedBody] = await removal(begunBody.sweep, [DROP_DIGEST], true);
+    const [stopped, stoppedBody] = await removal(begunBody.sweep, proof, [DROP_DIGEST], true);
     const [stoppedWalk] = await api(`/api/captures?view=blobs&project=${SWEPT}&sweep=${encodeURIComponent(begunBody.sweep)}`);
     const afterStopped = await missingIn([KEEP_DIGEST, DROP_DIGEST]);
     ok(
@@ -1402,22 +1419,24 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     ok('a page of the walk of a stopped sweep is 409', stoppedWalk.status === 409, stoppedWalk.status);
 
     const [, firstBody] = await sweeping('');
+    const firstWalked = await walkedBy(firstBody.sweep ?? 'zzzz-verify');
     const [, secondBody] = await sweeping('');
-    const [replaced] = await removal(firstBody.sweep ?? 'zzzz-verify', [DROP_DIGEST], true);
+    const [replaced] = await removal(firstBody.sweep ?? 'zzzz-verify', firstWalked, [DROP_DIGEST], true);
     ok('a sweep begun after another stops the first', replaced.status === 409, replaced.status);
     const id = secondBody.sweep ?? 'zzzz-verify';
-    const [noList] = await sweeping(`&sweep=${encodeURIComponent(id)}`, { digests: 'all' });
+    const proved = await walkedBy(id);
+    const [noList] = await sweeping(`&sweep=${encodeURIComponent(id)}`, { digests: 'all', walked: proved });
     ok('a removal without a list of digests is 400', noList.status === 400, noList.status);
-    const [tooMany] = await removal(id, Array(1001).fill(DROP_DIGEST));
+    const [tooMany] = await removal(id, proved, Array(1001).fill(DROP_DIGEST));
     ok('a removal of more than 1,000 digests is 400', tooMany.status === 400, tooMany.status);
-    const [malformed] = await removal(id, ['sha256:zzzz']);
+    const [malformed] = await removal(id, proved, ['sha256:zzzz']);
     ok('a removal of a malformed digest is 400', malformed.status === 400, malformed.status);
     // `removed` says a digest is no longer stored, and a store whose delete
     // succeeds either way cannot tell whether it ever was, so it may list this one.
     const ghost = sha(`zzzz-verify ${RUN} never uploaded`);
-    const [absent, absentBody] = await removal(id, [ghost]);
+    const [absent, absentBody] = await removal(id, proved, [ghost]);
     ok('a removal of a blob the project lacks removes nothing else', absent.status === 200 && Array.isArray(absentBody.removed) && absentBody.removed.every((digest) => digest === ghost), `${absent.status} ${JSON.stringify(absentBody).slice(0, 200)}`);
-    const [removed, removedBody] = await removal(id, [DROP_DIGEST], true);
+    const [removed, removedBody] = await removal(id, proved, [DROP_DIGEST], true);
     const afterRemoval = await missingIn([KEEP_DIGEST, DROP_DIGEST]);
     ok(
       'a removal removes the blobs it names and no other, and says which',
@@ -1429,7 +1448,7 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     const afterDelete = refsOf((await walk(`&project=${SWEPT}`)).pages);
     ok("a capture's references are deleted with it", !afterDelete.includes(KEEP_DIGEST), JSON.stringify(afterDelete).slice(0, 200));
     const [, lastBody] = await sweeping('');
-    await removal(lastBody.sweep ?? 'zzzz-verify', [KEEP_DIGEST], true);
+    await removal(lastBody.sweep ?? 'zzzz-verify', await walkedBy(lastBody.sweep ?? 'zzzz-verify'), [KEEP_DIGEST], true);
     const emptied = await walk('');
     ok(
       'a project whose blobs a sweep removed is no longer in view=blobs',
@@ -1572,7 +1591,7 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     if (made.has(`${SWEPT}/${SWEPT_ID}`)) {
       await del(SWEPT, SWEPT_ID);
       const [, { sweep: id }] = await sweeping('').catch(() => [null, {}]);
-      if (id) await sweeping(`&sweep=${encodeURIComponent(id)}`, { digests: sweptDigests, last: true }).catch(() => {});
+      if (id) await sweeping(`&sweep=${encodeURIComponent(id)}`, { digests: sweptDigests, walked: await walkedBy(id).catch(() => undefined), last: true }).catch(() => {});
     }
     // Started again after its delete, a capture has none of its events.
     if (made.has(EVENTS_ID)) {

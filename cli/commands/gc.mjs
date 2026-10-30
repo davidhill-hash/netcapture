@@ -18,9 +18,9 @@
 //
 // A sweep is the same walk, between two steps of its own. First gc asks the
 // server to begin one, which leaves a mark that any write of a reference
-// removes; then it walks; then it names the blobs it found no capture refers
-// to, a batch at a time, and the server removes each batch only while the
-// mark is there. A project that is written meanwhile, as one that is being
+// removes; then it walks, and the walk's last page says so; then it names the
+// blobs it found no capture refers to, a batch at a time, with what that page
+// said, and the server removes each batch only while the mark is there. A project that is written meanwhile, as one that is being
 // recorded is, is not swept: gc then says when to retry, and what it had
 // removed by then, and exits 1, as for any sweep that did not happen.
 
@@ -111,16 +111,19 @@ async function* pages(client, query, stopped) {
 /**
  * What a project holds, from a whole walk: how many blobs and their stored
  * size, how many of them a capture refers to, and those none does, as
- * { digest, bytes, age }, age in seconds. The two lists are joined once both
- * are whole, so that a blob and a reference to it can come in any order.
+ * { digest, bytes, age }, age in seconds, and what the last page of a sweep's
+ * walk said. The two lists are joined once both are whole, so that a blob and
+ * a reference to it can come in any order.
  */
 async function walkProject(client, query, stopped) {
   const blobs = new Map();
   const referred = new Set();
+  let walked;
   for await (const page of pages(client, query, stopped)) {
     if (!Array.isArray(page?.blobs) || !Array.isArray(page?.refs)) fail("the server's answer to view=blobs is not a page of blobs");
     for (const blob of page.blobs) blobs.set(blob.digest, blob);
     for (const digest of page.refs) referred.add(digest);
+    walked = page.walked;
   }
   const unreferenced = [...blobs.values()].filter((blob) => !referred.has(blob.digest));
   return {
@@ -128,6 +131,7 @@ async function walkProject(client, query, stopped) {
     bytes: sum(blobs.values()),
     referenced: blobs.size - unreferenced.length,
     unreferenced,
+    walked,
   };
 }
 
@@ -162,12 +166,13 @@ async function sweep(client, project, keep) {
   if (typeof id !== 'string') fail("the server's answer to a sweep names no sweep");
   const sweeping = `${query}&sweep=${encodeURIComponent(id)}`;
   const report = await walkProject(client, sweeping, stopped);
+  if (typeof report.walked !== 'string') fail("the last page of the server's walk of a sweep does not say it was walked");
   const chosen = report.unreferenced.filter((blob) => blob.age >= keep).sort((a, b) => b.age - a.age);
   const sizes = new Map(chosen.map((blob) => [blob.digest, Number(blob.bytes) || 0]));
   for (let at = 0; at === 0 || at < chosen.length; at += SWEEP_BATCH) {
     const digests = chosen.slice(at, at + SWEEP_BATCH).map((blob) => blob.digest);
     const last = at + SWEEP_BATCH >= chosen.length;
-    const body = JSON.stringify({ digests, ...(last ? { last } : {}) });
+    const body = JSON.stringify({ digests, ...(last ? { last } : {}), walked: report.walked });
     const reply = await request(client, sweeping, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body }, stopped);
     const removed = Array.isArray(reply?.removed) ? reply.removed : [];
     done.removed += removed.length;

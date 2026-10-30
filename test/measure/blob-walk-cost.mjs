@@ -113,6 +113,7 @@ async function measure(label, base) {
   const referred = new Set();
   let cursor;
   let files = 0;
+  let walked;
   do {
     const [took, status, page] = await timed(base, `view=blobs&project=${PROJECT}&sweep=${begun.sweep}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
     if (status !== 200) throw new Error(`a page answered ${status}: ${JSON.stringify(page)}`);
@@ -121,12 +122,13 @@ async function measure(label, base) {
     for (const digest of page.refs) referred.add(digest);
     files += page.refs.length;
     cursor = page.cursor;
+    walked = page.walked;
   } while (cursor);
   const chosen = [...blobs.values()].filter((blob) => !referred.has(blob.digest)).map((blob) => blob.digest);
   const removals = [];
   for (let at = 0; at === 0 || at < chosen.length; at += 1000) {
     const last = at + 1000 >= chosen.length;
-    const [took, status, body] = await timed(base, `view=blobs&project=${PROJECT}&sweep=${begun.sweep}`, { method: 'DELETE', body: JSON.stringify({ digests: chosen.slice(at, at + 1000), last }) });
+    const [took, status, body] = await timed(base, `view=blobs&project=${PROJECT}&sweep=${begun.sweep}`, { method: 'DELETE', body: JSON.stringify({ digests: chosen.slice(at, at + 1000), last, walked }) });
     if (status !== 200) throw new Error(`a removal answered ${status}: ${JSON.stringify(body)}`);
     removals.push(took);
   }

@@ -143,10 +143,12 @@ project uses [Semantic Versioning](https://semver.org/).
   which no other listing shows. A sweep runs only when it is asked for:
   deleting a capture leaves its blobs, which other captures may refer to.
   `DELETE /api/captures?view=blobs&project=<p>` begins one, which stores a
-  mark for the project; the client walks the project, and
-  `DELETE /api/captures?view=blobs&project=<p>&sweep=<id>` with
-  `{"digests": [...], "last": true}` removes up to 1,000 of the blobs it found
-  no capture refers to and says which are gone. A chunk with references, a
+  mark for the project; the client walks the project, whose last page says
+  `walked`, and `DELETE /api/captures?view=blobs&project=<p>&sweep=<id>` with
+  `{"digests": [...], "walked": "...", "last": true}` removes up to 1,000 of the
+  blobs it found no capture refers to and says which are gone. A removal
+  without the `walked` of a whole walk of that sweep is `400`, and removes
+  nothing, as a walk of a sweep runs from its first page. A chunk with references, a
   blob and a `have` remove the mark, when they begin and, for the first two,
   again once they are stored, before the chunk is; a start, a finish and a
   chunk with no references add no reference, and make no call for a sweep. A
@@ -178,9 +180,9 @@ project uses [Semantic Versioning](https://semver.org/).
   them under `blobs`, in a project of the run's own, which it leaves with no
   blob (and on the filesystem with no directory, as a sweep there removes the
   directories it leaves empty): the pages, with a `limit` of 1 too, that a
-  write stops a sweep with `409`, that a second sweep stops the first, what a
-  removal refuses, and that it removes what it names and no other, each
-  checked with `have`.
+  write stops a sweep with `409`, that a second sweep stops the first, that a
+  removal needs a whole walk, what else it refuses, and that it removes what it
+  names and no other, each checked with `have`.
 - On a server with the `blobs` feature, `netcapture index` marks a request
   whose body the server keeps as a blob `(blob)`, `entry` and `get` give
   such bodies whole, as the server puts them back, and `netcapture search
