@@ -5925,16 +5925,18 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   const settled = async (cond) => {
     for (const deadline = Date.now() + 5000; !(await cond()) && Date.now() < deadline; ) await new Promise((resolve) => setTimeout(resolve, 5));
   };
-  for (let i = 0; i < (store.WRITE_ATTEMPTS ?? 1); i++) idb.fail((name, method) => name === 'events' && method === 'add');
+  const eventsFail = idb.failEvery((name, method) => name === 'events' && method === 'add');
   await send({ type: 'mark', text: 'not kept', windowId: 1 });
   await settled(async () => (await send({ type: 'status' })).notKept?.events === 1);
-  for (let i = 0; i < (store.WRITE_ATTEMPTS ?? 1); i++) idb.fail((name, method) => name === 'pages' && method === 'add');
+  eventsFail.stop();
+  const pagesFail = idb.failEvery((name, method) => name === 'pages' && method === 'add');
   listeners.debuggerEvent(T, 'Network.requestWillBeSent', {
     requestId: 'WF-NAV', loaderId: 'WF-NAV', frameId: 'F7', wallTime: 1_789_000_300, timestamp: 90, type: 'Document',
     request: { url: 'https://example.com/unkept', method: 'GET', headers: {} },
   });
   listeners.debuggerEvent(T, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'WF-NAV', url: 'https://example.com/unkept' }, type: 'Navigation' });
   await settled(async () => (await send({ type: 'status' })).notKept?.pages === 1);
+  pagesFail.stop();
   await send({ type: 'mark', text: 'kept', windowId: 1 });
   await eventSeen(captureId, (e) => e.kind === 'mark' && e.text === 'kept', 'the mark after');
   const status = await send({ type: 'status' });

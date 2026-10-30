@@ -1075,12 +1075,14 @@ masked.
   below).
 - **A write that fails.** A write to IndexedDB that Chrome fails, as when
   the disk is full, wrote nothing, and is tried again, up to three tries in
-  all, a moment apart. One that fails on every try loses only what it was
-  for, and recording goes on: an entry whose blob could not be written is
-  kept without that body (`_bodySkipped: "write-failed"`); any other
-  request, and a page or an event, is not kept. The popup says how many of
-  the capture's requests, bodies, pages and events this browser could not
-  keep, and what failed them, and the service worker's console logs each.
+  all, a moment apart; while the failure lasts, the writes after it get one
+  try each, so that they do not queue up behind the waits. One that fails on
+  every try loses only what it was for, and recording goes on: an entry
+  whose blob could not be written is kept without that body (`_bodySkipped:
+  "write-failed"`); any other request, and a page or an event, is not kept.
+  The popup says how many of the capture's requests, bodies, pages and
+  events this browser could not keep, and what failed them, and the service
+  worker's console logs each.
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
   recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first;
   with page activity going to the server, also every 200 events, or 10 seconds

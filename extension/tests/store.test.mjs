@@ -439,6 +439,47 @@ const referring = (n, response, post = null) => ({
 }
 
 {
+  // A failure that lasts, as a disk that stays full: every write waits on
+  // the one before it, so a wait per write would hold up the whole queue,
+  // and what is recorded meanwhile would pile up in the worker. The write
+  // that finds it has its three tries; those after it have one each, with
+  // no wait, until a write commits.
+  const { idb, store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 'l1', project: 'blog', settings: {}, uploadEnabled: true }));
+  const adding = (name, method) => name === 'pages' && method === 'add';
+  const waits = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    if (ms > 0) waits.push(ms);
+    return realSetTimeout(fn, ms, ...rest);
+  };
+  const full = idb.failEvery(adding);
+  const WRITES = 20;
+  const lost = [];
+  for (let i = 0; i < WRITES; i++) await store.appendPage('l1', page(i)).catch((err) => lost.push(err.message));
+  const tries = full.tries;
+  const waited = waits.splice(0);
+  full.stop();
+  check('a failure that lasts costs the write that finds it its three tries, and each write after it one try, with no wait', () => {
+    assert.equal(lost.length, WRITES);
+    assert.equal(tries, store.WRITE_ATTEMPTS + WRITES - 1);
+    assert.deepEqual(waited, [50, 100]);
+  });
+
+  await store.appendPage('l1', page(100));
+  idb.fail(adding);
+  const again = await store.appendPage('l1', page(101)).then(() => null, (err) => err);
+  const waitedAfter = waits.splice(0);
+  globalThis.setTimeout = realSetTimeout;
+  const queued = (await store.counts('l1')).pages;
+  check('a write that commits ends it: the next failure is tried again', () => {
+    assert.equal(again, null, String(again));
+    assert.equal(queued, 2);
+    assert.deepEqual(waitedAfter, [50]);
+  });
+}
+
+{
   // Another capture's blobs are not touched by a discard.
   const { store } = await fresh();
   for (const id of ['d1', 'd2']) await store.putCapture(store.newCapture({ captureId: id, project: 'blog', settings: {}, uploadEnabled: true }));

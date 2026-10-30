@@ -170,7 +170,10 @@ function tx(db, names, mode) {
     throw unwritten(err);
   }
   const done = new Promise((resolve, reject) => {
-    t.oncomplete = () => resolve();
+    t.oncomplete = () => {
+      if (mode === 'readwrite') failing = false;
+      resolve();
+    };
     // A request that fails aborts its transaction, and only that sets
     // t.error: at the error event before it, t.error is still null.
     t.onabort = () => reject(unwritten(t.error ?? new DOMException('The transaction was aborted.', 'AbortError')));
@@ -195,10 +198,20 @@ function wrap(request) {
  * WRITE_RETRY_MS, and twice that before the third try. Chrome aborts a
  * transaction whose blobs it could not write (DataError "Failed to write
  * blobs"), and fails one when the disk is full, which a moment later may
- * not be.
+ * not be. A failure that lasts costs that once, not once per write: see
+ * `failing`.
  */
 export const WRITE_ATTEMPTS = 3;
 const WRITE_RETRY_MS = 50;
+
+/**
+ * Set by a write that failed on every try, until a write commits: each write
+ * until then has one try and no wait. A capture's writes go one after
+ * another, so a disk that stays full would otherwise hold every one of them
+ * up, those of a capture with no blobs too, and what is recorded meanwhile
+ * would pile up in the worker waiting for its turn.
+ */
+let failing = false;
 
 /** Failures IndexedDB reported for a transaction as a whole: it wrote nothing. */
 const UNWRITTEN = new WeakSet();
@@ -209,12 +222,12 @@ function unwritten(err) {
 
 /**
  * `write`, a function of this module that makes one readwrite transaction
- * and resolves once it has committed, tried WRITE_ATTEMPTS times at most:
- * again when it failed with what IndexedDB reported of its transaction
- * (see unwritten()), which then wrote nothing, and its last failure passed
- * on. A failure of any other kind, such as a value IndexedDB cannot store,
- * which it throws as it is put, may have left the transaction to commit
- * what was put before it, and is passed on at once.
+ * and resolves once it has committed, tried WRITE_ATTEMPTS times at most, or
+ * once while writes are `failing`: again when it failed with what IndexedDB
+ * reported of its transaction (see unwritten()), which then wrote nothing,
+ * and its last failure passed on. A failure of any other kind, such as a
+ * value IndexedDB cannot store, which it throws as it is put, may have left
+ * the transaction to commit what was put before it, and is passed on at once.
  */
 function retried(write) {
   return async function (...args) {
@@ -222,7 +235,11 @@ function retried(write) {
       try {
         return await write(...args);
       } catch (err) {
-        if (!UNWRITTEN.has(err) || attempt >= WRITE_ATTEMPTS) throw err;
+        if (!UNWRITTEN.has(err)) throw err;
+        if (failing || attempt >= WRITE_ATTEMPTS) {
+          failing = true;
+          throw err;
+        }
         console.warn(`[har] ${write.name} failed, trying again:`, String(err));
         await new Promise((resolve) => setTimeout(resolve, WRITE_RETRY_MS * 2 ** (attempt - 1)));
       }

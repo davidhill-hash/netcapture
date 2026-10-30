@@ -1011,10 +1011,12 @@ project uses [Semantic Versioning](https://semver.org/).
   that failed, as when the disk was full, made every write after it fail
   too, unseen, for the rest of the capture: the writes go one after another,
   and each waited for the one before to succeed. Now a failed write is
-  tried again, up to three tries in all, and one that fails on every try
-  loses only what it was for, and recording goes on: the popup says how
-  many of the capture's requests, pages and events this browser could not
-  keep, and what failed them, and the service worker's console logs each.
+  tried again, up to three tries in all, and the writes after one that
+  failed on every try get one try each until a write lands, so that a
+  failure that lasts does not hold the queue up. One that fails loses only
+  what it was for, and recording goes on: the popup says how many of the
+  capture's requests, pages and events this browser could not keep, and
+  what failed them, and the service worker's console logs each.
 - Both servers, with filesystem storage, flush a file to disk before they
   rename it into place, and its directory after. A capture's files were
   renamed into place unflushed, so a crash or a power cut shortly after an

@@ -25,7 +25,8 @@
 //
 // fail(test, error) fails the next request test(store, method) picks with
 // `error`, and its transaction with it, as a write fails when the disk is
-// full.
+// full. failEvery(test, error) fails every such request until its stop() is
+// called, as a disk that stays full, and counts them in its `tries`.
 //
 // abort(test, error) aborts at its commit, with `error` and nothing of it
 // applied, the next readwrite transaction whose writes ([store, op, key,
@@ -94,12 +95,18 @@ export function installFakeIndexedDB() {
   let writer = Promise.resolve();
   /** Requests to hold back, see hold(). */
   const holds = [];
-  /** Requests to fail, see fail(). */
+  /** Requests to fail, see fail(), and failures that last, see failEvery(). */
   const fails = [];
+  const lasting = new Set();
   /** Commits to abort, see abort(). */
   const aborts = [];
   /** The failure that picks a request for `name`'s `method`, taken off the list: the error to fail it with, or null. */
   const failFor = (name, method) => {
+    for (const failure of lasting) {
+      if (!failure.test(name, method)) continue;
+      failure.tries += 1;
+      return failure.error;
+    }
     const i = fails.findIndex((f) => f.test(name, method));
     return i === -1 ? null : fails.splice(i, 1)[0].error;
   };
@@ -350,10 +357,17 @@ export function installFakeIndexedDB() {
     fails.push({ test, error });
   }
 
+  /** Fail every request that test(store, method) picks with `error`, counted in `tries`, until stop() is called. */
+  function failEvery(test, error = new Error('QuotaExceededError: the disk is full')) {
+    const failure = { test, error, tries: 0, stop: () => lasting.delete(failure) };
+    lasting.add(failure);
+    return failure;
+  }
+
   /** Abort at its commit the next readwrite transaction whose writes test(ops) picks, with `error`. */
   function abort(test, error = Object.assign(new Error('Failed to write blobs (Error)'), { name: 'DataError' })) {
     aborts.push({ test, error });
   }
 
-  return { commits, replay, data, seed, hold, fail, abort };
+  return { commits, replay, data, seed, hold, fail, failEvery, abort };
 }
