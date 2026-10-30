@@ -173,18 +173,18 @@ const kept = new Map<string, { read: Promise<Viewable | null>; at: number }>();
 /** The snapshot event of `list` a token names: the first of kind snapshot with that id. */
 const eventIn = (list: unknown[] | null, event: string) => list?.find((e) => isObject(e) && e.kind === 'snapshot' && e.id === event) ?? null;
 
+/** The event a token names. */
+type EventClaims = Pick<ViewClaims, 'project' | 'id' | 'seq' | 'event'>;
+const keptKey = ({ project, id, seq, event }: EventClaims) => [project, id, seq, event].join('\n');
+
 /**
- * What the event a token names makes viewable, read from its events file
- * the first time, then from this instance's memory for VIEWABLE_KEPT_MS, the
- * requests of one page sharing one read; null when its capture has no such
- * snapshot. Not kept: an event not found, which an upload may still bring,
- * and a read that failed.
+ * What an event makes viewable, read from its events file and kept for the
+ * requests that follow; null when its capture has no such snapshot. Not
+ * kept: an event not found, which an upload may still bring, and a read that
+ * failed.
  */
-async function viewableFor(store: CaptureStore, claims: ViewClaims, now: number): Promise<Viewable | null> {
-  for (const [key, entry] of kept) if (now - entry.at >= VIEWABLE_KEPT_MS) kept.delete(key);
-  const key = [claims.project, claims.id, claims.seq, claims.event].join('\n');
-  const known = kept.get(key);
-  if (known) return known.read;
+function readViewable(store: CaptureStore, claims: EventClaims, now: number): Promise<Viewable | null> {
+  const key = keptKey(claims);
   const entry = { read: store.readSeqEvents(claims.project, claims.id, claims.seq).then((list) => viewableOf(eventIn(list, claims.event))), at: now };
   kept.set(key, entry);
   while (kept.size > KEPT) kept.delete(kept.keys().next().value!);
@@ -193,6 +193,12 @@ async function viewableFor(store: CaptureStore, claims: ViewClaims, now: number)
   };
   entry.read.then((viewable) => viewable ?? drop(), drop);
   return entry.read;
+}
+
+/** What the event a token names makes viewable: from this instance's memory for VIEWABLE_KEPT_MS, the requests of one page sharing one read. */
+async function viewableFor(store: CaptureStore, claims: ViewClaims, now: number): Promise<Viewable | null> {
+  for (const [key, entry] of kept) if (now - entry.at >= VIEWABLE_KEPT_MS) kept.delete(key);
+  return kept.get(keptKey(claims))?.read ?? readViewable(store, claims, now);
 }
 
 /** Forget what this instance read of a capture, which was deleted: its tokens read nothing from here on. */
@@ -363,7 +369,8 @@ export async function viewTokenResponse(req: Request, { store, secret, serves, a
   if (seq === null) return json({ error: 'seq must be an integer of 1 or more' }, 400);
   if (!isEventId(event)) return json({ error: 'event must be the id of a snapshot event' }, 400);
   try {
-    const viewable = viewableOf(eventIn(await store.readSeqEvents(project, id, seq), event));
+    // Always read, so that no token is given for what has gone; what it read serves the frame's first requests.
+    const viewable = await readViewable(store, { project, id, seq, event }, now);
     if (!viewable) return json({ error: 'no such snapshot' }, 404);
     const { token, expires } = makeViewToken({ project, id, seq, event }, secret, now);
     const base = `${viewOrigin ?? ''}/view/${token}/`;

@@ -95,8 +95,10 @@ are cached, so running it again gets further. A rebuild bundle
 (`export --format bundle`) reads, besides what the reports read, each
 chunk that holds a script or a stylesheet kept in its entry once, and a
 blob for each file it writes ([docs/export.md](export.md#bundle)). A
-snapshot shown in the web UI reads one events file a token, and a blob for
-each document and resource it loads, which the CDN keeps for repeat views.
+snapshot shown in the web UI reads one events file a token, again from each
+further instance that serves it and for what it still loads a minute on, and
+a blob for each document and resource it loads, which the CDN keeps for repeat
+views.
 
 Listing `blobs` changes what the server stores, from then on: chunks and
 events are stored gzip-compressed, at 15 to 30 per cent of their size, as
