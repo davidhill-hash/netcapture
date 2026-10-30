@@ -173,12 +173,15 @@ export function installFakeIndexedDB() {
             req.result = run();
             req.onsuccess?.({ target: req });
           } catch (err) {
+            // Like IndexedDB, the error event reaches the transaction before
+            // its error is set: that comes with the abort that follows.
             req.error = err;
-            req.onerror?.();
+            req.onerror?.({ target: req });
+            t.onerror?.({ target: req });
             finished = true;
             t.error = err;
             release?.();
-            t.onerror?.();
+            t.onabort?.();
           } finally {
             outstanding--;
             later(complete);
@@ -298,7 +301,7 @@ export function installFakeIndexedDB() {
             req.transaction = null;
             req.onsuccess?.();
           };
-          upgrade.onerror = () => {
+          upgrade.onabort = () => {
             req.error = upgrade.error;
             req.onerror?.();
           };

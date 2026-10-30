@@ -171,7 +171,8 @@ function tx(db, names, mode) {
   }
   const done = new Promise((resolve, reject) => {
     t.oncomplete = () => resolve();
-    t.onerror = () => reject(unwritten(t.error));
+    // A request that fails aborts its transaction, and only that sets
+    // t.error: at the error event before it, t.error is still null.
     t.onabort = () => reject(unwritten(t.error ?? new DOMException('The transaction was aborted.', 'AbortError')));
   });
   // Awaited by a write that commits; one that failed before, on a request
