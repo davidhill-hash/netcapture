@@ -55,6 +55,12 @@ const ESSENCE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,
 /** A type a stylesheet, font or image is sent with by servers that say nothing of what it is. */
 const UNTYPED = new Set(['', 'application/octet-stream', 'binary/octet-stream']);
 const HEX = /^[0-9a-f]{64}$/;
+/**
+ * The largest stylesheet of a resource map that is rewritten: one larger is
+ * served as stored, which the policy keeps from loading what it names, so that
+ * no page can make a request of this server hold that much in memory.
+ */
+export const LAYOUT_SHEET_BYTES = 5_000_000;
 
 /** What one of the event's documents, parts and resources is served as. */
 interface Served {
@@ -232,6 +238,43 @@ async function bytesOf(source: Readable): Promise<Buffer> {
   return Buffer.concat(pieces);
 }
 
+/** A stream as a response's body: `pieces`, its iterator, after `head`, which were read from it. */
+function bodyOf(source: Readable, pieces: AsyncIterator<Uint8Array> = source[Symbol.asyncIterator](), head: Uint8Array[] = []): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const held = head.shift();
+      if (held) return controller.enqueue(held);
+      try {
+        const { value, done } = await pieces.next();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      } catch (err) {
+        controller.error(err);
+      }
+    },
+    cancel() {
+      source.destroy();
+    },
+  });
+}
+
+/**
+ * The bytes of `source` when they come to `limit` at most; otherwise a body
+ * of the stream, with no more of it read into memory than the limit.
+ */
+async function withinLimit(source: Readable, limit: number): Promise<Buffer | ReadableStream<Uint8Array>> {
+  const pieces: AsyncIterator<Uint8Array> = source[Symbol.asyncIterator]();
+  const head: Buffer[] = [];
+  let size = 0;
+  for (;;) {
+    const { value, done } = await pieces.next();
+    if (done) return Buffer.concat(head);
+    head.push(Buffer.isBuffer(value) ? value : Buffer.from(value));
+    size += value.length;
+    if (size > limit) return bodyOf(source, pieces, head);
+  }
+}
+
 /** What a route of the viewer needs: the store, the secret, whether the server serves snapshots now, and the time. */
 export interface ViewDeps {
   store: CaptureStore;
@@ -263,24 +306,10 @@ export async function viewResponse(req: Request, { store, secret, serves, now = 
       return new Response(inertDocument((await bytesOf(source)).toString('utf8')), { headers });
     }
     if (target.sheet) {
-      return new Response(layoutSheet((await bytesOf(source)).toString('utf8'), target.sheet, `/view/${token}/w/`), { headers });
+      const sheet = await withinLimit(source, LAYOUT_SHEET_BYTES);
+      return new Response(Buffer.isBuffer(sheet) ? layoutSheet(sheet.toString('utf8'), target.sheet, `/view/${token}/w/`) : sheet, { headers });
     }
-    const pieces = source[Symbol.asyncIterator]();
-    const body = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
-          const { value, done } = await pieces.next();
-          if (done) controller.close();
-          else controller.enqueue(value as Uint8Array);
-        } catch (err) {
-          controller.error(err);
-        }
-      },
-      cancel() {
-        source.destroy();
-      },
-    });
-    return new Response(body, { headers });
+    return new Response(bodyOf(source), { headers });
   } catch (err) {
     if (err instanceof StorageBusy) {
       const retryAfter = Math.max(1, Math.ceil(err.retryAfter));

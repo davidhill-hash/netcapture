@@ -8,12 +8,17 @@
 // No CSS is parsed: url() is found in its three forms (double-quoted,
 // single-quoted, bare) and @import in its string form, wherever they are,
 // as a browser would read them outside a comment. A URL found inside a
-// comment is rewritten too, which changes nothing a browser loads.
+// comment is rewritten too, which changes nothing a browser loads. What a
+// stylesheet holds is the page's, and it may be written to cost as much as it
+// can, so it is read by hand, in one pass, in time linear in its length:
+// the server does this on its one thread (lib/view.ts), and no pattern
+// that backtracks can be left to it.
 
-/** url(...) in CSS text, in the three ways it is written. */
-const URL_TOKEN = /url\(\s*(?:"((?:[^"\\\n]|\\[\s\S])*)"|'((?:[^'\\\n]|\\[\s\S])*)'|([^)"'\s]*))\s*\)/gi;
-/** @import with a string, rather than url(). */
-const IMPORT_STRING = /@import(\s+)(?:"((?:[^"\\\n]|\\[\s\S])*)"|'((?:[^'\\\n]|\\[\s\S])*)')/gi;
+/** What opens a URL in CSS text. */
+const OPENS = /url\(|@import/gi;
+
+/** Whether `c` is white space in CSS. */
+const isSpace = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f';
 
 /** A CSS string's text, its escapes read: `\"` is `"`, `\3c ` is `<`. */
 export function unescapeCss(text) {
@@ -31,6 +36,68 @@ export function unescapeCss(text) {
 export const escCssString = (text) => text.replace(/["\\\n\r]/g, (c) => (c === '\n' ? '\\a ' : c === '\r' ? '\\d ' : `\\${c}`));
 
 /**
+ * The URLs of a stylesheet's text, in order: { tokens: [{ start, end, raw,
+ * gap }], steps }, each token where it is in the text, `raw` its URL as
+ * written, and `gap` the white space after @import, undefined for a url().
+ * A url() closes with `)` after one URL: a bare one, which a `(`, a quote or
+ * white space ends, or a string, which its own quote ends past its escapes,
+ * and a newline before that does not. One a browser would refuse is no URL.
+ *
+ * `steps`, the characters looked at, is what says this is linear: no reading
+ * goes past the next `(`, or for a string the next opening of its own quote,
+ * which no escape can hide, so that no two read the same text over.
+ */
+export function scanCssUrls(text) {
+  const tokens = [];
+  let steps = 0;
+  /** Where white space from `at` on ends. */
+  const pastSpace = (at) => {
+    let i = at;
+    while (i < text.length && isSpace(text[i])) i += 1;
+    steps += i - at;
+    return i;
+  };
+  /** The index of the closing quote of the string that opens at `at`, or -1 for one that does not close. */
+  const stringEnd = (at) => {
+    const quote = text[at];
+    let i = at + 1;
+    while (i < text.length && text[i] !== quote && text[i] !== '\n') i += text[i] === '\\' ? 2 : 1;
+    steps += i - at;
+    return text[i] === quote ? i : -1;
+  };
+  const isQuote = (c) => c === '"' || c === "'";
+  const opens = new RegExp(OPENS);
+  for (let m = opens.exec(text); m; m = opens.exec(text)) {
+    const after = m.index + m[0].length;
+    let i = pastSpace(after);
+    let token = null;
+    if (m[0].endsWith('(')) {
+      const begin = i;
+      if (isQuote(text[i])) {
+        const close = stringEnd(i);
+        if (close === -1) continue;
+        i = close + 1;
+      } else {
+        while (i < text.length && !isSpace(text[i]) && !isQuote(text[i]) && text[i] !== '(' && text[i] !== ')') i += 1;
+        steps += i - begin;
+      }
+      const raw = isQuote(text[begin]) ? text.slice(begin + 1, i - 1) : text.slice(begin, i);
+      i = pastSpace(i);
+      if (text[i] !== ')') continue;
+      token = { start: m.index, end: i + 1, raw };
+    } else {
+      if (i === after || !isQuote(text[i])) continue;
+      const close = stringEnd(i);
+      if (close === -1) continue;
+      token = { start: m.index, end: close + 1, raw: text.slice(i + 1, close), gap: text.slice(after, i) };
+    }
+    tokens.push(token);
+    opens.lastIndex = token.end;
+  }
+  return { tokens, steps };
+}
+
+/**
  * `text`, a stylesheet whose URL is `base`, with each URL it names given to
  * `map(absolute, raw)`: what it returns is written in its place, quoted, and
  * null leaves the URL as it was written. A fragment (`#id`) alone, a data:
@@ -38,7 +105,8 @@ export const escCssString = (text) => text.replace(/["\\\n\r]/g, (c) => (c === '
  * resolve against `base`.
  */
 export function rewriteCssUrls(text, base, map) {
-  const swap = (raw, write) => {
+  const source = String(text);
+  const swap = (raw) => {
     if (!raw || raw.startsWith('#') || /^data:/i.test(raw)) return null;
     let abs;
     try {
@@ -47,11 +115,17 @@ export function rewriteCssUrls(text, base, map) {
       return null;
     }
     const next = map(abs, raw);
-    return typeof next === 'string' ? write(next) : null;
+    return typeof next === 'string' ? next : null;
   };
-  return String(text)
-    .replace(URL_TOKEN, (m, dq, sq, bare) => swap(unescapeCss(dq ?? sq ?? bare ?? ''), (next) => `url("${escCssString(next)}")`) ?? m)
-    .replace(IMPORT_STRING, (m, space, dq, sq) => swap(unescapeCss(dq ?? sq ?? ''), (next) => `@import${space}"${escCssString(next)}"`) ?? m);
+  let out = '';
+  let from = 0;
+  for (const { start, end, raw, gap } of scanCssUrls(source).tokens) {
+    const next = swap(unescapeCss(raw));
+    if (next === null) continue;
+    out += `${source.slice(from, start)}${gap === undefined ? 'url(' : `@import${gap}`}"${escCssString(next)}"${gap === undefined ? ')' : ''}`;
+    from = end;
+  }
+  return out + source.slice(from);
 }
 
 /** Every URL `text`, a stylesheet whose URL is `base`, names, absolute, once each, in order. */

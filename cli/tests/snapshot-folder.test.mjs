@@ -16,7 +16,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { cssUrls, rewriteCssUrls, unescapeCss } from '../lib/css-urls.mjs';
+import { cssUrls, rewriteCssUrls, scanCssUrls, unescapeCss } from '../lib/css-urls.mjs';
 import { SNAPSHOT_CSP, buildSnapshotFolder, extensionOf, inertDocument, layoutKey, layoutSheet, originalUrl, resourcePath, snapshotParts } from '../lib/snapshot-folder.mjs';
 import { crc32, zipFiles } from '../lib/zip-store.mjs';
 
@@ -49,13 +49,58 @@ check('url() in its three forms and @import with a string are rewritten against 
     '@import "<https://blog.example.com/css/a.css>"; @import "<https://blog.example.com/css/b.css>" print; .x { background: url("<https://blog.example.com/css/img/x.png?v=1>") } .y { background: url("<https://blog.example.com/y.png#h>") } .z { mask: url(\'#m\') } .d { background: url(data:image/png;base64,AA==) }',
   );
   assert.deepEqual(cssUrls(css, 'https://blog.example.com/css/site.css'), [
-    'https://blog.example.com/css/img/x.png?v=1',
-    'https://blog.example.com/y.png',
     'https://blog.example.com/css/a.css',
     'https://blog.example.com/css/b.css',
+    'https://blog.example.com/css/img/x.png?v=1',
+    'https://blog.example.com/y.png',
   ]);
   assert.equal(rewriteCssUrls('a { b: url(x.png) }', 'https://blog.example.com/', () => null), 'a { b: url(x.png) }');
   assert.equal(unescapeCss('\\3c /style\\3e \\"'), '</style>"');
+});
+
+// What a recorded stylesheet holds is the page's, and may be written to cost as
+// much as it can: reading it looks at each character a few times at most,
+// whatever it is, so that a sheet cannot stall a server, a tab or the CLI.
+{
+  const SIZE = 1 << 20;
+  const fill = (unit) => unit.repeat(Math.ceil(SIZE / unit.length));
+  const sheets = {
+    'url(': fill('url('),
+    'url(a': fill('url(a'),
+    'url( ': fill('url( '),
+    'url(" then no close': fill('url("'),
+    'url(\' and url(" in turn': fill(`url('url("`),
+    'url("\\': fill('url("\\'),
+    'a space run': `url(${' '.repeat(SIZE)}`,
+    'space runs after each url(': fill(`url(${' '.repeat(512)}`),
+    'a space run before no )': `url(a${' '.repeat(SIZE)}`,
+    'a string never closed': `url("${'a'.repeat(SIZE)}`,
+    'backslashes': `url("${'\\'.repeat(SIZE)}`,
+    '@import': fill('@import '),
+    '@import "': fill('@import "'),
+    '@import and a space run': `@import${' '.repeat(SIZE)}`,
+    '@import, a space run, and again': fill(`@import${' '.repeat(512)}`),
+  };
+  for (const [name, text] of Object.entries(sheets)) {
+    check(`a sheet of ${name} is read in time linear in its length`, () => {
+      const { steps } = scanCssUrls(text);
+      assert.ok(steps <= 4 * text.length, `${steps} steps for ${text.length} characters`);
+    });
+  }
+  // Such a sheet of 1 MB is a matter of hours to a backtracking pattern: run apart, to be stopped.
+  const module = new URL('../lib/css-urls.mjs', import.meta.url).href;
+  const script = `import { rewriteCssUrls } from ${JSON.stringify(module)}; rewriteCssUrls('url('.repeat(262144), 'https://blog.example.com/a.css', () => 'x'); rewriteCssUrls('url(' + ' '.repeat(1048576), 'https://blog.example.com/a.css', () => 'x');`;
+  check('and rewritten, whole, within a minute on the slowest machine', () => {
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 60_000, stdio: 'pipe' });
+  });
+}
+check('a url() is read as a browser reads it: a bare one ends at white space, ( or a quote, a string at its quote, past its escapes', () => {
+  const names = (css) => scanCssUrls(css).tokens.map((t) => t.raw);
+  assert.deepEqual(names('url(a.png) URL( b.png ) url("c\\".png") url(\'d)e.png\') url()'), ['a.png', 'b.png', 'c\\".png', 'd)e.png', '']);
+  assert.deepEqual(names('url(a(b.png) url(a b.png) url(a"b.png) url("a\nb.png") url("a" b)'), []);
+  assert.deepEqual(names('@import "a.css"; @import\n\'b.css\'; @import url(c.css); @import d.css; @import"e.css"'), ['a.css', 'b.css', 'c.css']);
+  assert.deepEqual(names('url("unclosed url(ok.png)'), ['ok.png']);
+  assert.equal(rewriteCssUrls('@import\t"a.css"; b { c: url( \'d.png\' ) }', 'https://blog.example.com/', (abs) => abs.slice(8)), '@import\t"blog.example.com/a.css"; b { c: url("blog.example.com/d.png") }');
 });
 
 // --- the layout -------------------------------------------------------------------

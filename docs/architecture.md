@@ -228,7 +228,10 @@ reads them from it as a folder.
   extension wrote has none, so this stops a client that wrote its own, since
   no policy stops a navigation. A stylesheet of the map has its `url()` and
   `@import` rewritten into `w/` by `cli/lib/css-urls.mjs`, the module the
-  folder uses, resolved against where it was served from.
+  folder uses, resolved against where it was served from. It reads by hand,
+  in time linear in the sheet, as what a page writes runs on the server's one
+  thread here, and a sheet past 5 MB is served as stored, which the policy
+  keeps from loading what it names.
 - **What contains it.** Every response has `viewCsp()`
   (`lib/security-headers.mjs`), a `sandbox` whose sources are the token's own
   paths on the origin the request reached, `nosniff`, no Referer and no DNS

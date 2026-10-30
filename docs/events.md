@@ -545,6 +545,8 @@ opaque origin with no scripts, so these are lost or approximate:
 - the top layer: modals and popovers a script showed;
 - fonts registered through the FontFace API;
 - lazy images that never loaded;
+- what a stylesheet past 5 MB names, as such a sheet is served as it was
+  recorded;
 - collapsed long runs, whose rest is counted, not shown.
 
 ### `screenshot`
