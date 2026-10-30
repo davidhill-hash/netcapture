@@ -75,23 +75,42 @@ come to do. They multiply the storage operations a recording costs about
 tenfold, and on a Vercel Hobby plan, a store that goes over its monthly
 allowance is locked, for every capture in it, for 30 days, so one person
 recording a whole site could lock everyone out. Reports and sweeps cost
-operations too. A listing of a project costs an advanced operation for
-every 1,000 of its objects, its blobs and its captures' chunks, events,
-references and metadata: `gc --dry-run` lists the project once, and a
-sweep twice, one sweep for every 1,000 blobs `gc` removes. Each also reads
-every reference object the project's captures keep, one for each seq that
-refers to a blob, a simple operation unless the CDN still has it from an
-earlier read: they never change, and are cached for a year. A project of
-30,000 objects with 1,500 reference objects costs about 30 advanced
-operations a report and 60 a sweep, and up to 1,500 simple operations
-when its references were not read before: on Hobby, a sweep a day spends
-most of the month's advanced operations, so do not sweep on a schedule
-there. A report or a sweep reads the references in one request, eight at a
-time, and the application gives it 300 seconds: a project whose captures
-keep more than about 15,000 reference objects that were not read before
-(an estimate, at about 50 reads a second) cannot be reported or swept in
-that time, and `gc` gets the `504` Vercel answers. The references it read
-are cached, so running it again gets further. A rebuild bundle
+operations too. `gc --dry-run` lists the project once, an advanced operation
+for every 1,000 of its objects, its blobs and its captures' chunks, events,
+references and metadata, and up to twice that for the captures' objects, as a
+listing that holds more references than one page reads is listed again. It
+reads every reference object the project's captures keep, one for each seq
+that refers to a blob, a simple operation unless the CDN still has it from an
+earlier read: they never change, and are cached for a year. A sweep adds one
+advanced operation to begin, one simple operation for every page, and one for
+every 1,000 blobs it removes. A project of 30,000 objects with 1,500 reference
+objects costs about 30 to 60 advanced operations a report, as much a sweep, and
+up to 1,500 simple operations when its references were not read before: on
+Hobby, a sweep a day spends most of the month's advanced operations, so do not
+sweep on a schedule there. While a server offers blobs, every operation of a
+project also makes a delete, which Vercel does not bill, and a chunk with
+references and a blob two: that is how a write stops a sweep.
+
+No request of a report or a sweep depends on the size of the project
+([protocol](protocol.md#get-apicapturesviewblobs-report-blobs)): a page makes
+one listing and reads at most 200 reference objects, eight at a time, so about
+ten seconds at Hobby's 20 reads a second, cold, and a removal reads one object
+and deletes at most 1,000. A project of any size is reported by `gc` in as many
+requests as it takes, each of which ends well inside the time a function
+may run; a store that is rate limited answers `503`, and `gc` waits and goes on.
+
+Measured on filesystem storage, on an Apple A18 Pro with an SSD, with
+`node test/measure/blob-walk-cost.mjs`: on a project of 100,000 reference
+files in 2,000 captures, and 21,500 blobs, the longest page took 119 ms on
+either server and the median 33 ms, 522 pages in 18 seconds, and a removal of
+1,000 blobs 214 ms. With reference files of 10 KB, of which a page's 2 MB
+holds 192, the longest page took 123 ms. The one request a report used to
+be took 23 seconds on the same 100,000 files, and grew with them. Those are
+the times of a filesystem: on Vercel Blob a page is bounded by what it asks
+of the store, one listing and 200 reads, and has not been measured on the
+real service.
+
+A rebuild bundle
 (`export --format bundle`) reads, besides what the reports read, each
 chunk that holds a script or a stylesheet kept in its entry once, and a
 blob for each file it writes ([docs/export.md](export.md#bundle)). A
@@ -342,8 +361,7 @@ or on filesystem storage from a scheduled job; on Vercel Blob every report
 and sweep costs operations ([Blobs on Vercel](#blobs-on-vercel)), so do not
 schedule them on Hobby. `--dry-run` says what it would remove, and
 `netcapture gc --list` which projects have blobs, those whose captures are
-all deleted included. It asks the server for
-`DELETE /api/captures?view=blobs&project=<name>`
+all deleted included. It drives the sweep a request at a time
 ([protocol](protocol.md#delete-apicapturesviewblobs-sweep-blobs)). A sweep
 removes the files of blobs, and on filesystem storage the directories it
 leaves empty, the project's own once it has no blob. Because captures, and

@@ -3,13 +3,13 @@
 //
 //   node cli/tests/gc-command.test.mjs
 //
-// `gc --project <name> --dry-run` reports what a sweep of the project would
-// remove (view=blobs), `gc --project <name>` sweeps it (DELETE view=blobs),
-// and `gc --list` lists every project that has blobs, marking those with no
-// capture left. A sweep the server refused because the project was written
-// while it ran, which a proxy in front of the server answers here, as the
-// server's own tests make it happen, is said with when to retry, and exits 1.
-// The CLI runs with the server and the secret in an otherwise empty
+// `gc --project <name> --dry-run` walks view=blobs and says what a sweep of the
+// project would remove, `gc --project <name>` sweeps it, and `gc --list` lists
+// every project that has blobs, marking those with no capture left. A proxy in
+// front of the server makes a write land between two of gc's requests, which
+// the server then refuses as it would any, and answers some requests itself,
+// for what gc does when a server is busy, fails, or says something it should
+// not. The CLI runs with the server and the secret in an otherwise empty
 // environment, so it reads no .env file.
 
 import assert from 'node:assert/strict';
@@ -84,28 +84,40 @@ async function blob(server, project, name, size, ago = 0) {
 }
 const missing = async (base, project, digests) => (await ingest(base, { op: 'have', captureId: 'gc', project, digests })).missing;
 
-/** A proxy in front of `target` that answers DELETE view=blobs itself with `answer`, [status, headers, body]. */
-async function proxy(target, answer) {
+/**
+ * A proxy in front of `target` that passes every request on, after `before`
+ * has seen it, which is given the request's method, its URL and its body, and
+ * can make a write of its own first, or answer in the server's place with
+ * [status, headers, body]. `log` lists the requests, as "METHOD query".
+ */
+async function proxy(target, before = async () => {}) {
+  const log = [];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (req.method === 'DELETE' && url.searchParams.get('view') === 'blobs') {
-      const [status, headers, body] = answer;
-      res.writeHead(status, { 'content-type': 'application/json', 'x-netcapture-protocol': '1', ...headers });
-      return res.end(JSON.stringify(body));
-    }
     const pieces = [];
     for await (const piece of req) pieces.push(piece);
+    const body = Buffer.concat(pieces);
+    if (url.pathname === '/api/captures') log.push(`${req.method} ${url.searchParams.get('view') ?? ''}${url.searchParams.has('sweep') ? ' sweep' : ''}${url.searchParams.has('cursor') ? ' cursor' : ''}`);
+    const answer = await before(req.method, url, body);
+    if (answer) {
+      const [status, headers, reply] = answer;
+      res.writeHead(status, { 'content-type': 'application/json', 'x-netcapture-protocol': '1', ...headers });
+      return res.end(JSON.stringify(reply));
+    }
     const upstream = await fetch(`${target}${req.url}`, {
       method: req.method,
       headers: { 'x-netcapture-secret': req.headers['x-netcapture-secret'] ?? '' },
-      body: ['GET', 'HEAD'].includes(req.method) ? undefined : Buffer.concat(pieces),
+      body: ['GET', 'HEAD'].includes(req.method) ? undefined : body,
     });
-    res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json' });
+    const headers = { 'content-type': upstream.headers.get('content-type') ?? 'application/json' };
+    for (const name of ['retry-after']) if (upstream.headers.has(name)) headers[name] = upstream.headers.get(name);
+    res.writeHead(upstream.status, headers);
     res.end(Buffer.from(await upstream.arrayBuffer()));
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   return {
     base: `http://127.0.0.1:${server.address().port}`,
+    log,
     close: () => {
       server.closeAllConnections();
       return new Promise((done) => server.close(done));
@@ -113,30 +125,10 @@ async function proxy(target, answer) {
   };
 }
 
-/** A proxy in front of `target` that answers each DELETE view=blobs with the next of `answers`, [status, headers, body]. */
-async function sequence(target, answers) {
-  const next = [...answers];
-  const server = createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://127.0.0.1');
-    if (req.method === 'DELETE' && url.searchParams.get('view') === 'blobs') {
-      const [status, headers, body] = next.shift() ?? [500, {}, { error: 'asked once too often' }];
-      res.writeHead(status, { 'content-type': 'application/json', 'x-netcapture-protocol': '1', ...headers });
-      return res.end(JSON.stringify(body));
-    }
-    const upstream = await fetch(`${target}${req.url}`, { headers: { 'x-netcapture-secret': req.headers['x-netcapture-secret'] ?? '' } });
-    res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json' });
-    res.end(Buffer.from(await upstream.arrayBuffer()));
-  });
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  return {
-    base: `http://127.0.0.1:${server.address().port}`,
-    left: () => next.length,
-    close: () => {
-      server.closeAllConnections();
-      return new Promise((done) => server.close(done));
-    },
-  };
-}
+const isBlobs = (url) => url.pathname === '/api/captures' && url.searchParams.get('view') === 'blobs';
+/** Whether a request is a page of the walk of a sweep, a page with a cursor, as the second and every later one has. */
+const isLaterPage = (method, url) => method === 'GET' && isBlobs(url) && url.searchParams.has('cursor');
+const WRITTEN = [409, { 'retry-after': '600' }, { error: 'project written during sweep', retryAfter: 600 }];
 
 const plain = await startReferenceServer({ secret: SECRET, name: 'netcapture-gc-' });
 const server = await startReferenceServer({ secret: SECRET, env: { NETCAPTURE_FEATURES: 'policy,events,blobs' }, name: 'netcapture-gc-' });
@@ -236,11 +228,138 @@ try {
     });
   }
 
-  // --- refused sweeps -----------------------------------------------------------------
+  // --- pages ----------------------------------------------------------------------------
+  // 1,500 blobs no capture refers to, written straight into the directory as
+  // uploads leave them, two days old, the n-th a second newer than the one
+  // before: more than a page lists, and more than a removal takes.
+  const since = Date.now() - 2 * DAY * 1000;
+  const large = [];
+  const storeLarge = async (project) => {
+    for (let n = 0; n < 1500; n++) {
+      const text = `${project} ${n}`;
+      const hex = sha(text).slice(7);
+      const path = join(server.dir, 'blobs', project, 'sha256', hex.slice(0, 2), hex);
+      await mkdir(join(path, '..'), { recursive: true });
+      await writeFile(path, text);
+      const when = new Date(since + n * 1000);
+      await utimes(path, when, when);
+      if (project === 'large-shop') large.push(`sha256:${hex}`);
+    }
+  };
+  await storeLarge('large-shop');
   {
-    const written = await proxy(server.base, [409, { 'retry-after': '600' }, { error: 'project written during sweep', retryAfter: 600 }]);
-    const soon = await proxy(server.base, [409, { 'retry-after': '45' }, { error: 'project written during sweep', retryAfter: 45 }]);
-    const busy = await proxy(server.base, [503, { 'retry-after': '7' }, { error: 'storage is busy', retryAfter: 7 }]);
+    const seen = await proxy(server.base);
+    try {
+      const dry = await run(seen.base, 'gc', '--project', 'large-shop', '--dry-run');
+      const list = await run(seen.base, 'gc', '--list');
+      check('--dry-run walks every page, and asks nothing but pages', () => {
+        assert.equal(dry.code, 0, dry.stderr);
+        assert.match(out(dry), /^blobs\/large-shop: 1,500 blobs \([\d.]+K\) · 1,500 unreferenced and uploaded more than 24h ago \([\d.]+K\) would be removed$/);
+        const dryRun = seen.log.filter((line) => !line.includes('blobs') || line.startsWith('GET blobs'));
+        assert.ok(dryRun.filter((line) => line.startsWith('GET blobs')).length >= 3, seen.log.join(', '));
+        assert.ok(!seen.log.some((line) => line.startsWith('DELETE')), seen.log.join(', '));
+      });
+      check("--list adds up a project's rows across pages", () => {
+        assert.equal(list.code, 0, list.stderr);
+        assert.ok(out(list).split('\n').some((line) => /^large-shop\s+1,500 blobs/.test(line)), out(list));
+      });
+    } finally {
+      await seen.close();
+    }
+    const seenSweep = await proxy(server.base);
+    try {
+      const swept = await run(seenSweep.base, 'gc', '--project', 'large-shop');
+      const after = await run(server.base, 'gc', '--project', 'large-shop', '--dry-run');
+      check('a sweep of more blobs than one removal takes sends two, and says what both removed', () => {
+        assert.equal(swept.code, 0, swept.stderr);
+        assert.match(out(swept), /^swept blobs\/large-shop: removed 1,500 \([\d.]+K\) · kept 0$/);
+        assert.equal(out(after), 'blobs/large-shop: no blobs');
+        assert.deepEqual(seenSweep.log.filter((line) => line.startsWith('DELETE')), ['DELETE blobs', 'DELETE blobs sweep', 'DELETE blobs sweep']);
+      });
+      check('a page of the walk of a sweep names the sweep', () =>
+        assert.ok(seenSweep.log.filter((line) => line.startsWith('GET blobs')).every((line) => line.includes('sweep')), seenSweep.log.join(', ')));
+      const left = await stat(join(server.dir, 'blobs', 'large-shop')).then(() => true, () => false);
+      check('a sweep that removed every blob of a project leaves no directory of its', () => assert.equal(left, false));
+    } finally {
+      await seenSweep.close();
+    }
+  }
+
+  // --- writes between two of gc's requests ---------------------------------------------
+  {
+    // keep-shop: X, old, which no capture refers to yet, and the capture
+    // that keeps the walk going. A chunk that refers to X lands in the gap
+    // before gc's second page.
+    const X = await blob(server, 'keep-shop', 'chosen', 500, 2 * DAY);
+    const K = await blob(server, 'keep-shop', 'kept', 500, 2 * DAY);
+    await ingest(server.base, { op: 'start', captureId: '20261028-110000-keep', project: 'keep-shop', label: 'keep' });
+    await ingest(server.base, {
+      op: 'chunk',
+      captureId: '20261028-110000-keep',
+      project: 'keep-shop',
+      seq: 1,
+      pages: [],
+      entries: [{ startedDateTime: '2026-10-28T11:00:00.000Z', request: { method: 'GET', url: 'https://shop.example.com/k.js' }, response: { status: 200, content: { size: 500, _blob: { digest: K, bytes: 500 } } } }],
+    });
+    let wrote = 0;
+    const between = await proxy(server.base, async (method, url) => {
+      if (!isLaterPage(method, url) || wrote++) return null;
+      await ingest(server.base, {
+        op: 'chunk',
+        captureId: '20261028-110000-keep',
+        project: 'keep-shop',
+        seq: 2,
+        pages: [],
+        entries: [{ startedDateTime: '2026-10-28T11:00:01.000Z', request: { method: 'GET', url: 'https://shop.example.com/x.js' }, response: { status: 200, content: { size: 500, _blob: { digest: X, bytes: 500 } } } }],
+      });
+      return null;
+    });
+    try {
+      const stopped = await run(between.base, 'gc', '--project', 'keep-shop', '--grace', '0');
+      const left = await missing(server.base, 'keep-shop', [X, K]);
+      check('a chunk stored between two pages of a sweep stops it: gc says when to retry, exits 1, and the blob it refers to stays', () => {
+        assert.equal(stopped.code, 1);
+        assert.equal(stopped.stdout, '');
+        assert.equal(stopped.stderr.trim(), 'not swept: keep-shop was written during the sweep (it may be recording); retry in 10 min');
+        assert.deepEqual(left, []);
+        assert.ok(!between.log.includes('DELETE blobs sweep'), between.log.join(', '));
+      });
+      const again = await run(server.base, 'gc', '--project', 'keep-shop', '--grace', '0');
+      const afterwards = await missing(server.base, 'keep-shop', [X, K]);
+      check('... and the next gc finds the refs of that chunk, and keeps the blob', () => {
+        assert.equal(again.code, 0, again.stderr);
+        assert.match(out(again), /^swept blobs\/keep-shop: removed 0 · kept 2 /);
+        assert.deepEqual(afterwards, []);
+      });
+    } finally {
+      await between.close();
+    }
+
+    await storeLarge('split-shop');
+    let removals = 0;
+    const midway = await proxy(server.base, async (method, url) => {
+      if (method !== 'DELETE' || !url.searchParams.has('sweep') || removals++ !== 1) return null;
+      await ingest(server.base, { op: 'start', captureId: '20261028-120000-late', project: 'split-shop', label: 'late' });
+      return null;
+    });
+    try {
+      const partly = await run(midway.base, 'gc', '--project', 'split-shop');
+      check('a write between two removals stops the second: gc says what the first removed, with when to retry, and exits 1', () => {
+        assert.equal(partly.code, 1);
+        assert.equal(partly.stdout, '');
+        assert.match(partly.stderr.trim(), /^not swept to the end: split-shop was written during the sweep \(it may be recording\), after it removed 1,000 \([\d.]+K\); retry in 10 min$/);
+      });
+    } finally {
+      await midway.close();
+    }
+  }
+
+  // --- what a server says --------------------------------------------------------------
+  {
+    const refuseSweeps = async (answer) => proxy(server.base, async (method, url) => (method === 'DELETE' && isBlobs(url) ? answer : null));
+    const written = await refuseSweeps(WRITTEN);
+    const soon = await refuseSweeps([409, { 'retry-after': '45' }, { error: 'project written during sweep', retryAfter: 45 }]);
+    const busy = await refuseSweeps([503, { 'retry-after': '1' }, { error: 'storage is busy', retryAfter: 1 }]);
     try {
       const refused = await run(written.base, 'gc', '--project', 'acme-shop');
       const refusedSoon = await run(soon.base, 'gc', '--project', 'acme-shop');
@@ -251,59 +370,82 @@ try {
         assert.equal(refused.stderr.trim(), 'not swept: acme-shop was written during the sweep (it may be recording); retry in 10 min');
         assert.equal(refusedSoon.stderr.trim(), 'not swept: acme-shop was written during the sweep (it may be recording); retry in 45 s');
       });
-      check('a sweep the storage is too busy for says so, with when to retry, and exits 1', () => {
+      check('a sweep the storage stays too busy for says so, with when to retry, and exits 1, after asking four times', () => {
         assert.equal(refusedBusy.code, 1);
-        assert.equal(refusedBusy.stderr.trim(), 'not swept: the server is busy; retry in 7 s');
+        assert.equal(refusedBusy.stderr.trim(), 'not swept: the server is busy; retry in 1 s');
+        assert.equal(busy.log.filter((line) => line.startsWith('DELETE')).length, 4);
       });
     } finally {
       await written.close();
       await soon.close();
       await busy.close();
     }
-  }
-  // --- sweeps of more blobs than a server removes at once ------------------------------
-  {
-    // 1,500 blobs no capture refers to, written straight into the directory
-    // as uploads leave them, two days old: the server removes 1,000 a sweep
-    // and says there are more, and gc sweeps until there are none.
-    const since = new Date(Date.now() - 2 * DAY * 1000);
-    for (let n = 0; n < 1500; n++) {
-      const text = `large-shop ${n}`;
-      const hex = sha(text).slice(7);
-      const path = join(server.dir, 'blobs', 'large-shop', 'sha256', hex.slice(0, 2), hex);
-      await mkdir(join(path, '..'), { recursive: true });
-      await writeFile(path, text);
-      await utimes(path, since, since);
-    }
-    const large = await run(server.base, 'gc', '--project', 'large-shop');
-    const after = await run(server.base, 'gc', '--project', 'large-shop', '--dry-run');
-    check('gc sweeps again while the server says it left blobs for the next sweep, and says what all its sweeps removed', () => {
-      assert.equal(large.code, 0, large.stderr);
-      assert.match(out(large), /^swept blobs\/large-shop: removed 1,500 \([\d.]+K\) · kept 0$/);
-      assert.equal(out(after), 'blobs/large-shop: no blobs');
-    });
 
-    const refusedLater = await sequence(server.base, [
-      [200, {}, { ok: true, removed: 1000, bytes: 2_048_000, kept: 700, keptBytes: 1_433_600, more: true }],
-      [409, { 'retry-after': '600' }, { error: 'project written during sweep', retryAfter: 600 }],
-    ]);
-    const stuck = await sequence(server.base, [[200, {}, { ok: true, removed: 0, bytes: 0, kept: 700, keptBytes: 1_433_600, more: true }]]);
+    let busyOnce = 0;
+    const once = await proxy(server.base, async (method, url) => (isLaterPage(method, url) && !busyOnce++ ? [503, { 'retry-after': '1' }, { error: 'storage is busy', retryAfter: 1 }] : null));
+    const failing = await proxy(server.base, async (method, url) => (isLaterPage(method, url) ? [502, {}, { error: 'blob report failed' }] : null));
+    const looping = await proxy(server.base, async (method, url) => (method === 'GET' && isBlobs(url) ? [200, {}, { project: 'acme-shop', blobs: [], refs: [], cursor: 'around' }] : null));
+    const other = await proxy(server.base, async (method, url) => (method === 'GET' && isBlobs(url) ? [200, {}, { captures: [] }] : null));
     try {
-      const partly = await run(refusedLater.base, 'gc', '--project', 'acme-shop');
-      const once = await run(stuck.base, 'gc', '--project', 'acme-shop');
-      check('a sweep refused after earlier sweeps removed blobs says what they removed, with when to retry, and exits 1', () => {
-        assert.equal(partly.code, 1);
-        assert.equal(partly.stdout, '');
-        assert.equal(partly.stderr.trim(), 'not swept to the end: acme-shop was written during the sweep (it may be recording), after it removed 1,000 (2.0M); retry in 10 min');
+      const waited = await run(once.base, 'gc', '--project', 'acme-shop', '--dry-run');
+      const failed = await run(failing.base, 'gc', '--project', 'acme-shop', '--grace', '0');
+      const failedPages = failing.log.length;
+      const stuck = await run(looping.base, 'gc', '--project', 'acme-shop');
+      const notPage = await run(other.base, 'gc', '--project', 'acme-shop', '--grace', '0');
+      const left = await missing(server.base, 'acme-shop', [R]);
+      check('a page the storage is too busy for is asked for again, and the walk goes on', () => {
+        assert.equal(waited.code, 0, waited.stderr);
+        assert.match(out(waited), /^blobs\/acme-shop: 1 blob /);
       });
-      check('a sweep that says there are more but removed none is not sent again', () => {
-        assert.equal(once.code, 0, once.stderr);
-        assert.equal(out(once), 'swept blobs/acme-shop: removed 0 · kept 700 (1.4M)');
-        assert.equal(stuck.left(), 0);
+      check('a page that fails stops the sweep, with nothing removed', () => {
+        assert.equal(failed.code, 1);
+        assert.match(failed.stderr, /^502 /);
+        assert.ok(!failing.log.slice(0, failedPages).includes('DELETE blobs sweep'), failing.log.join(', '));
+        assert.deepEqual(left, []);
+      });
+      check('a server whose cursors go round is left, with nothing removed', () => {
+        assert.equal(stuck.code, 1);
+        assert.match(stuck.stderr, /^the server gave a cursor that does not lead on/);
+        assert.ok(!looping.log.includes('DELETE blobs sweep'), looping.log.join(', '));
+      });
+      check('an answer that is no page stops the sweep, with nothing removed', () => {
+        assert.equal(notPage.code, 1);
+        assert.match(notPage.stderr, /^the server's answer to view=blobs is not a page of blobs/);
+        assert.ok(!other.log.includes('DELETE blobs sweep'), other.log.join(', '));
       });
     } finally {
-      await refusedLater.close();
-      await stuck.close();
+      await once.close();
+      await failing.close();
+      await looping.close();
+      await other.close();
+    }
+
+    // A server that gives references before blobs: the protocol's servers do
+    // not, and it says a client does not depend on that.
+    const A = sha('first');
+    const B = sha('second');
+    const named = [];
+    const reordered = await proxy(server.base, async (method, url, body) => {
+      if (method === 'DELETE' && isBlobs(url)) {
+        if (!url.searchParams.has('sweep')) return [200, {}, { ok: true, sweep: 'a'.repeat(32) }];
+        const { digests } = JSON.parse(body.toString());
+        named.push(...digests);
+        return [200, {}, { ok: true, removed: digests }];
+      }
+      if (method !== 'GET' || !isBlobs(url)) return null;
+      return url.searchParams.has('cursor')
+        ? [200, {}, { project: 'acme-shop', blobs: [{ digest: A, bytes: 10, age: 9 * DAY }, { digest: B, bytes: 20, age: 9 * DAY }], refs: [] }]
+        : [200, {}, { project: 'acme-shop', blobs: [], refs: [A], cursor: 'next' }];
+    });
+    try {
+      const swept = await run(reordered.base, 'gc', '--project', 'acme-shop');
+      check('a reference that comes before its blob still keeps it', () => {
+        assert.equal(swept.code, 0, swept.stderr);
+        assert.deepEqual(named, [B]);
+        assert.equal(out(swept), 'swept blobs/acme-shop: removed 1 (20B) · kept 1 (10B)');
+      });
+    } finally {
+      await reordered.close();
     }
   }
 
@@ -313,88 +455,6 @@ try {
   await plain.stop();
   await server.stop();
   await rm(cacheDir, { recursive: true, force: true });
-}
-
-// --- how long gc waits for a sweep ---------------------------------------------------
-// A server sends nothing of a sweep until it has read every refs file of the
-// project, which the application may take 300 seconds to do; a page of a
-// report is a bounded request like any other. gc runs here in this process,
-// with a stand-in for fetch() that answers when the test says, and the timers
-// mocked, so that minutes pass at once.
-{
-  const { mock } = await import('node:test');
-  const { gc } = await import('../commands/gc.mjs');
-  const { createClient } = await import('../lib/client.mjs');
-  const realFetch = globalThis.fetch;
-  const realLog = console.log;
-  const printed = [];
-  /** The requests made, each with `answer(body)` and whether it was given up. */
-  const asked = [];
-  globalThis.fetch = (url, init = {}) => {
-    const path = String(url).replace(/^http:\/\/[^/]+/, '');
-    if (path === '/api/ingest') return Promise.resolve(Response.json({ protocol: 1, features: ['blobs'], views: ['blobs'] }));
-    return new Promise((resolve, reject) => {
-      const request = { method: init.method ?? 'GET', path, abandoned: false, answer: (body) => resolve(Response.json(body)) };
-      init.signal?.addEventListener('abort', () => {
-        request.abandoned = true;
-        reject(init.signal.reason);
-      });
-      asked.push(request);
-    });
-  };
-  console.log = (...args) => printed.push(args.join(' '));
-  mock.timers.enable({ apis: ['setTimeout'] });
-  const settle = () => new Promise((done) => setImmediate(done));
-  const runGc = (flags, switches = []) => {
-    const flag = (name) => flags[name] ?? null;
-    const client = createClient({ base: 'http://netcapture.example.test', secret: SECRET, flag });
-    return gc({ client, flag, has: (name) => switches.includes(name) }).then(() => 'done', (err) => err);
-  };
-  const waited = [];
-  try {
-    for (const [what, flags, switches, body] of [['a sweep', { project: 'blog' }, [], { ok: true, removed: 0, bytes: 0, kept: 0, keptBytes: 0 }]]) {
-      const from = asked.length;
-      const outcome = runGc(flags, switches);
-      await settle();
-      mock.timers.tick(299_000);
-      await settle();
-      const stillWaiting = asked.length === from + 1 && !asked[from].abandoned;
-      asked[from]?.answer(body);
-      waited.push([what, stillWaiting, await outcome]);
-    }
-    const from = asked.length;
-    const givenUp = runGc({ project: 'blog' });
-    await settle();
-    mock.timers.tick(331_000);
-    await settle();
-    waited.push(['a sweep past 330 s', asked[from]?.abandoned, await givenUp]);
-    const pageFrom = asked.length;
-    const givenUpPage = runGc({ project: 'blog' }, ['dry-run']);
-    await settle();
-    mock.timers.tick(61_000);
-    await settle();
-    waited.push(['a page past 60 s', asked[pageFrom]?.abandoned, await givenUpPage]);
-  } finally {
-    mock.timers.reset();
-    globalThis.fetch = realFetch;
-    console.log = realLog;
-  }
-  check('gc waits for a sweep for as long as the server may take, past the minute other requests wait', () => {
-    for (const [what, stillWaiting, outcome] of waited.slice(0, 1)) {
-      assert.ok(stillWaiting, `${what} was given up within 299 s`);
-      assert.equal(outcome, 'done', `${what}: ${outcome?.message ?? outcome}`);
-    }
-  });
-  check('... and gives one up once the server has sent nothing for 330 s', () => {
-    const [, abandoned, outcome] = waited[1];
-    assert.ok(abandoned);
-    assert.match(String(outcome?.message), /^the server sent nothing for 330 seconds: \/api\/captures\?view=blobs&project=blog/);
-  });
-  check('a page of a report is given up after the minute other requests wait', () => {
-    const [, abandoned, outcome] = waited[2];
-    assert.ok(abandoned);
-    assert.match(String(outcome?.message), /^the server sent nothing for 60 seconds: \/api\/captures\?view=blobs&project=blog/);
-  });
 }
 
 console.log('gc command');

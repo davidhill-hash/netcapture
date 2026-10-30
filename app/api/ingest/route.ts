@@ -135,6 +135,11 @@ export async function POST(req: Request): Promise<Response> {
   const op = payload.op === 'have' || payload.op === 'blob' ? (blobsAdvertised() ? payload.op : null) : payload.op;
 
   try {
+    // The blobs feature: any operation of a project ends a sweep of it, when
+    // it begins, so that a write in progress when a sweep checks has done so
+    // already, and a write that adds what a walk may have gone past does so
+    // again once it has stored that (lib/sweep.ts). One call, and no read.
+    if (blobsAdvertised()) await store.clearSweep(project);
     switch (op) {
       case 'start': {
         // Stored only while the feature is advertised; otherwise ignored, as
@@ -182,7 +187,10 @@ export async function POST(req: Request): Promise<Response> {
         // put, and no read (writeRefs).
         const blobs = blobsAdvertised();
         const refs = blobs ? chunkReferences(entries, events ?? []) : [];
-        if (refs.length) await store.writeRefs(project, id, seq, refs);
+        if (refs.length) {
+          await store.writeRefs(project, id, seq, refs);
+          await store.clearSweep(project);
+        }
         // While this server offers blobs, it stores entries and events
         // gzipped, which keeps 15 to 30 per cent of their size: storage is
         // what runs out first on Vercel Hobby. Every read takes either form,
@@ -243,6 +251,7 @@ export async function POST(req: Request): Promise<Response> {
         const upload = blobUpload(payload);
         if ('error' in upload) return refused(upload.error);
         await store.writeBlob(project, upload.digest, upload.bytes, { compress: upload.text });
+        await store.clearSweep(project);
         return Response.json({ ok: true, digest: upload.digest, bytes: upload.bytes.length }, { headers: RESPONSE_HEADERS });
       }
 

@@ -46,10 +46,12 @@ import {
   StorageBusy,
   storedArray,
   storedText,
+  sweepKey,
+  sweepOfMark,
   summariseProjects,
   unpacked,
 } from './shared';
-import type { CaptureMeta, CaptureStore, HarEntry, ListedBlob, ProjectSummary, StoredObject } from './types';
+import type { CaptureMeta, CaptureStore, HarEntry, ListedBlob, ProjectSummary } from './types';
 
 // Every key and listing prefix is built by captureKey() or projectKey(), which
 // refuse a name that is not one. A key is a string here, not a path, but the
@@ -180,32 +182,6 @@ async function listUnder(prefix: string) {
   return found.sort((a, b) => a.pathname.localeCompare(b.pathname));
 }
 
-/**
- * Every object under `prefix`, with what the report and the sweep compare
- * two listings by (lib/sweep.ts): a put changes an object's upload time and,
- * for other bytes, its ETag. Paged through to the end, one list() call a
- * thousand objects, an advanced operation each; a page that fails throws, as
- * blobFailure() gives it.
- */
-async function objectsUnder(prefix: string): Promise<StoredObject[]> {
-  const found: StoredObject[] = [];
-  let cursor: string | undefined;
-  do {
-    let page;
-    try {
-      page = await list({ prefix, cursor, limit: 1000 });
-    } catch (err) {
-      throw blobFailure(err);
-    }
-    for (const blob of page.blobs) {
-      const written = new Date(blob.uploadedAt).getTime();
-      found.push({ key: blob.pathname, size: blob.size, written, version: `${blob.size}:${written}:${blob.etag ?? ''}` });
-    }
-    cursor = page.hasMore ? page.cursor : undefined;
-  } while (cursor);
-  return found;
-}
-
 /** One list() call, failing as writeJson() does. */
 async function listed(options: { prefix: string; cursor?: string; limit: number }) {
   try {
@@ -310,19 +286,10 @@ export const blobStore: CaptureStore = {
     return unpacked(Readable.fromWeb(result.stream as WebReadableStream<Uint8Array>));
   },
 
-  // Two listings, the project's blobs and then its captures, one after the
-  // other: a refs object written while the blobs are listed is then in the
-  // listing of the captures (lib/sweep.ts).
-  async projectObjects(project) {
-    const blobs = await objectsUnder(blobsPrefix(project));
-    return [...blobs, ...(await objectsUnder(`${projectKey(project)}/`))];
-  },
-
   // Read through the cache, as a blob is: the bytes at a refs object's key
-  // never change, so a cached copy is the same list, and a sweep's reads cost
+  // never change, so a cached copy is the same list, and a walk's reads cost
   // no operation once the CDN has them. The listing says which refs objects
-  // there are; a cached copy of one deleted since is never asked for, and a
-  // read that finds none of one listed counts as a write (lib/sweep.ts).
+  // there are, and a cached copy of one deleted since is never asked for.
   async readRefs(key) {
     if (!isRefsKey(key)) throw new Error(`not a refs object: ${JSON.stringify(key)}`);
     let result;
@@ -373,6 +340,39 @@ export const blobStore: CaptureStore = {
       bytes += size;
     }
     return { keys, cursor: page.hasMore ? (page.cursor ?? null) : null };
+  },
+
+  // One put, an advanced operation, for each sweep.
+  async writeSweepMark(project, sweep) {
+    const key = sweepKey(project);
+    try {
+      await put(key, JSON.stringify({ sweep }), { access: 'private', contentType: 'application/json', addRandomSuffix: false, allowOverwrite: true, cacheControlMaxAge: 0 });
+    } catch (err) {
+      throw blobFailure(err);
+    }
+  },
+
+  // Past the cache: the mark is what says that nothing was written, and a
+  // cached copy would still say so after a write removed it.
+  async readSweepMark(project) {
+    const key = sweepKey(project);
+    let result;
+    try {
+      result = await get(key, { access: 'private', useCache: false });
+    } catch (err) {
+      if (err instanceof BlobNotFoundError || /not found|404/i.test(String(err))) return null;
+      throw readFailure(err);
+    }
+    if (!result) return null;
+    if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${key}: status ${result.statusCode}`);
+    return sweepOfMark(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer())));
+  },
+
+  // A delete of an object that is not stored succeeds and is not billed, as
+  // for a seq sent without events, so every operation of a project can make
+  // this one, and no read that a write could land after.
+  async clearSweep(project) {
+    await remove(sweepKey(project));
   },
 
   // del() of an object that is not stored succeeds, so the blobs removed

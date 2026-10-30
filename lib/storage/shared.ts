@@ -114,6 +114,25 @@ export function blobsPrefix(project: string): string {
   return `${BLOB_ROOT}/${project}/`;
 }
 
+/**
+ * Where a sweep of a project keeps its mark (lib/sweep.ts): beside the
+ * project's blobs, and at no blob's address. It throws, as blobKey() does,
+ * for a name that is not one.
+ */
+export function sweepKey(project: string): string {
+  return `${blobsPrefix(project)}sweep.json`;
+}
+
+/** The id a stored sweep mark holds, or null for anything else: a mark that cannot be read is no mark, and stops its sweep. */
+export function sweepOfMark(text: string | null): string | null {
+  try {
+    const sweep = JSON.parse(text ?? 'null')?.sweep;
+    return typeof sweep === 'string' ? sweep : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A blob's key as blobKey() builds it: its project, its shard and its hex digits. */
 const BLOB_KEY = /^blobs\/([^/]+)\/sha256\/([0-9a-f]{2})\/([0-9a-f]{64})$/;
 

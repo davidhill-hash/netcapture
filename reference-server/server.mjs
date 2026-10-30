@@ -696,121 +696,71 @@ const blobHeaders = (hex) => ({
 
 // --- reports and sweeps (the blobs feature) ----------------------------------
 //
-// GET /api/captures?view=blobs&project=<p> reports a project's blobs: how
-// many, how many the refs files of its captures list, and how many a sweep
-// would remove; without a project, every project that has blobs, a project
-// whose captures are all deleted included. DELETE with view=blobs sweeps a
-// project: it removes the blobs no refs file lists that were uploaded more
-// than `grace` seconds before it began, a day unless it says. Deleting a
-// capture never starts one.
+// A project can hold more than one request can read, and every request here
+// does a bounded amount of work, so neither a report nor a sweep reads a
+// project whole. GET /api/captures?view=blobs&project=<p> is a walk of
+// bounded pages, the project's blobs and then the digests the refs files of
+// its captures list, and it is the client that joins them; without a project,
+// it walks every project that has blobs, a project whose captures are all
+// deleted included. A sweep is a series of requests that a client drives:
+// DELETE with view=blobs begins one, and DELETE with a `sweep` id removes
+// the blobs the body names. Deleting a capture never starts one.
 //
-// A sweep removes nothing while the project is being written. It lists every
-// file the project has, its captures' and its blobs', reads every refs file
-// that listing names, chooses the blobs none lists that were uploaded before
-// it began (more than the grace before), and immediately before it removes
-// them, lists the project again: if a file was written since it began, by
-// its time, or was added, or written again, between the listings, a rename
-// into place gives the name a new inode, it removes nothing and answers 409. A chunk writes its refs file before itself (the chunk op),
-// so a chunk stored while the sweep ran, one that refers to a blob it chose
-// included, shows in the second listing; so does a start, and a blob
-// uploaded, or uploaded again. Temporary files are listed too, and one the
-// second listing finds that is less than an hour old is a write in progress,
-// which a rename puts in place after the check: it counts as a write, even
-// one the first listing found too. The listings walk the blobs first and
-// the captures last, so that a refs file written while the blobs are walked
-// is in the second. A sweep removes at most SWEEP_LIMIT blobs, and says
-// `more: true` when it chose more, for the client to sweep again. What no
-// check sees is a write after the second listing, such as a chunk from a
-// client a `have` answered before the blob it asked about was removed: that
-// chunk then refers to a blob the project lacks, which its reads mark
-// `_blobMissing`, never as other bytes.
+// A chunk stored behind the walk's cursor, which refers to a blob the client
+// is about to name, is seen by no walk. So a sweep begins by storing a mark,
+// blobs/<project>/sweep.json, and every op of the project removes it: when it
+// begins, so that a write in progress when a sweep checks has removed it
+// already, and once a chunk's refs, or a blob, are stored, before the chunk
+// is, so that a sweep that began while the op was under way loses its mark
+// too. Before it removes anything, a removal reads the mark. The mark still
+// there, and this sweep's, says that no op of the project has reached either
+// point since the sweep began, so the walk, which came after the mark, saw
+// every refs file there is: refs are written once, and before their chunk.
+// The check is one read, however large the project is, and a removal takes at
+// most SWEEP_BATCH blobs, so that a write goes unseen for one batch of
+// removals at most. A second sweep's mark replaces the first's, and that
+// sweep stops, as for a write. A client that stops part-way leaves a mark
+// that the next write removes. What no check sees is an op that begins after
+// the last check: a chunk sent then, which refers to a blob the project no
+// longer has, is marked `_blobMissing` in its reads, never given other bytes.
 
-/** How long a blob is kept after it was uploaded, in seconds, when a report or a sweep is not given a grace. */
-const DEFAULT_GRACE = 86_400;
 /** What a sweep that found its project written answers in retryAfter, in seconds: such a project is usually being recorded. */
 const WRITTEN_RETRY_AFTER = 600;
-/**
- * The most blobs one sweep removes, the oldest it chose; it says `more: true`
- * when it chose more, and the client sweeps again. Each sweep checks before
- * it removes, so a write while blobs are removed goes unseen for one batch
- * of removals at most.
- */
-const SWEEP_LIMIT = 1000;
-/** A refs file's path below the data directory, as the chunk op writes one. */
-const REFS_KEY = /^captures\/([^/]+)\/([^/]+)\/refs\/\d{6,}\/[0-9a-f]{64}\.json$/;
-/** A blob's path below the data directory, as blobPath() makes one. */
-const BLOB_KEY = /^blobs\/([^/]+)\/sha256\/([0-9a-f]{2})\/([0-9a-f]{64})$/;
+/** The most blobs one removal takes. Each removal checks before it removes, so a write while blobs are removed goes unseen for one batch at most. */
+const SWEEP_BATCH = 1000;
 
-/** A `grace` parameter: DEFAULT_GRACE when there is none, seconds as an integer of 0 or more, or null for a 400. */
-function graceOf(raw) {
-  if (raw === null) return DEFAULT_GRACE;
-  return /^\d{1,15}$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
+/** A sweep's id, as beginSweep() makes one. */
+const SWEEP_ID = /^[0-9a-f]{32}$/;
+
+/** The file of a project's sweep mark. */
+const sweepMark = (project) => join(blobsOf(project), 'sweep.json');
+
+/** Removes a project's sweep mark, if it has one: every op of the project does. */
+const clearSweep = (project) => rm(sweepMark(project), { force: true });
+
+/** Begins a sweep of a project: stores its mark, in place of any other's, and returns its id. */
+async function beginSweep(project) {
+  const sweep = randomUUID().replaceAll('-', '');
+  await mkdir(blobsOf(project), { recursive: true });
+  await writeDurably(`${sweepMark(project)}.${randomUUID()}.tmp`, JSON.stringify({ sweep }), sweepMark(project));
+  return sweep;
 }
 
-/** The digest of the blob at a path below the data directory, of `project`, or null for a file at no blob's address. */
-function blobAt(key, project) {
-  const match = BLOB_KEY.exec(key);
-  return match && match[1] === project && match[3].slice(0, 2) === match[2] ? `sha256:${match[3]}` : null;
+/** Whether a sweep's mark is still there: nothing has been written to the project since it began. */
+async function sweepIntact(project, sweep) {
+  try {
+    return JSON.parse(await readFile(sweepMark(project), 'utf8')).sweep === sweep;
+  } catch (err) {
+    if (err.code === 'ENOENT' || err instanceof SyntaxError) return false;
+    throw err;
+  }
 }
 
-/**
- * Every file under a directory, its temporary files included, as { key,
- * size, written, version, pending }, key its path below the data directory.
- * The version changes with every write of a file, a rename into place among
- * them. `pending` marks the temporary file of a write in progress: one less
- * than LEFTOVER_MS old, which an older one, left by a write that never
- * finished, is not. A directory that is not there lists as empty; any other
- * failure throws, where walk() passes over it: a refs file left out of a
- * sweep's listing would let it remove what that file lists.
- */
-async function filesUnder(dir) {
-  const found = [];
-  const missing = (err) => err.code === 'ENOENT' || err.code === 'ENOTDIR';
-  const visit = async (current) => {
-    let items;
-    try {
-      items = await readdir(current, { withFileTypes: true });
-    } catch (err) {
-      if (missing(err)) return;
-      throw err;
-    }
-    for (const item of items) {
-      const child = join(current, item.name);
-      if (item.isDirectory()) {
-        await visit(child);
-        continue;
-      }
-      let info;
-      try {
-        info = await stat(child, { bigint: true });
-      } catch (err) {
-        // Renamed or removed since the directory was read: the next listing shows it.
-        if (missing(err)) continue;
-        throw err;
-      }
-      found.push({
-        key: child.slice(ROOT.length + 1).split(sep).join('/'),
-        size: Number(info.size),
-        written: Number(info.mtimeMs),
-        version: `${info.size}:${info.mtimeNs}:${info.ino}`,
-        pending: item.name.endsWith('.tmp') && Number(info.mtimeMs) > Date.now() - LEFTOVER_MS,
-      });
-    }
-  };
-  await visit(dir);
-  return found;
-}
-
-/**
- * Every file of a project, its blobs' and then its captures', in that order,
- * so that a refs file written while the blobs are walked is in it, or null
- * for a name that is not one.
- */
-async function projectFiles(project) {
-  const own = blobsOf(project);
-  const captures = resolve(CAPTURES, project);
-  if (!own || captures !== `${CAPTURES}${sep}${project}`) return null;
-  return [...(await filesUnder(own)), ...(await filesUnder(captures))];
+/** A removal's body: the blobs to remove, and whether it is the sweep's last, or null for anything else. */
+function sweepBody(value) {
+  const digests = Array.isArray(value?.digests) ? value.digests : null;
+  if (!digests || digests.length > SWEEP_BATCH || !digests.every((digest) => typeof digest === 'string' && DIGEST.test(digest))) return null;
+  return { digests, last: value.last === true };
 }
 
 /**
@@ -835,29 +785,6 @@ async function readRefs(key) {
   }
   return digests;
 }
-
-/** One listing of a project and every refs file it names, read 8 at a time: { files, blobs (digest to file), referenced, gone }. */
-async function census(project, files) {
-  const refs = files.filter((file) => REFS_KEY.exec(file.key)?.[1] === project).map((file) => file.key);
-  const referenced = new Set();
-  const gone = [];
-  for (let i = 0; i < refs.length; i += 8) {
-    const read = await Promise.all(refs.slice(i, i + 8).map(readRefs));
-    read.forEach((digests, j) => {
-      if (digests === null) gone.push(refs[i + j]);
-      else for (const digest of digests) referenced.add(digest);
-    });
-  }
-  const blobs = new Map();
-  for (const file of files) {
-    const digest = blobAt(file.key, project);
-    if (digest) blobs.set(digest, file);
-  }
-  return { files, blobs, referenced, gone };
-}
-
-/** Whether an unreferenced blob is old enough to remove: uploaded more than `grace` seconds before `start`; with a grace of 0, before it. */
-const pastGrace = (file, grace, start) => file.written < start - grace * 1000;
 
 /** How many blobs one page of view=blobs lists at most. */
 const BLOBS_PAGE = 1000;
@@ -1045,37 +972,28 @@ async function removeEmptied(project, digests) {
   }
 }
 
-/** The sweep, as the section above says: { removed, bytes, kept, keptBytes }, or { written: true } and nothing removed. */
-async function sweepBlobs(project, grace) {
-  const start = Date.now();
-  const before = await census(project, await projectFiles(project));
-  const removable = [...before.blobs].filter(([digest, file]) => !before.referenced.has(digest) && pastGrace(file, grace, start));
-  const sizes = (files) => files.reduce((sum, file) => sum + file.size, 0);
-  if (!removable.length) return { removed: 0, bytes: 0, kept: before.blobs.size, keptBytes: sizes([...before.blobs.values()]) };
-  // The oldest SWEEP_LIMIT, and `more` for the rest.
-  removable.sort(([a, x], [b, y]) => x.written - y.written || (a < b ? -1 : a > b ? 1 : 0));
-  const chosen = removable.slice(0, SWEEP_LIMIT);
-  // The check, immediately before anything is removed.
-  const after = await projectFiles(project);
-  const versions = new Map(before.files.map((file) => [file.key, file.version]));
-  const written = (file) => file.pending || file.written >= start || versions.get(file.key) !== file.version || before.gone.includes(file.key);
-  if (after.some(written)) return { written: true };
-  let removed = 0;
-  let bytes = 0;
-  for (const [digest, file] of chosen) {
+/**
+ * One removal of a sweep: the blobs of `digests` that the project has, or
+ * null, with nothing removed, when the sweep's mark is gone. The check comes
+ * immediately before the removal. The last removal then takes the mark away,
+ * so that a failure before that leaves a request a client can send again,
+ * and the directories of a project with no blob left go with it.
+ */
+async function removeSwept(project, sweep, digests, last) {
+  if (!(await sweepIntact(project, sweep))) return null;
+  const removed = [];
+  for (const digest of digests) {
     try {
       await rm(blobPath(project, digest));
-      removed += 1;
-      bytes += file.size;
+      removed.push(digest);
     } catch (err) {
       // Removed already, by another sweep.
       if (err.code !== 'ENOENT') throw err;
     }
   }
-  await removeEmptied(project, chosen.map(([digest]) => digest));
-  const blobsAfter = after.filter((file) => blobAt(file.key, project));
-  const more = removable.length > chosen.length ? { more: true } : {};
-  return { removed, bytes, kept: blobsAfter.length - removed, keptBytes: sizes(blobsAfter) - bytes, ...more };
+  if (last) await clearSweep(project);
+  await removeEmptied(project, digests);
+  return removed;
 }
 
 // --- the four routes --------------------------------------------------------
@@ -1167,6 +1085,12 @@ async function ingest(req, res, url) {
   const capture = dir(project, id);
   if (!capture) return json(res, 400, { error: 'bad captureId' });
 
+  // The blobs feature: any op of a project ends a sweep of it, when it begins,
+  // so that a write in progress when a sweep checks has done so already, and
+  // a write that adds what a walk may have gone past does so again once it
+  // has stored that (see Reports and sweeps).
+  if (BLOBS) await clearSweep(project);
+
   if (payload.op === 'start') {
     // The listed fields are stored, and no others: an unrecognised field is
     // ignored. The policy is one only while the feature is advertised.
@@ -1220,6 +1144,7 @@ async function ingest(req, res, url) {
     if (refs.length) {
       const name = createHash('sha256').update(JSON.stringify(refs)).digest('hex');
       await writeJson(join(capture, 'refs', pad(seq), `${name}.json`), refs);
+      await clearSweep(project);
     }
     await writeJson(join(capture, 'chunks', `${pad(seq)}.json`), entries);
     if (pages.length) await writeJson(join(capture, 'pages', `${pad(seq)}.json`), pages);
@@ -1274,6 +1199,7 @@ async function ingest(req, res, url) {
     const upload = blobUpload(payload);
     if (upload.error) return json(res, 400, { error: upload.error });
     await writeBlob(project, payload.digest, upload.bytes);
+    await clearSweep(project);
     return json(res, 200, { ok: true, digest: payload.digest, bytes: upload.bytes.length });
   }
 
@@ -1736,6 +1662,8 @@ async function listRoute(req, res, url) {
   // The blobs feature's report and sweep. Without the feature, view=blobs is
   // a view this server does not know: the listing, and a delete that names
   // no capture.
+  const written = () => json(res, 409, { error: 'project written during sweep', retryAfter: WRITTEN_RETRY_AFTER }, { 'retry-after': String(WRITTEN_RETRY_AFTER) });
+  const sweepId = url.searchParams.get('sweep');
   if (BLOBS && url.searchParams.get('view') === 'blobs' && req.method === 'GET') {
     const limit = limitOf(url.searchParams.get('limit'));
     if (limit === null) return json(res, 400, { error: 'limit must be an integer of 1 or more' });
@@ -1744,19 +1672,23 @@ async function listRoute(req, res, url) {
     if (named && !project) return json(res, 400, { error: 'bad project' });
     const walk = cursorOf(url.searchParams.get('cursor'), project);
     if (!walk) return json(res, 400, { error: 'bad cursor' });
+    // The walk of a sweep: said as soon as it is known that it was for nothing.
+    if (sweepId !== null) {
+      if (!project || !SWEEP_ID.test(sweepId)) return json(res, 400, { error: 'bad sweep' });
+      if (!(await sweepIntact(project, sweepId))) return written();
+    }
     return json(res, 200, project ? await blobsView(project, walk, limit) : await blobTotalsView(walk, limit));
   }
   if (BLOBS && url.searchParams.get('view') === 'blobs' && req.method === 'DELETE') {
-    const grace = graceOf(url.searchParams.get('grace'));
-    if (grace === null) return json(res, 400, { error: 'grace must be a number of seconds, 0 or more' });
     // Never a default project: a sweep removes blobs, of the project it names.
     const project = safeName(url.searchParams.get('project'));
     if (!project) return json(res, 400, { error: 'a sweep needs a project' });
-    const outcome = await sweepBlobs(project, grace);
-    if (outcome.written) {
-      return json(res, 409, { error: 'project written during sweep', retryAfter: WRITTEN_RETRY_AFTER }, { 'retry-after': String(WRITTEN_RETRY_AFTER) });
-    }
-    return json(res, 200, { ok: true, ...outcome });
+    if (sweepId === null) return json(res, 200, { ok: true, sweep: await beginSweep(project) });
+    if (!SWEEP_ID.test(sweepId)) return json(res, 400, { error: 'bad sweep' });
+    const body = sweepBody(await readPayload(req).catch(() => null));
+    if (!body) return json(res, 400, { error: `a removal needs digests, a list of at most ${SWEEP_BATCH} sha256 digests` });
+    const removed = await removeSwept(project, sweepId, body.digests, body.last);
+    return removed ? json(res, 200, { ok: true, removed }) : written();
   }
 
   if (req.method === 'DELETE') {

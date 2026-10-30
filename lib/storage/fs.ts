@@ -40,9 +40,10 @@ import {
   storedArray,
   storedText,
   summariseProjects,
+  sweepOfMark,
   unpacked,
 } from './shared';
-import type { CaptureMeta, CaptureStore, HarEntry, ListedBlob, ProjectSummary, StoredObject } from './types';
+import type { CaptureMeta, CaptureStore, HarEntry, ListedBlob, ProjectSummary } from './types';
 
 /**
  * How many directories one page of a walk reads at most: it stops there and
@@ -317,53 +318,6 @@ export function createFsStore(rootDir: string): CaptureStore {
    */
   const keyPath = (key: string) => (isStorageKey(key) ? pathOf(key) : null);
 
-  /**
-   * Every file under `dir`, a project's captures or its blobs, as the
-   * report and the sweep list them (projectObjects): with the temporary
-   * files of writes in progress, which listUnder() leaves out, `pending`
-   * while they are younger than LEFTOVER_MS, and a version that any write
-   * of a file changes, a rename into place, which gives the name a new
-   * inode, among them. A directory that is not there lists as empty; any
-   * other failure throws, where listUnder() passes over it: a refs file
-   * left out of a sweep's listing would free what it lists.
-   */
-  async function objectsUnder(dir: string): Promise<StoredObject[]> {
-    const found: StoredObject[] = [];
-    const missing = (err: unknown) => ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '');
-    const walk = async (path: string) => {
-      let items;
-      try {
-        items = await readdir(path, { withFileTypes: true });
-      } catch (err) {
-        if (missing(err)) return;
-        throw err;
-      }
-      for (const item of items) {
-        const child = join(path, item.name);
-        if (item.isDirectory()) {
-          await walk(child);
-          continue;
-        }
-        // Gone since the directory was read: a write that renamed it, or
-        // a capture being deleted, which the next listing shows.
-        const info = await stat(child, { bigint: true }).catch((err) => {
-          if (missing(err)) return null;
-          throw err;
-        });
-        if (!info) continue;
-        found.push({
-          key: relative(base, child).split(sep).join('/'),
-          size: Number(info.size),
-          written: Number(info.mtimeMs),
-          version: `${info.size}:${info.mtimeNs}:${info.ino}`,
-          pending: item.name.endsWith('.tmp') && Number(info.mtimeMs) > Date.now() - LEFTOVER_MS,
-        });
-      }
-    };
-    await walk(dir);
-    return found;
-  }
-
   /** The directory of a project's blobs, held to blobs/ as blobPathOf() holds what is in it. */
   const blobsDir = (project: string) => {
     const own = join(blobRoot, project);
@@ -380,6 +334,8 @@ export function createFsStore(rootDir: string): CaptureStore {
    * makes it again (writeBlob()). One that cannot be removed for another
    * reason is left, with a warning: its blobs are removed by then.
    */
+  const pathOfSweep = (project: string) => join(blobsDir(project), 'sweep.json');
+
   async function removeEmptied(project: string, digests: string[]) {
     const own = blobsDir(project);
     const shards = [...new Set(digests.map((digest) => dirname(blobPath(project, digest))))];
@@ -505,12 +461,6 @@ export function createFsStore(rootDir: string): CaptureStore {
       return unpacked(handle.createReadStream());
     },
 
-    // The blobs first and the captures last: a refs file written while the
-    // blobs are walked is then in the listing (lib/sweep.ts).
-    async projectObjects(project) {
-      return [...(await objectsUnder(blobsDir(project))), ...(await objectsUnder(pathOf(projectKey(project))))];
-    },
-
     async readRefs(key) {
       if (!isRefsKey(key)) throw new Error(`not a refs object: ${JSON.stringify(key)}`);
       const text = await readText(pathOf(key));
@@ -560,6 +510,23 @@ export function createFsStore(rootDir: string): CaptureStore {
         last = path.join('/');
       }
       return { keys, cursor: budget.stopped ? budget.stopped.join('/') : null };
+    },
+
+    async writeSweepMark(project, sweep) {
+      await writeJson(pathOfSweep(project), { sweep });
+    },
+
+    async readSweepMark(project) {
+      try {
+        return sweepOfMark(await readFile(pathOfSweep(project), 'utf8'));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw err;
+      }
+    },
+
+    async clearSweep(project) {
+      await rm(pathOfSweep(project), { force: true });
     },
 
     async removeBlobs(project, digests) {

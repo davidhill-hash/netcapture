@@ -5,24 +5,34 @@
 //   GET    /api/captures?view=projects                        list projects
 //   DELETE /api/captures?id=…[&project=…]                     delete one
 //   GET    /api/captures?view=blobs[&project=…][&limit=…][&cursor=…]   one page of a walk of blobs, every project's or one's
-//   DELETE /api/captures?view=blobs&project=…[&grace=…]       sweep a project's unreferenced blobs
+//   DELETE /api/captures?view=blobs&project=…                 begin a sweep of a project
+//   DELETE /api/captures?view=blobs&project=…&sweep=…         remove the blobs a body names, if nothing was written since
 
 import { blobsAdvertised } from '../../../lib/features';
 import { RESPONSE_HEADERS } from '../../../lib/protocol';
 import { authorized, DEFAULT_PROJECT, safeName, store, StorageBusy } from '../../../lib/store';
-import { blobsPage, blobTotalsPage, cursorOf, graceOf, limitOf, sweepBlobs, WRITTEN_RETRY_AFTER } from '../../../lib/sweep';
+import {
+  beginSweep,
+  blobsPage,
+  blobTotalsPage,
+  cursorOf,
+  limitOf,
+  removeSwept,
+  SWEEP_BATCH,
+  sweepBody,
+  sweepIdOf,
+  sweepIntact,
+  WRITTEN_RETRY_AFTER,
+} from '../../../lib/sweep';
 import { forgetCapture } from '../../../lib/view';
 
 export const dynamic = 'force-dynamic';
-// A sweep and a report read every refs file of a project, as many as the
-// project's captures have seqs: the time a download is given. `netcapture
-// gc` waits longer than this for one (REPORT_IDLE_MS in cli/commands/gc.mjs).
-export const maxDuration = 300;
+export const maxDuration = 60;
 
 const refused = (error: string) => Response.json({ error }, { status: 400, headers: RESPONSE_HEADERS });
 
 /**
- * Vercel Blob's rate limit, met by a report or a sweep, as the ingest route
+ * Vercel Blob's rate limit, met by a page or a sweep, as the ingest route
  * answers it while the server offers blobs: 503, and when to come back.
  * Any other failure is a 502 that names what failed.
  */
@@ -38,6 +48,13 @@ function failed(err: unknown, what: string): Response {
   return Response.json({ error: `${what} failed` }, { status: 502, headers: RESPONSE_HEADERS });
 }
 
+/** A sweep whose mark is gone: something was written to its project, and it removes nothing more. */
+const writtenDuringSweep = () =>
+  Response.json(
+    { error: 'project written during sweep', retryAfter: WRITTEN_RETRY_AFTER },
+    { status: 409, headers: { ...RESPONSE_HEADERS, 'Retry-After': String(WRITTEN_RETRY_AFTER) } },
+  );
+
 /**
  * The blobs feature's report, a page at a time: with a project, its blobs
  * and then the references its captures keep, for a client to join; without
@@ -52,7 +69,11 @@ async function reportBlobs(params: URLSearchParams): Promise<Response> {
   if (named && !project) return refused('bad project');
   const walk = cursorOf(params.get('cursor'), project);
   if (!walk) return refused('bad cursor');
+  // The walk of a sweep: said as soon as it is known that it was for nothing.
+  const sweep = params.has('sweep') ? sweepIdOf(params.get('sweep')!) : null;
+  if (params.has('sweep') && (!sweep || !project)) return refused('bad sweep');
   try {
+    if (sweep && project && !(await sweepIntact(store, project, sweep))) return writtenDuringSweep();
     const page = project ? await blobsPage(store, project, walk, limit) : await blobTotalsPage(store, walk, limit);
     return Response.json(page, { headers: RESPONSE_HEADERS });
   } catch (err) {
@@ -61,28 +82,24 @@ async function reportBlobs(params: URLSearchParams): Promise<Response> {
 }
 
 /**
- * The sweep: removes the project's blobs that none of its captures refers
- * to and that were uploaded more than `grace` seconds ago, a day unless it
- * says, at most SWEEP_LIMIT of them, with `more: true` when it left some for
- * the next, or 409 and nothing removed when the project was written while it
- * ran (lib/sweep.ts). The project is never a default: a sweep removes
+ * A sweep, one bounded request at a time (lib/sweep.ts). With no `sweep`, it
+ * begins one: it stores the mark every operation of the project removes, and
+ * answers its id. With one, it removes the blobs the body names, which the
+ * client found no capture refers to, if the mark is still there, or answers
+ * 409 and removes nothing. The project is never a default: a sweep removes
  * blobs, of the project it names.
  */
-async function sweep(params: URLSearchParams): Promise<Response> {
+async function sweep(req: Request, params: URLSearchParams): Promise<Response> {
   const project = safeName(params.get('project'));
   if (!project) return refused('a sweep needs a project');
-  const grace = graceOf(params.get('grace'));
-  if (grace === null) return refused('grace must be a number of seconds, 0 or more');
   try {
-    const outcome = await sweepBlobs(store, project, grace);
-    if (outcome.written) {
-      return Response.json(
-        { error: 'project written during sweep', retryAfter: WRITTEN_RETRY_AFTER },
-        { status: 409, headers: { ...RESPONSE_HEADERS, 'Retry-After': String(WRITTEN_RETRY_AFTER) } },
-      );
-    }
-    const { removed, bytes, kept, keptBytes, more } = outcome;
-    return Response.json({ ok: true, removed, bytes, kept, keptBytes, ...(more ? { more: true } : {}) }, { headers: RESPONSE_HEADERS });
+    if (!params.has('sweep')) return Response.json({ ok: true, sweep: await beginSweep(store, project) }, { headers: RESPONSE_HEADERS });
+    const id = sweepIdOf(params.get('sweep')!);
+    if (!id) return refused('bad sweep');
+    const body = sweepBody(await req.json().catch(() => null));
+    if (!body) return refused(`a removal needs digests, a list of at most ${SWEEP_BATCH} sha256 digests`);
+    const removed = await removeSwept(store, project, id, body.digests, body.last);
+    return removed ? Response.json({ ok: true, removed }, { headers: RESPONSE_HEADERS }) : writtenDuringSweep();
   } catch (err) {
     return failed(err, 'sweep');
   }
@@ -140,7 +157,7 @@ export async function DELETE(req: Request): Promise<Response> {
   }
   const params = new URL(req.url).searchParams;
   // Without the feature, a delete like any other, which names no capture: 400.
-  if (params.get('view') === 'blobs' && blobsAdvertised()) return sweep(params);
+  if (params.get('view') === 'blobs' && blobsAdvertised()) return sweep(req, params);
   const id = safeName(params.get('id'));
   const project = safeName(params.get('project'), DEFAULT_PROJECT);
   if (!id || !project) return Response.json({ error: 'bad id' }, { status: 400, headers: RESPONSE_HEADERS });
