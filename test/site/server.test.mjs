@@ -752,6 +752,9 @@ try {
       `fill="url(${site.origin('cdn')}/snapshot/sprite.svg#grad)"`,
       "pre.textContent = 'x'.repeat(20_000_000);",
       '<iframe id="touch" src="frame?token=sm&amp;depth=2"',
+      '<label for="named-for">Password</label>',
+      '<form class="account" id="kept-out"><input name="nodeType" value="kept-out-sm"></form>',
+      '<ul id="runs"></ul>',
     ])
       assert.ok(more.includes(part), part);
   });
