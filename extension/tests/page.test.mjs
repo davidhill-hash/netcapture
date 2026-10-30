@@ -1154,6 +1154,20 @@ const agentRecorder = (overrides = {}) => {
   });
 }
 
+{
+  // A value cut inside an emoji holds half of it, a lone surrogate, which a
+  // document, a message and a request all write as U+FFFD.
+  const { recorder, env } = agentRecorder();
+  const typed = 'hunter\ud83d2-pw';
+  const sent = typed.toWellFormed();
+  recorder.agentLive(TOP, [{ f: 'k2m9ax:3', v: typed, r: 'password', c: true, at: env.clock }]);
+  check('a typed value with a lone surrogate is looked for as typed and as sent, in the whole of a string and inside text', () => {
+    const live = recorder.liveText();
+    assert.deepEqual([live.exact.get(typed), live.exact.get(sent)], ['password', 'password']);
+    assert.deepEqual(live.within.map(([value]) => value).sort(), [typed, sent].sort());
+  });
+}
+
 // --- inputs, files and drags -----------------------------------------------------------------
 //
 // What a person typed or chose, the files they picked or dropped, and what

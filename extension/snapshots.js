@@ -591,7 +591,8 @@ export function maskMarkup(html, live) {
   const forms = longest(live.within.flatMap(([value, reason]) => [[value, reason], [escHtml(value), reason]]));
   const urlForms = longest(
     live.within.flatMap(([value, reason]) => {
-      const encoded = encodeURIComponent(value);
+      // As a URL holds it: encodeURIComponent() throws on a lone surrogate.
+      const encoded = encodeURIComponent(value.toWellFormed());
       return [[value, reason], [escHtml(value), reason], [encoded, reason], [encoded.replace(/%20/g, '+'), reason]];
     }),
   );

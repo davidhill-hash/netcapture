@@ -1760,15 +1760,20 @@ export class PageRecorder {
     return this.secretsCache.list;
   }
 
-  /** secrets() as a map from each value, trimmed too, to its reason. */
+  /**
+   * secrets() as a map from each value, as typed and as sent, trimmed too,
+   * to its reason: a value cut inside an emoji holds a lone surrogate, which
+   * a document, a message and a request write as U+FFFD.
+   */
   secretValues() {
     this.secrets();
     const values = this.secretsCache.values ?? new Map();
     if (!this.secretsCache.trimmed || this.secretsCache.trimmed.from !== values) {
       const trimmed = new Map();
       for (const [value, reason] of values) {
+        const sent = value.toWellFormed();
         trimmed.set(value, reason);
-        if (value.trim()) trimmed.set(value.trim(), reason);
+        for (const form of [value.trim(), sent, sent.trim()]) if (form) trimmed.set(form, reason);
       }
       this.secretsCache.trimmed = { from: values, map: trimmed };
     }
@@ -1958,10 +1963,10 @@ export class PageRecorder {
 
   /**
    * The values typed into credential fields (secrets()), for an outline's
-   * strings: { exact, within }, `exact` a map of each value, trimmed too, to
-   * its reason, looked for as the whole of a string, `within` those of at
-   * least LIVE_TEXT_CHARS characters, the longest first, looked for inside
-   * text. Null when there are none.
+   * strings: { exact, within }, `exact` secretValues(), looked for as the
+   * whole of a string, `within` those of at least LIVE_TEXT_CHARS
+   * characters, the longest first, looked for inside text. Null when there
+   * are none.
    */
   liveText() {
     const values = this.secretValues();
