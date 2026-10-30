@@ -287,14 +287,28 @@ const referring = (n, response, post = null) => ({
   request: { method: post ? 'POST' : 'GET', url: `https://example.com/${n}`, ...(post ? { postData: { mimeType: 'application/json', _blob: { digest: DIGEST(post), bytes: 1 } } } : {}) },
   response: { status: 200, content: { size: 1, mimeType: 'application/json', _blob: { digest: DIGEST(response), bytes: 1 } } },
 });
+/**
+ * What breaks the rule that a payload lives as long as its record counts it:
+ * a payload no record counts, which no one would ever delete, and a record
+ * that counts one it does not have. Empty when the rule holds.
+ */
+const payloadsAstray = (idb) => {
+  const name = (key) => key.join(' ');
+  const payloads = [...idb.data.get('payloads').keys()].map(name);
+  const counted = [...idb.data.get('blobs')].filter(([, row]) => row.size > 0).map(([key]) => name(key));
+  return [...payloads.filter((k) => !counted.includes(k)).map((k) => `no record counts ${k}`), ...counted.filter((k) => !payloads.includes(k)).map((k) => `no payload for ${k}`)];
+};
 {
   const { idb, store } = await fresh();
+  const astray = [];
+  const step = (what) => astray.push(...payloadsAstray(idb).map((problem) => `after ${what}: ${problem}`));
   for (const id of ['b1', 'b2']) await store.putCapture(store.newCapture({ captureId: id, project: 'blog', settings: {}, uploadEnabled: true }));
   // Two entries of b1 refer to blob 1, one of them to blob 2 as well; b2's
   // entry refers to blob 1 too, a record of its own.
   await store.appendEntry('b1', referring(1, 1), [blob(1)]);
   await store.appendEntry('b1', referring(2, 1, 2), [blob(1), blob(2)]);
   await store.appendEntry('b2', referring(3, 1), [blob(1)]);
+  step('the entries were queued');
   const [one, two] = await store.blobRows('b1', [DIGEST(1), DIGEST(2)]);
   const other = (await store.blobRows('b2', [DIGEST(1)]))[0];
   const text = await store.blobText('b1', DIGEST(1));
@@ -325,6 +339,7 @@ const referring = (n, response, post = null) => ({
   // replaced: nothing is held to upload for it, so no record is made.
   await store.appendEntry('b2', referring(5, 9));
   await store.replaceEntry('b2', 3, referring(3, 9));
+  step("b2's pending blob lost its last entry");
   const strange = await store.blobRows('b2', [DIGEST(9), DIGEST(1)]);
   check('an entry that refers to a blob this browser did not store adds no record of it', () => {
     assert.equal(strange[0], undefined);
@@ -334,14 +349,17 @@ const referring = (n, response, post = null) => ({
 
   // The server has blob 1; the first entry is acknowledged.
   await store.markPresent('b1', [DIGEST(1)]);
+  step('blob 1 was marked present');
   const firstBatch = await store.pinBatch('b1', { maxEntries: 1, maxBytes: 1_000_000 });
   await store.commitBatch('b1', firstBatch);
+  step('the first batch was committed');
   const [afterFirst] = await store.blobRows('b1', [DIGEST(1)]);
   const payloadAfterFirst = await store.blobPayload('b1', DIGEST(1));
   // The second entry is sent inline, as to a server that stopped taking
   // blobs: it refers to none any more.
   const [[key2]] = [[2]];
   await store.replaceEntry('b1', key2, entry(2));
+  step('the last entry of blobs 1 and 2 was replaced');
   const [oneAfter, twoAfter] = await store.blobRows('b1', [DIGEST(1), DIGEST(2)]);
   const payloadOneAfter = await store.blobPayload('b1', DIGEST(1));
   const bytesAfter = await store.localBlobBytes();
@@ -357,17 +375,46 @@ const referring = (n, response, post = null) => ({
   // A later entry of b1 refers to blob 1 again: the record says the server
   // has it, and the payload is kept again, for Save .har and a resend inline.
   await store.appendEntry('b1', referring(4, 1), [blob(1)]);
+  step('blob 1 was referred to again');
   const [again] = await store.blobRows('b1', [DIGEST(1)]);
   const payloadAgain = await store.blobPayload('b1', DIGEST(1));
   check("a blob referred to again is the server's still, its payload kept again while it is queued", () => {
     assert.deepEqual([again.uses, again.state, payloadAgain?.blob instanceof Blob, again.size], [1, 'present', true, Buffer.byteLength(blob(1).payload)]);
   });
   await store.discardCapture('b1');
+  step('the capture was discarded');
   const gone = await store.blobRows('b1', [DIGEST(1)]);
   const kept = await store.blobRows('b2', [DIGEST(1)]);
+  const payloadsLeft = idb.data.get('payloads').size;
   check('discarding a capture deletes its blobs', () => {
     assert.deepEqual(gone, [undefined]);
     assert.deepEqual(kept, [undefined]);
+  });
+  check('a payload lives as long as its record counts it, at every step, and none is left behind', () => {
+    assert.deepEqual(astray, []);
+    assert.equal(payloadsLeft, 0);
+  });
+}
+
+{
+  // A blob refused keeps its record, once its last entry has gone, with no
+  // payload: told the server has it after all, there is nothing to let go.
+  const { idb, store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 'n1', project: 'blog', settings: {}, uploadEnabled: true }));
+  await store.appendEntry('n1', referring(1, 1), [blob(1)]);
+  await store.markRejected('n1', new Map([[DIGEST(1), 'blob-rejected']]));
+  const astrayRefused = payloadsAstray(idb);
+  await store.commitBatch('n1', await store.pinBatch('n1', { maxEntries: 1, maxBytes: 1_000_000 }));
+  const [refused] = await store.blobRows('n1', [DIGEST(1)]);
+  await store.markPresent('n1', [DIGEST(1)]);
+  const [present] = await store.blobRows('n1', [DIGEST(1)]);
+  const bytes = await store.localBlobBytes();
+  check('a blob refused gives up its payload at once, while an entry still refers to it', () => assert.deepEqual(astrayRefused, []));
+  check('a blob with no uses marked present keeps its record, and has no payload to let go', () => {
+    assert.deepEqual([refused.uses, refused.state, refused.size], [0, 'rejected', 0]);
+    assert.deepEqual([present.uses, present.state, present.size], [0, 'present', 0]);
+    assert.deepEqual(payloadsAstray(idb), []);
+    assert.equal(bytes, 0);
   });
 }
 
@@ -391,6 +438,7 @@ const referring = (n, response, post = null) => ({
   await store.replaceEntry('w1', 3, referring(3, 2));
   await store.markRejected('w1', new Map([[DIGEST(2), 'blob-rejected']]));
   const holdsBlob = (value) => value instanceof Blob || (value !== null && typeof value === 'object' && Object.values(value).some(holdsBlob));
+  const astray = payloadsAstray(idb);
   const blobWrites = idb.commits.slice(from).flatMap((ops) => ops.filter(([, op, , value]) => op === 'put' && holdsBlob(value)));
   const [row] = await store.blobRows('w1', [DIGEST(1)]);
   const text = await store.blobText('w1', DIGEST(1));
@@ -398,6 +446,7 @@ const referring = (n, response, post = null) => ({
     assert.equal(blobWrites.length, 2, `${blobWrites.length} writes of a Blob, for two payloads: ${JSON.stringify(blobWrites.map(([name, op, key]) => [name, op, key]))}`);
     assert.deepEqual([row.uses, row.state, holdsBlob(row)], [1, 'present', false]);
     assert.equal(text, blob(1).payload);
+    assert.deepEqual(astray, []);
   });
 }
 
@@ -615,16 +664,62 @@ const referring = (n, response, post = null) => ({
   // before it in that transaction may still commit: trying again would
   // repeat that, and the value would be refused again.
   const { store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 'v1', project: 'blog', settings: {}, uploadEnabled: true }));
+  let tries = 0;
+  const failure = await store.updateCapture('v1', (r) => {
+    tries += 1;
+    return { ...r, unstorable: () => {} };
+  }).then(() => null, (err) => err);
+  check('a value IndexedDB cannot store is not tried again: the write fails at once, with what refused it', () => {
+    assert.equal(failure?.name, 'DataCloneError');
+    assert.equal(tries, 1);
+  });
+}
+
+{
+  // Chrome closes a connection on an error of its own: a transaction asked
+  // for after that throws, before the close event comes. The write is tried
+  // again, on a new connection, as is every write after it.
+  const { idb, store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 'c1', project: 'blog', settings: {}, uploadEnabled: true }));
+  idb.closeConnections();
+  const failure = await store.appendPage('c1', page(1)).then(() => null, (err) => err);
+  const after = await store.appendPage('c1', page(2)).then(() => null, (err) => err);
+  const { pages } = await store.counts('c1');
+  check('a write on a connection Chrome closed is tried again on a new one', () => {
+    assert.equal(failure, null, String(failure));
+    assert.equal(after, null, String(after));
+    assert.equal(pages, 2);
+  });
+}
+
+{
+  // An open that failed is not kept: the next try opens it again.
+  const { idb, store } = await fresh();
+  idb.failOpen();
+  const failure = await store.putCapture(store.newCapture({ captureId: 'o1', project: 'blog', settings: {}, uploadEnabled: true })).then(() => null, (err) => err);
+  const record = await store.getCapture('o1');
+  check('a write whose open failed is tried again, and opens the database', () => {
+    assert.equal(failure, null, String(failure));
+    assert.equal(record?.captureId, 'o1');
+  });
+}
+
+{
+  // Another capture's blobs are not touched by a discard.
+  const { idb, store } = await fresh();
   for (const id of ['d1', 'd2']) await store.putCapture(store.newCapture({ captureId: id, project: 'blog', settings: {}, uploadEnabled: true }));
   await store.appendEntry('d1', referring(1, 1), [blob(1)]);
   await store.appendEntry('d2', referring(2, 1), [blob(1)]);
   await store.discardCapture('d1');
   const [mine] = await store.blobRows('d1', [DIGEST(1)]);
   const [theirs] = await store.blobRows('d2', [DIGEST(1)]);
+  const left = [...idb.data.get('payloads').keys()].map(([captureId]) => captureId);
   check("discarding a capture leaves another capture's blobs, the same ones included", () => {
     assert.equal(mine, undefined);
     assert.equal(theirs.uses, 1);
   });
+  check('and takes the payloads of those still waiting to upload with it', () => assert.deepEqual(left, ['d2']));
 }
 
 {

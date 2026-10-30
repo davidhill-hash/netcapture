@@ -734,20 +734,13 @@ export const markPresent = retried(async function markPresent(captureId, digests
   const db = await openDb();
   const { t, done } = tx(db, ['blobs'], 'readwrite');
   const store = t.objectStore('blobs');
-  let grown = 0;
   for (const digest of digests) {
     const key = [captureId, digest];
     const row = await wrap(store.get(key));
-    if (!row || row.state === 'present') continue;
-    if (row.uses > 0) store.put({ ...row, state: 'present' }, key);
-    else {
-      grown -= row.size;
-      t.objectStore('payloads').delete(key);
-      store.put({ ...row, state: 'present', size: 0 }, key);
-    }
+    // One no queued entry uses has no payload left to let go (see countUses()).
+    if (row && row.state !== 'present') store.put({ ...row, state: 'present' }, key);
   }
   await done;
-  if (blobBytesKnown !== null) blobBytesKnown += grown;
 });
 
 /**
