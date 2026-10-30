@@ -20,14 +20,15 @@ const SERVER = fileURLToPath(new URL('../server.mjs', import.meta.url));
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
 
 /**
- * Starts this checkout's reference server. `env` adds variables, such as
- * NETCAPTURE_FEATURES, and `imports` modules to preload, by URL. Resolves to
- * { base, dir, stop }; stop() ends the process and removes the directory.
+ * Starts this checkout's reference server, or the one at `script`. `env`
+ * adds variables, such as NETCAPTURE_FEATURES, and `imports` modules to
+ * preload, by URL. Resolves to { base, dir, stop }; stop() ends the process
+ * and removes the directory.
  */
-export async function startReferenceServer({ secret, env = {}, imports = [], name = 'netcapture-test-' } = {}) {
+export async function startReferenceServer({ secret, env = {}, imports = [], name = 'netcapture-test-', script = SERVER } = {}) {
   const dir = await mkdtemp(join(tmpdir(), name));
   const preloads = imports.flatMap((url) => ['--import', url]);
-  const child = spawn(process.execPath, [...preloads, SERVER, dir, '--host', '127.0.0.1', '--port', '0'], {
+  const child = spawn(process.execPath, [...preloads, script, dir, '--host', '127.0.0.1', '--port', '0'], {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, NETCAPTURE_SECRET: secret, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

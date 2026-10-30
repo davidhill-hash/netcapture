@@ -83,6 +83,8 @@ const DETAIL_MARKER = 'zzzz-verify-event-detail';
 const BLOBS_ID = 'zzzz-verify-blobs-delete-me';
 /** A capture whose chunk refers to a blob, in the project of its own the blobs section sweeps. */
 const SWEPT_ID = 'zzzz-verify-sweep-delete-me';
+/** A capture whose chunk comes in the middle of a sweep there, and refers to a blob the sweep is about to remove. */
+const DURING_ID = 'zzzz-verify-sweep-during-delete-me';
 /**
  * The digest of no bytes: one of the two blobs the blobs section uploads, to
  * PROJECT, where a server with the feature keeps them. The suite does not
@@ -1418,6 +1420,44 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     );
     ok('a page of the walk of a stopped sweep is 409', stoppedWalk.status === 409, stoppedWalk.status);
 
+    // What the mark is there for. Each write lands with the walk done and the
+    // sweep about to remove the blob it concerns: a server whose chunk or
+    // blob left the mark alone would remove a blob a chunk refers to, and a
+    // run with no chunk in this gap would certify it.
+    const DURING = `zzzz-verify ${RUN} referred to during a sweep`;
+    const DURING_DIGEST = sha(DURING);
+    sweptDigests.push(DURING_DIGEST);
+    const stopsSweep = async (write) => {
+      const [, { sweep: during }] = await sweeping('');
+      const proved = await walkedBy(during ?? 'zzzz-verify');
+      const [written] = await write();
+      const [res] = await removal(during ?? 'zzzz-verify', proved, [DURING_DIGEST], true);
+      const left = await missingIn([DURING_DIGEST]);
+      return [written, res, left];
+    };
+    const uploadDuring = () => swept({ op: 'blob', digest: DURING_DIGEST, bytes: Buffer.byteLength(DURING), text: DURING });
+    await uploadDuring();
+    {
+      const [written, res, left] = await stopsSweep(uploadDuring);
+      ok('a blob stops a sweep: its removal is 409, and removes nothing', written === 200 && res.status === 409 && sameJson(left, []), `${written} ${res.status}; have ${JSON.stringify(left)}`);
+    }
+    {
+      made.add(`${SWEPT}/${DURING_ID}`);
+      await uploadDuring();
+      await post({ op: 'start', captureId: DURING_ID, project: SWEPT, label: 'verify' });
+      const content = ref(DURING_DIGEST, { size: Buffer.byteLength(DURING), mimeType: 'text/plain' });
+      content._blob.bytes = Buffer.byteLength(DURING);
+      const [written, res, left] = await stopsSweep(() => post({ op: 'chunk', captureId: DURING_ID, project: SWEPT, seq: 1, pages: [], entries: [referring(12, content)] }));
+      const [, read] = await api(`/api/captures/${DURING_ID}?project=${SWEPT}`);
+      const body = read?.log?.entries?.[0]?.response?.content;
+      ok(
+        'a chunk with references stops a sweep: its removal is 409, and the blob it refers to stays and reads back',
+        written === 200 && res.status === 409 && sameJson(left, []) && body?.text === DURING && !body?._blobMissing,
+        `${written} ${res.status}; have ${JSON.stringify(left)}; ${JSON.stringify(body).slice(0, 200)}`,
+      );
+      await fetch(`${BASE}/api/captures?id=${DURING_ID}&project=${SWEPT}`, { method: 'DELETE', headers: { 'x-netcapture-secret': secret } });
+    }
+
     const [, firstBody] = await sweeping('');
     const firstWalked = await walkedBy(firstBody.sweep ?? 'zzzz-verify');
     const [, secondBody] = await sweeping('');
@@ -1448,7 +1488,7 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     const afterDelete = refsOf((await walk(`&project=${SWEPT}`)).pages);
     ok("a capture's references are deleted with it", !afterDelete.includes(KEEP_DIGEST), JSON.stringify(afterDelete).slice(0, 200));
     const [, lastBody] = await sweeping('');
-    await removal(lastBody.sweep ?? 'zzzz-verify', await walkedBy(lastBody.sweep ?? 'zzzz-verify'), [KEEP_DIGEST], true);
+    await removal(lastBody.sweep ?? 'zzzz-verify', await walkedBy(lastBody.sweep ?? 'zzzz-verify'), [KEEP_DIGEST, DURING_DIGEST], true);
     const emptied = await walk('');
     ok(
       'a project whose blobs a sweep removed is no longer in view=blobs',
@@ -1590,6 +1630,7 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     // empty; again here, unchecked, in case the section stopped before.
     if (made.has(`${SWEPT}/${SWEPT_ID}`)) {
       await del(SWEPT, SWEPT_ID);
+      await del(SWEPT, DURING_ID);
       const [, { sweep: id }] = await sweeping('').catch(() => [null, {}]);
       if (id) await sweeping(`&sweep=${encodeURIComponent(id)}`, { digests: sweptDigests, walked: await walkedBy(id).catch(() => undefined), last: true }).catch(() => {});
     }

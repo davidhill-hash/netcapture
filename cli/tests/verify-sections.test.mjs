@@ -14,8 +14,9 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
@@ -580,6 +581,45 @@ try {
     const bytes = typeof payload.text === 'string' ? Buffer.from(payload.text, 'utf8') : typeof payload.data === 'string' ? Buffer.from(payload.data, 'base64') : null;
     return bytes ? `sha256:${createHash('sha256').update(bytes).digest('hex')}` : payload.digest;
   };
+  {
+    // A sweep's mark is only as good as what removes it, and nothing a proxy
+    // can do shows that: a copy of the reference server, in which one kind
+    // of operation leaves the mark alone, is certified by no run.
+    const source = await readFile(fileURLToPath(new URL('../../reference-server/server.mjs', import.meta.url)), 'utf8');
+    const scratch = await mkdtemp(join(tmpdir(), 'netcapture-verify-mark-'));
+    /** The source with the lines that remove the mark in the block from `from` on taken out, as many as `count`. */
+    const without = (from, count) => {
+      const at = source.indexOf(from);
+      assert.notEqual(at, -1, from);
+      let left = count;
+      const rest = source.slice(at).replace(/^ *await clearSweep\(project\);\n/gm, (line) => (left-- > 0 ? '' : line));
+      assert.ok(left <= 0, from);
+      return source.slice(0, at) + rest;
+    };
+    try {
+      for (const [what, text, expected] of [
+        ['a chunk with references', without("if (payload.op === 'chunk') {", 2), ['  FAIL a chunk with references stops a sweep: its removal is 409, and the blob it refers to stays and reads back']],
+        ['a blob', without("if (payload.op === 'blob' && BLOBS) {", 2), ['  FAIL a blob stops a sweep: its removal is 409, and removes nothing']],
+        ['a have', without("if (payload.op === 'have' && BLOBS) {", 1), ['  FAIL a write to the project stops a sweep, whose removal is 409 with Retry-After and removes nothing']],
+      ]) {
+        const script = join(scratch, `${what.replaceAll(' ', '-')}.mjs`);
+        await writeFile(script, text);
+        const server = await startReferenceServer({ secret: SECRET, env: { NETCAPTURE_FEATURES: 'policy,events,blobs' }, script });
+        try {
+          const result = await run(server.base);
+          const section = sectionOf(result.lines, 'blobs') ?? [];
+          check(`a server where ${what} leaves a sweep's mark alone is not certified`, () => {
+            assert.ok(result.failures.length > 0, result.lines.slice(-2).join('\n'));
+            assert.deepEqual(failing(section).map((line) => line.replace(/: \d.*$/, '')).filter((line) => line.includes('stops a sweep')), expected);
+          });
+        } finally {
+          await server.stop();
+        }
+      }
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }
   /** What the last page of a whole walk of a sweep says. */
   const walkOf = async (project, sweep, secret) => {
     for (let cursor; ; ) {
@@ -649,6 +689,8 @@ try {
       [
         '  FAIL a blob uploaded to one project is missing in another',
         '  FAIL a write to the project stops a sweep, whose removal is 409 with Retry-After and removes nothing',
+        '  FAIL a blob stops a sweep',
+        '  FAIL a chunk with references stops a sweep',
         '  FAIL a removal removes the blobs it names and no other, and says which',
       ],
     ],
@@ -729,6 +771,8 @@ try {
       },
       [
         '  FAIL a write to the project stops a sweep, whose removal is 409 with Retry-After and removes nothing',
+        '  FAIL a blob stops a sweep',
+        '  FAIL a chunk with references stops a sweep',
         '  FAIL a sweep begun after another stops the first',
         '  FAIL a removal of a blob the project lacks removes nothing else',
         '  FAIL a removal removes the blobs it names and no other, and says which',

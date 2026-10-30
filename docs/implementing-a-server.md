@@ -65,10 +65,11 @@ text and as data, and a short text it reads back in the download,
 `view=entry`, a search and `view=blob`. Otherwise it checks what a server
 must refuse, the references a chunk counts, and references to blobs no one
 uploads, and, in a project of the run's own, `view=blobs`, a page at a time and
-with a `limit` of 1, and sweeps: that a write to the project stops one, with
-`409`, that a second sweep stops the first, that a removal needs a whole walk,
-what else it refuses, and that
-it removes what it names and no other, and after the capture is deleted, the
+with a `limit` of 1, and sweeps: that a chunk with references, a `blob` and a
+`have`, each landing with the walk done, stop one with `409`, and a blob that
+chunk refers to reads back, that a second sweep stops the first, that a
+removal needs a whole walk, what else it refuses, and that it removes what it
+names and no other, and after the capture is deleted, the
 blob the capture referred to. Those it names are blobs the run uploaded,
 never another project's. It checks what a sweep removed with `have`.
 Check that blobs of every size and kind you accept are stored, at

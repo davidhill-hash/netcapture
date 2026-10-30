@@ -183,9 +183,10 @@ project uses [Semantic Versioning](https://semver.org/).
   them under `blobs`, in a project of the run's own, which it leaves with no
   blob (and on the filesystem with no directory, as a sweep there removes the
   directories it leaves empty): the pages, with a `limit` of 1 too, that a
-  write stops a sweep with `409`, that a second sweep stops the first, that a
-  removal needs a whole walk, what else it refuses, and that it removes what it
-  names and no other, each checked with `have`.
+  chunk with references, a blob and a `have` each stop a sweep with `409`, and
+  the blob that chunk refers to reads back, that a second sweep stops the
+  first, that a removal needs a whole walk, what else it refuses, and that it
+  removes what it names and no other, each checked with `have`.
 - On a server with the `blobs` feature, `netcapture index` marks a request
   whose body the server keeps as a blob `(blob)`, `entry` and `get` give
   such bodies whole, as the server puts them back, and `netcapture search
