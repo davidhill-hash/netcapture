@@ -210,8 +210,8 @@ page, as both servers here do with an HMAC of the project and the sweep's id
 under the secret, which costs no storage. Refuse a removal without it with
 `400`. Do not store that the walk ended by writing the mark again: a write that
 removed the mark while the last page was read would be undone. A store that can
-tell what is referred to in one query, as a database can, should say so as
-well: see the `NOT EXISTS` below. Every
+tell what is referred to in one query, as a database can, should check that
+too: see the `NOT EXISTS` below. Every
 request of it, like every request you serve, does a bounded amount of work,
 however much the project holds. Answer `view=blobs` a page at a time: at most
 a listing's worth of blobs, or one listing of the project's objects and a

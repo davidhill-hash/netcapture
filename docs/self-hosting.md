@@ -302,7 +302,8 @@ one and 70 bytes of text that name the suite, at the same addresses on every
 run; every other blob it sends there is one the server must refuse. It
 sweeps only a project of the run's own, `zzzz-verify-sweep-<random>`, which
 it leaves with no blob, and on filesystem storage with no directory, as a
-sweep removes the directories it leaves empty. It exits
+sweep removes the directories it leaves empty; on Vercel Blob, where a removal
+waits ([Blobs on Vercel](#blobs-on-vercel)), that adds a few minutes. It exits
 with a non-zero status on failure. It does not read or
 modify other captures, so it can be run against a server that holds real
 data.

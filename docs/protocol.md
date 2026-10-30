@@ -1331,7 +1331,7 @@ captures/{project}/{id}/events/000001.json      events of chunk 1, as received, 
 captures/{project}/{id}/refs/000001/{hex}.json  digests a chunk sent as seq 1 refers to, sorted: one file for each set sent, {hex} the SHA-256 of the file (the blobs feature)
 blobs/{project}/sha256/{hh}/{hex}               a blob: {hex} its digest's hex digits, {hh} the first two of them (the blobs feature)
 blobs/{project}/tmp/{random}.tmp                a blob being written, on a filesystem
-blobs/{project}/sweep.json                      the mark of a sweep of the project, if one is under way: {"sweep": id}
+blobs/{project}/sweep.json                      the mark of a sweep of the project, if one is under way: {"sweep": id}, and "at", when it was stored, where a removal waits from it
 ```
 
 Chunk file names are `seq` zero-padded to six digits so that lexical order is
