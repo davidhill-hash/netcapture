@@ -317,6 +317,12 @@
    */
   const sentForm = (value) => value.toWellFormed();
 
+  /** A typed value as it is and as sent, each trimmed too. */
+  const typedForms = (value) => {
+    const sent = sentForm(value);
+    return [value, value.trim(), sent, sent.trim()];
+  };
+
   /**
    * The forms in which text of no format may hold `value`: as it is and as
    * sent (see sentForm()), and written as JSON, XML (in text, in either
@@ -2112,7 +2118,7 @@
     let values = shortestValues.get(ready);
     if (!values) {
       const all = new Set();
-      for (const { value } of ready.exact.values()) for (const v of [value, value.trim()]) if (v.length >= LIVE_MIN) all.add(v);
+      for (const { value } of ready.exact.values()) for (const v of typedForms(value)) if (v.length >= LIVE_MIN) all.add(v);
       const list = [];
       for (const v of [...all].sort((a, b) => a.length - b.length)) if (!list.some((s) => v.includes(s))) list.push(v);
       const units = new Set(list.join(''));
@@ -2210,7 +2216,7 @@
 
   /** Where an escape ends that a reading takes as one character: %XX, \\uXXXX, or JSON's \\n and the like. */
   const ESCAPE_END = /(?:%[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|\\[bfnrt])$/;
-  /** By each `live` (liveValues()), its values of at least LIVE_TEXT_MIN characters, as they are and trimmed: { shortest, all }. */
+  /** By each `live` (liveValues()), its values of at least LIVE_TEXT_MIN characters, as typedForms() has them: { shortest, all }. */
   const typedValues = new WeakMap();
 
   /**
@@ -2226,7 +2232,7 @@
     let typed = typedValues.get(live);
     if (!typed) {
       const all = new Map();
-      for (const hit of live.exact.values()) for (const v of [hit.value, hit.value.trim()]) if (v.length >= LIVE_TEXT_MIN && !all.has(v)) all.set(v, hit);
+      for (const hit of live.exact.values()) for (const v of typedForms(hit.value)) if (v.length >= LIVE_TEXT_MIN && !all.has(v)) all.set(v, hit);
       const shortest = [];
       for (const v of [...all.keys()].sort((a, b) => a.length - b.length)) if (!shortest.some((s) => v.includes(s))) shortest.push(v);
       typed = { shortest, all: [...all] };

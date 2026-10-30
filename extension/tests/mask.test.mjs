@@ -959,6 +959,17 @@ check('and so is it in XML, in text of no format and in a binary body: in UTF-8,
   }
 });
 
+check('and a text that holds it as sent is one the page agent looks at, and a key that holds it is not left in what a page stores', () => {
+  for (const value of LONE) {
+    const values = M.liveValues([{ value, reason: 'password' }]);
+    const sent = value.toWellFormed();
+    assert.equal(M.mayHoldLive(`saved ${sent} here`, values), true, sent);
+    assert.equal(M.mayHoldLive(`saved ${sent.trim()}`, values), true, sent);
+    const stored = JSON.stringify({ [sent]: 1 });
+    same(M.maskStored(stored, values), { masked: 'password' }, stored);
+  }
+});
+
 check('XML: a typed value is found whatever references or CDATA sections write it, in element text and in attributes', () => {
   const cases = [
     ['<k>Tr0ub4dor&amp;3</k>', `<k>${PW}</k>`],
