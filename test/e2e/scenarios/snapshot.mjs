@@ -473,6 +473,13 @@ await h.scenario('snapshot', async (t) => {
     timed.truncated === 'time' && timed.parsed.htmlAttrs?.['data-nc-truncated'] === 'time' && timed.html.endsWith('</html>') && timed.nodes < out.nodes,
     JSON.stringify({ truncated: timed.truncated, nodes: timed.nodes, end: timed.html.slice(-60) }),
   );
+  const sheetCut = await snapIn({ jump: 1, limits: { ms: 30, check: 10 }, forget: true, cacheKey: 'cap-time' });
+  const sheetText = (sheetCut.parsed?.styles ?? []).map((st) => st.text).join('\n') + (sheetCut.parts ?? []).map((part) => part.text ?? '').join('\n');
+  t.check(
+    'a sheet with more rules than the time has left is cut among them: the clock is read as its rules are, and the document says so',
+    sheetCut.truncated === 'time' && sheetText.includes('.big-0 ') && !sheetText.includes('.big-599 ') && sheetCut.html.endsWith('</html>'),
+    JSON.stringify({ truncated: sheetCut.truncated, nodes: sheetCut.nodes, rules: sheetText.match(/\.big-\d+ /g)?.length ?? 0 }),
+  );
   const few = await snapIn({ limits: { elements: 60, check: 10 } });
   t.check(
     'past its elements, the same, as elements',
@@ -504,6 +511,32 @@ await h.scenario('snapshot', async (t) => {
     JSON.stringify({ scripts: pm.anyScripts, planted: planted.html.slice(planted.html.indexOf('id="planted"'), planted.html.indexOf('id="paint"')) }),
   );
   t.check('none of them ran in the page', (await more.evaluate(() => window.plantedRan)) === undefined, String(await more.evaluate(() => window.plantedRan)));
+
+  t.section('fields named by their labels');
+  const moreInput = (id) => pm.inputs.find((i) => i.id === id)?.attrs ?? {};
+  t.check(
+    'a field only a label says is a password is masked, by the label that names it, one around it, and one in its shadow root; a field its label does not make one is not',
+    moreInput('named-for').value === '•'.repeat(8) && moreInput('named-for')['data-nc-masked'] === 'password' &&
+      moreInput('named-around').value === '•'.repeat(8) && moreInput('named-around')['data-nc-masked'] === 'password' &&
+      pm.templates.some((tpl) => tpl.html.includes('id="named-shadow"') && tpl.html.includes('data-nc-masked="password"') && !tpl.html.includes(`shadow-${token}`)) &&
+      !planted.html.includes(`for-${token}`) && !planted.html.includes(`around-${token}`) &&
+      moreInput('named-plain').value === `plain-${token}` && !('data-nc-masked' in moreInput('named-plain')),
+    JSON.stringify({ for: moreInput('named-for'), around: moreInput('named-around'), plain: moreInput('named-plain') }),
+  );
+  t.check(
+    'a form Never describe keeps out is an empty element of its size, though it holds a field named nodeType',
+    /<div data-nc-ignored style="[^"]*"><\/div>/.test(planted.html) && !pm.byId['kept-out'] && !planted.html.includes(`kept-out-${token}`),
+    planted.html.slice(planted.html.indexOf('data-nc-ignored') - 8, planted.html.indexOf('data-nc-ignored') + 80),
+  );
+
+  t.section('runs');
+  const runHtml = planted.html.slice(planted.html.indexOf('<ul id="runs"'), planted.html.indexOf('</ul>', planted.html.indexOf('<ul id="runs"')));
+  t.check(
+    'each long run of a parent is cut past its first 100, what ends one ends it, a comment stands where each cut begins, the parent counts all it left out, and text among the rows is kept',
+    pm.byId.runs?.attrs['data-nc-collapsed'] === '5' && pm.byId['run-99'] && !pm.byId['run-100'] && pm.byId['run-stop'] && pm.byId['run-202'] && !pm.byId['run-203'] &&
+      runHtml.includes('<!-- nc-collapsed: 3 more li --><p id="run-stop">') && runHtml.includes('<!-- nc-collapsed: 2 more li -->Words among the rows'),
+    runHtml.slice(0, 120) + ' … ' + runHtml.slice(-200),
+  );
 
   t.section('SVG paint');
   const paint = (id) => pm.svg.find((e) => e.attrs.id === id)?.attrs ?? {};

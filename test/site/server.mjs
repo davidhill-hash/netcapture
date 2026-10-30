@@ -2238,10 +2238,13 @@ const pages = {
    * url()s of another origin and of the page; window.makeHuge('text') puts
    * one text node of 20 million characters into the page, and
    * makeHuge('attr') an attribute of 9 million, half of them `&`
-   * (window.dropHuge() takes them out); and two frames of the page's
-   * origin, one whose field a script focuses (window.focusFrame()), which
-   * no person did, and one for a person's click. Ready when its body's
-   * data-ready is yes.
+   * (window.dropHuge() takes them out); fields only a label says are
+   * passwords, by its `for`, around the field and in a shadow root, and a
+   * field no label masks; a form Never describe keeps out that holds a
+   * field named nodeType; a list whose long runs a paragraph ends and text
+   * stands among; and two frames of the page's origin, one whose field a
+   * script focuses (window.focusFrame()), which no person did, and one for
+   * a person's click. Ready when its body's data-ready is yes.
    */
   snapshotMore: ({ token, cdn }) =>
     html(
@@ -2251,6 +2254,14 @@ const pages = {
          <div id="planted"></div>
          <svg id="paint" width="20" height="20"><defs><linearGradient id="grad"><stop offset="0"/></linearGradient></defs><rect id="far" width="5" height="5" fill="url(${cdn}/snapshot/sprite.svg#grad)" stroke="url('img/dot.png?v=9')"/><rect id="near" width="5" height="5" fill="url(#grad)" filter="url( #grad )" marker-start="none"/></svg>
          <div id="huge-box"></div>
+         <div id="labelled">
+           <label for="named-for">Password</label> <input id="named-for" name="f1" value="for-${token}">
+           <label>Password <input id="named-around" name="f2" value="around-${token}"></label>
+           <label-host id="label-host"></label-host>
+           <label for="named-plain">Nickname</label> <input id="named-plain" name="f4" value="plain-${token}">
+         </div>
+         <form class="account" id="kept-out"><input name="nodeType" value="kept-out-${token}"></form>
+         <ul id="runs"></ul>
          <iframe id="touch" src="frame?token=${token}&amp;depth=2" width="300" height="150"></iframe>
          <iframe id="click" src="frame?token=${token}&amp;depth=2&amp;n=2" width="300" height="150"></iframe>
        </main>`,
@@ -2263,6 +2274,15 @@ const pages = {
          if (text) el.textContent = text;
          return el;
        };
+       customElements.define('label-host', class extends HTMLElement {
+         constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<label>Password <input id="named-shadow" name="f3" value="shadow-${token}"></label>'; }
+       });
+       const runs = $('runs');
+       const item = (i) => plant(HTML, 'li', { id: 'run-' + i }, 'Item ' + i);
+       for (let i = 0; i < 103; i++) runs.append(item(i));
+       runs.append(plant(HTML, 'p', { id: 'run-stop' }, 'Stop'));
+       for (let i = 103; i < 205; i++) runs.append(item(i));
+       $('run-204').before('Words among the rows');
        const form = plant(HTML, 'FORM', { id: 'planted-form', action: 'https://other.example.test/steal' });
        form.append(plant(HTML, 'BUTTON', { id: 'planted-button', formaction: 'https://other.example.test/alt' }, 'Go'));
        const svg = plant(SVG, 'svg');
