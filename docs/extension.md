@@ -1475,6 +1475,11 @@ whatever their name:
   text whose file part, of a type that is not text, holds one, in any of
   those forms, as the same form would be with a binary file beside it.
 
+A value with a lone surrogate, as a field cut inside an emoji by its
+`maxlength` or by the page's script holds, is looked for in each of these
+forms as it is and with U+FFFD in its place, as a form, `fetch`,
+`XMLHttpRequest`, `TextEncoder` and a URL send it (`%EF%BF%BD` in a URL).
+
 The page sends a value after its agent sent it, but the debugger can report
 the request, the frame or the navigation that carries it before the agent's
 port delivers it, and Chrome the tab it opens: each is masked once the
@@ -1551,14 +1556,15 @@ masked.
   below).
 - **A write that fails.** A write to IndexedDB that Chrome fails, as when
   the disk is full, wrote nothing, and is tried again, up to three tries in
-  all, a moment apart. One that fails on every try loses only what it was
-  for, and recording goes on: an entry whose blob could not be written is
-  kept without that body (`_bodySkipped: "write-failed"`), which no
-  snapshot then names; any other request, and a page or an event, is not
-  kept, a snapshot or a screenshot with its blobs, which it means nothing
-  without. The popup says how many of the capture's requests, bodies, pages
-  and events this browser could not keep, and what failed them, and the
-  service worker's console logs each.
+  all, a moment apart; while the failure lasts, the writes after it get one
+  try each, so that they do not queue up behind the waits. One that fails on
+  every try loses only what it was for, and recording goes on: an entry
+  whose blob could not be written is kept without that body (`_bodySkipped:
+  "write-failed"`), which no snapshot then names; any other request, and a
+  page or an event, is not kept, a snapshot or a screenshot with its blobs,
+  which it means nothing without. The popup says how many of the capture's
+  requests, bodies, pages and events this browser could not keep, and what
+  failed them, and the service worker's console logs each.
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
   recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first;
   with page activity going to the server, also every 200 events, or 10 seconds

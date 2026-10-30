@@ -472,7 +472,10 @@ project uses [Semantic Versioning](https://semver.org/).
   where it is. A binary body holding one, as UTF-8, ISO-8859-1,
   windows-1252 or UTF-16 bytes, keeps no text, and says
   `postData._masked: "whole"`, as does a multipart form whose file part,
-  not of a type of text, holds one. Each
+  not of a type of text, holds one. A value with a lone surrogate, as a
+  field cut inside an emoji holds, is looked for with U+FFFD in its place
+  too, as a form, `fetch`, `XMLHttpRequest`, `TextEncoder` and a URL send
+  it. Each
   field's latest value is used for 60 seconds and its last commit for 30 minutes, never what it held while it
   was typed, and never a value shorter than 4 characters. A value that
   masked a document's URL, as a GET form's does, stays masked for the rest
@@ -1282,10 +1285,12 @@ project uses [Semantic Versioning](https://semver.org/).
   that failed, as when the disk was full, made every write after it fail
   too, unseen, for the rest of the capture: the writes go one after another,
   and each waited for the one before to succeed. Now a failed write is
-  tried again, up to three tries in all, and one that fails on every try
-  loses only what it was for, and recording goes on: the popup says how
-  many of the capture's requests, pages and events this browser could not
-  keep, and what failed them, and the service worker's console logs each.
+  tried again, up to three tries in all, and the writes after one that
+  failed on every try get one try each until a write lands, so that a
+  failure that lasts does not hold the queue up. One that fails loses only
+  what it was for, and recording goes on: the popup says how many of the
+  capture's requests, pages and events this browser could not keep, and
+  what failed them, and the service worker's console logs each.
 - Both servers, with filesystem storage, flush a file to disk before they
   rename it into place, and its directory after. A capture's files were
   renamed into place unflushed, so a crash or a power cut shortly after an
