@@ -245,7 +245,13 @@ reads them from it as a folder.
   would never match, so that stitched frames could not show. The web UI's
   `<iframe>` has an empty `sandbox` and `allow`. Neither the proxy nor
   `next.config.mjs` gives `/view` a policy of its own, and every path under
-  it is the route's, so that no page is ever served there.
+  it is the route's, so that no page is ever served there. Next.js does not
+  bring some requests to the route: it redirects a path with `//` or a last
+  `/`, which the resource layout writes for a query that holds a URL, so
+  `layoutKey()` makes both forms one key and the request is found where it is
+  sent, and it refuses another method, and a path it cannot decode with a
+  `500`. None of those holds anything of a snapshot, or has the viewer's
+  headers.
 - **The view origin.** `NETCAPTURE_VIEW_ORIGIN` serves the viewer from a second
   hostname: `/view-token` gives URLs there, a page's `frame-src` names it and
   the handshake gives it as `viewOrigin`, which the extension adds to the

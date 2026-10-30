@@ -135,6 +135,9 @@ setTimeout(() => { try { top.location = ${JSON.stringify(sink('top'))}; } catch 
 <h1 id="heading">Hostile page</h1>
 <p class="part-styled" id="part-styled">Styled by its part</p>
 <img id="own-image" src="../w/https/blog.example.test/assets/dot.png" alt="own">
+<img id="proxied-image" src="../w/https/blog.example.test/proxy%3Fu=https://cdn.example.test/dot.png" alt="own">
+<img id="doubled-image" src="../w/https/blog.example.test//assets/dot.png" alt="own">
+<img id="slash-image" src="../w/https/blog.example.test/assets/" alt="own">
 <img id="broken" src="${sink('broken')}" onerror="${attr('img-error')}" alt="x">
 <img id="image" src="${sink('image')}" alt="x" srcset="${sink('srcset')} 2x">
 <svg id="svg" onload="${attr('svg-load')}" width="30" height="30"><image href="${sink('svg-image')}" width="1" height="1"/></svg>
@@ -501,6 +504,9 @@ await h.scenario('snapshot-viewer', async (t) => {
       parts: [ref('part', 'text/css')],
       resources: [
         { url: 'https://blog.example.test/assets/dot.png', ...ref('png', 'image/png') },
+        { url: 'https://blog.example.test/proxy?u=https://cdn.example.test/dot.png', ...ref('png', 'image/png') },
+        { url: 'https://blog.example.test//assets/dot.png', ...ref('png', 'image/png') },
+        { url: 'https://blog.example.test/assets/', ...ref('png', 'image/png') },
         { url: 'https://blog.example.test/api/secrets?id=1', ...ref('api', 'application/json') },
         { url: 'https://blog.example.test/other-page', ...ref('pageBody', 'text/html') },
         { url: 'https://blog.example.test/app.js', ...ref('script', 'text/javascript') },
@@ -539,6 +545,7 @@ await h.scenario('snapshot-viewer', async (t) => {
     moved: document.querySelectorAll('[data-nc-live-href]').length,
     styled: getComputedStyle(document.getElementById('part-styled')).color,
     ownImage: document.getElementById('own-image').naturalWidth,
+    redirected: ['proxied-image', 'doubled-image', 'slash-image'].map((id) => document.getElementById(id).naturalWidth),
     baseHref: document.baseURI,
   }));
   t.check(
@@ -546,6 +553,7 @@ await h.scenario('snapshot-viewer', async (t) => {
     inFrame.refresh === 0 && inFrame.hrefs === 0 && inFrame.moved === 6 + BEHIND_LINKS.length && inFrame.styled === 'rgb(1, 2, 3)' && inFrame.ownImage > 0,
     JSON.stringify(inFrame),
   );
+  t.check('and a resource whose URL Next.js redirects, as one with a URL in its query, is found where the redirect sends the frame', inFrame.redirected.every((w) => w > 0), JSON.stringify(inFrame.redirected));
   t.check('<base> changes nothing: base-uri refuses it', inFrame.baseHref === docUrl.split('#')[0] || inFrame.baseHref === docUrl, inFrame.baseHref);
 
   // Every link, by a real click at its place on the screen.

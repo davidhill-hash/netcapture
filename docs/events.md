@@ -547,6 +547,11 @@ opaque origin with no scripts, so these are lost or approximate:
 - lazy images that never loaded;
 - what a stylesheet past 5 MB names, as such a sheet is served as it was
   recorded;
+- a resource whose path holds a `%` that is no escape, as `/100%.png`, which
+  Next.js refuses before the viewer sees it;
+- a font at a URL with `//` in it or a last `/`, a query holding a URL among
+  them: Next.js redirects those, and its redirect cannot be read from the
+  frame's opaque origin, which images and stylesheets do not need;
 - collapsed long runs, whose rest is counted, not shown.
 
 ### `screenshot`

@@ -113,6 +113,11 @@ export function resourcePath(url) {
  * from resourcePath() of each URL the map names, and from what a request
  * asks for, its query, should it have a real one, after %3F as the layout
  * writes one. Null for a path that leads out of `w/`.
+ *
+ * Repeated slashes are one and a last one is none, in both: Next.js
+ * redirects a request for such a path before the route sees it, so that a
+ * query holding a URL, as an image proxy's does, is found where a browser is
+ * sent. Two URLs that differ only in that are one key, the first one's.
  */
 export function layoutKey(path, query = '') {
   const tail = query ? `%3F${String(query).replace(/^\?/, '').replace(/\?/g, '%3F')}` : '';
@@ -122,7 +127,8 @@ export function layoutKey(path, query = '') {
   } catch {
     return null;
   }
-  return pathname.startsWith('/w/') && pathname.length > 3 ? pathname.slice(3) : null;
+  if (!pathname.startsWith('/w/') || pathname.length <= 3) return null;
+  return pathname.slice(3).replace(/\/{2,}/g, '/').replace(/\/$/, '') || null;
 }
 
 /**

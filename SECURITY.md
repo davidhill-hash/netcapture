@@ -146,11 +146,15 @@ be hostile, and the page around the frame holds the secret. What keeps them
 apart:
 
 - **An opaque origin.** The frame's `<iframe>` has an empty `sandbox`, and
-  every response of `/view` has a `Content-Security-Policy` that starts with
-  `sandbox`, so that the same holds for a viewer's URL opened in a tab of its
-  own. The document has no origin to share: it runs no script and no handler,
-  and cannot reach the page, its `sessionStorage`, where the secret is, or
-  this server's API with anything of the page's. netcapture uses no cookies.
+  every response the `/view` route writes has a `Content-Security-Policy` that
+  starts with `sandbox`, so that the same holds for a viewer's URL opened in a
+  tab of its own. The document has no origin to share: it runs no script and
+  no handler, and cannot reach the page, its `sessionStorage`, where the
+  secret is, or this server's API with anything of the page's. netcapture
+  uses no cookies. Next.js answers some requests itself, before the route, and
+  those carry no policy and hold nothing of a snapshot: a redirect of a path
+  with `//` or a last `/`, a method other than `GET`, and a `500` for a path
+  it cannot decode.
 - **Nothing to load but its own.** `default-src 'none'`, with images, styles,
   fonts, media and frames allowed from the token's own paths and nowhere
   else, `form-action 'none'`, `base-uri 'none'`, and no Referer. Nothing a

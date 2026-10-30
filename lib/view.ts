@@ -24,7 +24,7 @@
 // as a document, a script, JSON or text: what a token reads is what the
 // page drew, never its API bodies. Each response is one blob read.
 //
-// Every response carries viewCsp() (lib/security-headers.mjs), a sandbox
+// Every response of these routes carries viewCsp() (lib/security-headers.mjs), a sandbox
 // that lets the snapshot load only the token's own paths, nosniff, no
 // Referer and no DNS prefetch, and with a body Cache-Control: private,
 // max-age=900, immutable, as everything is addressed by its digest. A
