@@ -163,23 +163,26 @@ export function originalUrl(path) {
  * the names of its attributes, read as the HTML tokenizer reads them: a
  * quote opens a value only after `=`, an unquoted value ends at white
  * space or `>`. The end is the text's length for a tag the text does not
- * close, which a parser drops. `starts` is where each name begins.
+ * close, which a parser drops. `starts` is where each name begins, and
+ * `values` what it is set to, as written, '' for a name with no value.
  */
 function tagAt(text, from) {
   const names = [];
   const starts = [];
+  const values = [];
   const space = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r';
   let i = from;
   for (;;) {
     while (i < text.length && (space(text[i]) || text[i] === '/')) i += 1;
-    if (i >= text.length) return { end: text.length, names, starts };
-    if (text[i] === '>') return { end: i + 1, names, starts };
+    if (i >= text.length) return { end: text.length, names, starts, values };
+    if (text[i] === '>') return { end: i + 1, names, starts, values };
     // A name: up to white space, `/`, `>` or `=`, a leading `=` its own.
     const start = i;
     i += 1;
     while (i < text.length && !space(text[i]) && text[i] !== '/' && text[i] !== '>' && text[i] !== '=') i += 1;
     names.push(text.slice(start, i).toLowerCase());
     starts.push(start);
+    values.push('');
     while (i < text.length && space(text[i])) i += 1;
     if (text[i] !== '=') continue;
     i += 1;
@@ -187,10 +190,13 @@ function tagAt(text, from) {
     const quote = text[i];
     if (quote === '"' || quote === "'") {
       const close = text.indexOf(quote, i + 1);
-      if (close === -1) return { end: text.length, names, starts };
+      if (close === -1) return { end: text.length, names, starts, values };
+      values[values.length - 1] = text.slice(i + 1, close);
       i = close + 1;
     } else {
+      const begin = i;
       while (i < text.length && !space(text[i]) && text[i] !== '>') i += 1;
+      values[values.length - 1] = text.slice(begin, i);
     }
   }
 }
@@ -218,25 +224,29 @@ function withoutHttpEquiv(text) {
 
 /** The attribute a live link's href becomes in a document the snapshot viewer serves (inertDocument()). */
 const LIVE_HREF = 'data-nc-live-href';
+/** And an animation's attributeName, for an animation that would give a link an href. */
+const LIVE_ANIMATED = 'data-nc-live-animated';
 
 /**
  * A snapshot's document as the snapshot viewer serves it (lib/view.ts):
  * every <meta http-equiv> taken out, as withoutHttpEquiv() takes them out
- * of a folder's, and the `href` and `xlink:href` of every <a> and <area>,
- * in any letter case, renamed data-nc-live-href. page/snapshot.js moves a
- * link's href to data-nc-href, and removes every <meta http-equiv>, so
- * that a snapshot it wrote holds neither and comes out as it went in; this
- * is for one that holds them all the same, from a serializer's bug or a
- * client that wrote its own. A Content-Security-Policy stops no
- * navigation: a live link, clicked, would take the viewer's frame to its
- * site, and a refresh would without a click. Read as the HTML tokenizer
- * reads tags (tagAt()), comments passed over, with no parsing: what only
- * looks like a tag, in a script's text or an attribute's value, can be
- * changed with it, which changes nothing a browser loads.
+ * of a folder's, the `href` and `xlink:href` of every <a> and <area>, in
+ * any letter case, renamed data-nc-live-href, and the attributeName of a
+ * <set> or <animate> that animates an href renamed, which could otherwise
+ * give a link one. page/snapshot.js moves a link's href to data-nc-href,
+ * and removes every <meta http-equiv> and such animation, so that a
+ * snapshot it wrote holds none and comes out as it went in; this is for one
+ * that holds them all the same, from a serializer's bug or a client that
+ * wrote its own. A Content-Security-Policy stops no navigation: a live
+ * link, clicked, would take the viewer's frame to its site, and a refresh
+ * would without a click. Read as the HTML tokenizer reads tags (tagAt()),
+ * comments passed over, with no parsing: what only looks like a tag, in a
+ * script's text or an attribute's value, can be changed with it, which
+ * changes nothing a browser loads.
  */
 export function inertDocument(text) {
   const out = withoutHttpEquiv(String(text));
-  const open = /<!--|<(?:a|area)(?=[\s/>])/gi;
+  const open = /<!--|<(?:a|area|set|animate)(?=[\s/>])/gi;
   let result = '';
   let from = 0;
   for (let m = open.exec(out); m; m = open.exec(out)) {
@@ -247,10 +257,13 @@ export function inertDocument(text) {
       continue;
     }
     const tag = tagAt(out, m.index + m[0].length);
+    const animation = /^<(?:set|animate)/i.test(m[0]);
     tag.names.forEach((name, k) => {
-      if (name !== 'href' && name !== 'xlink:href') return;
+      // An entity could spell `href` in the value, so one is taken for it.
+      const live = animation ? name === 'attributename' && /href|&/i.test(tag.values[k]) : name === 'href' || name === 'xlink:href';
+      if (!live) return;
       const at = tag.starts[k];
-      result += out.slice(from, at) + LIVE_HREF;
+      result += out.slice(from, at) + (animation ? LIVE_ANIMATED : LIVE_HREF);
       from = at + name.length;
     });
     open.lastIndex = Math.max(open.lastIndex, tag.end);

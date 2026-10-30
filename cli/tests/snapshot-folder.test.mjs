@@ -103,6 +103,13 @@ check('a document the viewer serves has no <meta http-equiv>, in any case, and n
   const clean = '<!DOCTYPE html><meta charset="utf-8"><a data-nc-href="https://blog.example.com/">a</a><form data-nc-action="https://blog.example.com/x"></form>';
   assert.equal(inertDocument(clean), clean);
 });
+check('nor an animation that would give a link an href, however it is spelled; any other animation is left alone', () => {
+  const html = `<svg><a><animate attributeName="href" to="https://evil.example.com/a"/><text>a</text></a><a><set attributename=xlink:href to=https://evil.example.com/b /><text>b</text></a><a><ANIMATE AttributeName='hr&#101;f' to="https://evil.example.com/c"/><text>c</text></a><rect><animate attributeName="opacity" values="0;1" dur="1s"/></rect></svg>`;
+  const out = inertDocument(html);
+  assert.ok(!/attributename=["']?(?:xlink:)?hr/i.test(out), out);
+  assert.equal((out.match(/data-nc-live-animated/g) ?? []).length, 3, out);
+  assert.ok(out.includes('<animate attributeName="opacity" values="0;1" dur="1s"/>'), out);
+});
 
 // --- a folder ---------------------------------------------------------------------
 const B = 'https://blog.example.com';
