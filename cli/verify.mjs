@@ -40,12 +40,27 @@
 // against a server that still does not: see that section. The checks under
 // "unrecognised fields" test a rule of version 1 that earlier versions of
 // this suite did not: that a server ignores fields it does not recognise.
+//
+// The application's snapshot viewer, /view-token and /view, is no part of the
+// protocol, which is all this suite checks: it never requests them, and a
+// server need not have them. The reference server has neither. Of the
+// viewer, the suite sees only the handshake's optional viewOrigin, which
+// must be an origin when it is there, as a client records nothing on it.
 
 import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
 const PROTOCOL_VERSION = 1;
+
+/** Whether `value` is an http(s) origin written as one: `scheme://host[:port]`, with nothing after it. */
+function isOrigin(value) {
+  try {
+    return typeof value === 'string' && /^https?:\/\//.test(value) && new URL(value).origin === value;
+  } catch {
+    return false;
+  }
+}
 
 /** Named so anything a run leaves behind is identifiable, and sorts last in listings. */
 const ID = 'zzzz-verify-delete-me';
@@ -318,6 +333,11 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       'ui, when present, is a path on this server',
       caps?.ui === undefined || (typeof caps.ui === 'string' && /^\/[^/]/.test(caps.ui)),
       JSON.stringify(caps?.ui),
+    );
+    ok(
+      'viewOrigin, when present, is an http(s) origin',
+      caps?.viewOrigin === undefined || isOrigin(caps.viewOrigin),
+      JSON.stringify(caps?.viewOrigin),
     );
     // Absent means no optional features, as on every server of 1.0.
     ok(
