@@ -17,9 +17,9 @@
 //
 // The first request for a token reads its event's one events file
 // (readSeqEvents) and keeps what the event names in this instance's memory
-// for as long as a token for it is good; every route then finds what it
-// serves there and nowhere else, without searching the capture. A digest
-// or a URL the event does not name is 404, and so is a resource of a type
+// for a minute, so that a deleted capture stops being read; every route then
+// finds what it serves there and nowhere else, without searching the capture.
+// A digest or a URL the event does not name is 404, and so is a resource of a type
 // that is not a stylesheet's, an image's, a font's or a media file's, such
 // as a document, a script, JSON or text: what a token reads is what the
 // page drew, never its API bodies. Each response is one blob read.
@@ -160,31 +160,45 @@ export function viewTarget(viewable: Viewable, rest: string, search = ''): Serve
 
 /** The most events kept in an instance's memory. */
 const KEPT = 100;
-/** What this instance has read, by project, capture, seq and event id: what they name, and until when a token for them is good. */
-const kept = new Map<string, { viewable: Viewable; until: number }>();
+/**
+ * How long, in ms, what an instance read of an event is used before it is
+ * read again: long enough for one page to load on one read of its events
+ * file, and all the time a token can go on reading a capture deleted through
+ * another instance, which has no way to say so to this one.
+ */
+export const VIEWABLE_KEPT_MS = 60_000;
+/** What this instance has read, by project, capture, seq and event id: what they name, and when it was read. */
+const kept = new Map<string, { read: Promise<Viewable | null>; at: number }>();
 
 /** The snapshot event of `list` a token names: the first of kind snapshot with that id. */
 const eventIn = (list: unknown[] | null, event: string) => list?.find((e) => isObject(e) && e.kind === 'snapshot' && e.id === event) ?? null;
 
 /**
  * What the event a token names makes viewable, read from its events file
- * the first time, then from this instance's memory until its last token
- * expires; null when its capture has no such snapshot. Not kept: an event
- * not found, which an upload may still bring.
+ * the first time, then from this instance's memory for VIEWABLE_KEPT_MS, the
+ * requests of one page sharing one read; null when its capture has no such
+ * snapshot. Not kept: an event not found, which an upload may still bring,
+ * and a read that failed.
  */
 async function viewableFor(store: CaptureStore, claims: ViewClaims, now: number): Promise<Viewable | null> {
-  for (const [key, entry] of kept) if (entry.until <= now) kept.delete(key);
+  for (const [key, entry] of kept) if (now - entry.at >= VIEWABLE_KEPT_MS) kept.delete(key);
   const key = [claims.project, claims.id, claims.seq, claims.event].join('\n');
   const known = kept.get(key);
-  if (known) {
-    known.until = Math.max(known.until, claims.exp * 1000);
-    return known.viewable;
-  }
-  const viewable = viewableOf(eventIn(await store.readSeqEvents(claims.project, claims.id, claims.seq), claims.event));
-  if (!viewable) return null;
-  kept.set(key, { viewable, until: claims.exp * 1000 });
+  if (known) return known.read;
+  const entry = { read: store.readSeqEvents(claims.project, claims.id, claims.seq).then((list) => viewableOf(eventIn(list, claims.event))), at: now };
+  kept.set(key, entry);
   while (kept.size > KEPT) kept.delete(kept.keys().next().value!);
-  return viewable;
+  const drop = () => {
+    if (kept.get(key) === entry) kept.delete(key);
+  };
+  entry.read.then((viewable) => viewable ?? drop(), drop);
+  return entry.read;
+}
+
+/** Forget what this instance read of a capture, which was deleted: its tokens read nothing from here on. */
+export function forgetCapture(project: string, id: string): void {
+  const prefix = `${project}\n${id}\n`;
+  for (const key of kept.keys()) if (key.startsWith(prefix)) kept.delete(key);
 }
 
 /** Forget every event kept, as a new instance would: for tests. */

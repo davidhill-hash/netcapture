@@ -215,7 +215,11 @@ reads them from it as a folder.
   `w/<scheme>/<host><path>` one of its resources, a real `?query` read as the
   `%3F` the layout writes. The first request for a token reads the one events
   file its seq names, and keeps what the event names in this instance's
-  memory; every route then resolves through that alone, searching nothing.
+  memory for a minute; every route then resolves through that alone,
+  searching nothing. So a capture that is deleted, which takes its events files
+  with it, stops being read: at once on the instance that deleted it, which
+  forgets what it kept, and within that minute on another, where a read finds
+  nothing. Blobs stay stored until a sweep, and nothing reaches them.
   What the event does not name is 404, and so is a resource of any type but a
   stylesheet's, an image's, a font's or a media file's. One that came with no
   type of its own is served as `application/octet-stream`, as fonts often do:

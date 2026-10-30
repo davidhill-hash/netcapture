@@ -11,6 +11,7 @@ import { blobsAdvertised } from '../../../lib/features';
 import { RESPONSE_HEADERS } from '../../../lib/protocol';
 import { authorized, DEFAULT_PROJECT, safeName, store, StorageBusy } from '../../../lib/store';
 import { blobReport, graceOf, sweepBlobs, WRITTEN_RETRY_AFTER } from '../../../lib/sweep';
+import { forgetCapture } from '../../../lib/view';
 
 export const dynamic = 'force-dynamic';
 // A sweep and a report read every refs file of a project, as many as the
@@ -148,6 +149,7 @@ export async function DELETE(req: Request): Promise<Response> {
   if (!id || !project) return Response.json({ error: 'bad id' }, { status: 400, headers: RESPONSE_HEADERS });
   try {
     const removed = await store.deleteCapture(project, id);
+    forgetCapture(project, id);
     return Response.json({ ok: true, removed }, { headers: RESPONSE_HEADERS });
   } catch (err) {
     console.error('[captures] delete', err);

@@ -170,7 +170,11 @@ apart:
 the page it shows: anyone who has the URL can read it until it expires, and,
 since a sandboxed document's fonts load from an opaque origin, every
 response allows any origin to read it. A token cannot be revoked by itself:
-rotate the secret to revoke them all. Set `NETCAPTURE_VIEW_ORIGIN` to serve
+rotate the secret to revoke them all. Deleting a capture ends the tokens for
+its snapshots, at once on the server instance that deleted it; another
+instance can serve what it read of that snapshot for up to a minute more, and
+a browser keeps what it loaded for as long as the token lasts. Set
+`NETCAPTURE_VIEW_ORIGIN` to serve
 the viewer from a second hostname, as defence in depth; the extension records
 nothing there, as it records nothing on the server's own origin.
 
