@@ -339,6 +339,8 @@ const server = {
   handshakes: 0,
   /** A server that does not implement the handshake: GET /api/ingest is 404. */
   noHandshake: false,
+  /** The origin the handshake says the snapshot viewer is served from, or none. */
+  viewOrigin: null,
   /** The optional protocol features the handshake lists, or none for a server of 1.0. */
   features: null,
   /** 413s answered */
@@ -447,7 +449,7 @@ globalThis.fetch = async (_url, init = {}) => {
   if ((init.method || 'GET') === 'GET') {
     server.handshakes += 1;
     if (server.noHandshake) return new Response('Not Found', { status: 404 });
-    return Response.json({ protocol: 1, maxChunkBytes: server.maxChunkBytes, ...(server.features && { features: server.features }) });
+    return Response.json({ protocol: 1, maxChunkBytes: server.maxChunkBytes, ...(server.features && { features: server.features }), ...(server.viewOrigin && { viewOrigin: server.viewOrigin }) });
   }
   if (!server.up) return new Response('unavailable', { status: 503 });
   if (init.body.byteLength > server.proxyMaxBytes) {
@@ -2499,6 +2501,99 @@ const entry = (path) => ({
     assert.deepEqual(stopped.attachErrors, []);
   });
   check('and is recorded once it goes elsewhere', () => assert.ok(later));
+}
+
+// The origin the server serves its snapshot viewer from, when its handshake
+// names one, is held to everything above: it shows what earlier captures
+// recorded, and a capture of it would be a copy of them (design 4.2).
+{
+  const VIEW = 'https://view.example.test';
+  const VIEW_PAGE = `${VIEW}/view/token/s/abc`;
+  const OTHER = structuredClone(tabs[1]);
+  server.viewOrigin = VIEW;
+  // Known from the handshake the popup asked for as it opened, once what
+  // the last one said has gone stale.
+  delete storage.serverFeatures;
+  await send({ type: 'projects' });
+  const remembered = structuredClone(storage.serverFeatures);
+  tabs.push({ id: 41, url: VIEW_PAGE });
+  const calls = attached.length;
+  const sentBefore = commands.length;
+  const capture = await send({ type: 'start', label: 'view-origin', project: 'acme-shop' });
+  const atStart = attached.slice(calls);
+  tabs.push({ id: 43, url: '', pendingUrl: VIEW_PAGE });
+  listeners.tabCreated({ id: 43, url: '', pendingUrl: VIEW_PAGE });
+  bodies.view1 = '<p>a snapshot</p>';
+  bodies.view2 = '{"ok":true}';
+  const request = (id, url) => {
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      request: { url, method: 'GET', headers: {} },
+    });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1 });
+  };
+  request('view1', VIEW_PAGE);
+  request('view2', 'https://example.com/api/cart');
+  listeners.debuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', { sessionId: 'S-view', targetInfo: { type: 'iframe', url: VIEW_PAGE } });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const childCommands = commands.slice(sentBefore).filter((c) => c.target.tabId === 7);
+
+  // A recorded tab goes there, and comes back.
+  Object.assign(tabs[1], { url: VIEW_PAGE });
+  listeners.tabUpdated(9, { status: 'loading', url: VIEW_PAGE }, structuredClone(tabs[1]));
+  const letGo = await until(() => !held.has(9), 'the tab at the view origin let go', 1_000).then(() => true, () => false);
+  Object.assign(tabs[1], OTHER);
+  listeners.tabUpdated(9, { status: 'loading', url: OTHER.url }, structuredClone(tabs[1]));
+  const back = await until(() => held.has(9), 'the tab attached again', 1_000).then(() => true, () => false);
+
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'F7', url: VIEW_PAGE } });
+  const letGoOnCommit = await until(() => !held.has(7), 'the tab let go on its commit', 1_000).then(() => true, () => false);
+  const stopped = await stopAndDrain();
+  tabs.splice(tabs.findIndex((t) => t.id === 41), 1);
+  tabs.splice(tabs.findIndex((t) => t.id === 43), 1);
+  const urls = chunks(capture.captureId).flatMap((c) => c.entries).map((e) => e.request.url);
+
+  check('a handshake that names a view origin is kept with what the server offers, for the next Start', () => assert.equal(remembered?.viewOrigin, VIEW));
+  check('a tab showing the view origin is not attached at Start, nor one opened there, and neither is reported as refused', () => {
+    assert.ok(!attached.slice(calls).includes(41) && !attached.slice(calls).includes(43), `attached ${attached.slice(calls)}`);
+    assert.ok(atStart.includes(7) && atStart.includes(9), `attached ${atStart}`);
+    assert.deepEqual(stopped.attachErrors, []);
+  });
+  check('a frame of the view origin is detached, and nothing is enabled on it', () => {
+    const own = childCommands.filter((c) => c.target.sessionId === 'S-view' || c.params?.sessionId === 'S-view');
+    assert.deepEqual(own.map((c) => [c.target.sessionId ?? null, c.method, c.params?.sessionId]), [[null, 'Target.detachFromTarget', 'S-view']]);
+  });
+  check('a recorded tab that goes there is let go, recorded again once it leaves, and one that commits a page there is let go before any tab event', () => assert.ok(letGo && back && letGoOnCommit));
+  check('a request to the view origin is not uploaded, one to another site is', () => assert.deepEqual(urls, ['https://example.com/api/cart']));
+
+  // Named by the handshake a capture's Start makes, for the first time: a tab
+  // that shows it, attached before the answer came, is let go when it comes.
+  const VIEW2 = 'https://view2.example.test';
+  server.viewOrigin = VIEW2;
+  Object.assign(tabs[1], { url: `${VIEW2}/view/token/s/abc` });
+  const held2 = server.delay;
+  server.delay = 40;
+  const late = await send({ type: 'start', label: 'view-origin-late', project: 'acme-shop' });
+  const lateHeld = held.has(9);
+  const lateGone = await until(() => !held.has(9), 'the tab at the new view origin let go', 1_000).then(() => true, () => false);
+  server.delay = held2;
+  await stopAndDrain();
+  Object.assign(tabs[1], OTHER);
+  check('a view origin the Start did not know is held to the same once a handshake names it, and what shows it let go', () => {
+    assert.ok(late.captureId);
+    assert.ok(lateGone, `attached at once: ${lateHeld}`);
+    assert.equal(storage.serverFeatures.viewOrigin, VIEW2);
+  });
+
+  // A server that names none any more is forgotten by the next handshake's record.
+  server.viewOrigin = null;
+  await send({ type: 'start', label: 'view-origin-gone', project: 'acme-shop' });
+  await stopAndDrain();
+  check('and a handshake that names none clears what was kept', () => assert.equal(storage.serverFeatures.viewOrigin, null));
 }
 
 // --- one tab attached by two tab events at once -----------------------------

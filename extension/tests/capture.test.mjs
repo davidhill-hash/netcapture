@@ -2065,6 +2065,73 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
 }
 
 {
+  // The origin the server shows its snapshot viewer from, when it names one
+  // (design 4.2): every check above that the server's origin passes holds
+  // for it too, once it is added to the capture's origins.
+  const SERVER = 'https://captures.example.test';
+  const VIEW = 'https://view.example.test:8443';
+  const { capture, entries, pages } = makeCapture({ serverBase: SERVER }, { V1: '<p>page</p>', V2: '<p>a snapshot</p>', V5: 'body{}', V6: '{"ok":true}' });
+  const before = capture.onServer(`${VIEW}/view/t/s/a`);
+  const added = capture.addServerOrigin(VIEW);
+  const again = capture.addServerOrigin(VIEW);
+  const refused = ['https://view.example.test:8443/', 'https://view.example.test:8443/view', 'https://u:p@other.example.test', 'ftp://other.example.test', 'other.example.test', '', null, undefined, 42, {}].filter((value) => capture.addServerOrigin(value));
+  const request = (id, url, { type = 'Fetch', documentURL = url, frameId = 'F1' } = {}) =>
+    capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      loaderId: type === 'Document' ? id : undefined,
+      frameId,
+      documentURL,
+      wallTime: 1_756_000_900,
+      timestamp: 9100,
+      type,
+      request: { url, method: 'GET', headers: {} },
+    });
+  const finish = async (id, mimeType = 'application/json') => {
+    await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: id, response: { status: 200, mimeType, headers: {} } });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 9100.1 });
+  };
+  await request('V1', 'https://shop.example.test/', { type: 'Document' });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'V1', url: 'https://shop.example.test/' } });
+  await finish('V1', 'text/html');
+  // A frame of the viewer in a recorded page, what it loads, a request to it, and a WebSocket to it.
+  await request('V2', `${VIEW}/view/token/s/abc`, { type: 'Document', frameId: 'F2' });
+  await finish('V2', 'text/html');
+  await request('V3', `${VIEW}/view/token/w/https/shop.example.test/app.css`, { type: 'Stylesheet', documentURL: `${VIEW}/view/token/s/abc`, frameId: 'F2' });
+  await finish('V3', 'text/css');
+  await request('V4', 'https://cdn.example.test/loaded-by-the-frame.png', { type: 'Image', documentURL: `${VIEW}/view/token/s/abc`, frameId: 'F2' });
+  await finish('V4', 'image/png');
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'V7', url: 'wss://view.example.test:8443/socket' });
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'V7', timestamp: 9101 });
+  // The same host on another port is another origin, and recorded.
+  await request('V6', 'https://view.example.test/api/other');
+  await finish('V6');
+  await request('V5', 'https://shop.example.test/app.css', { type: 'Stylesheet' });
+  await finish('V5', 'text/css');
+  // Then the tab goes there.
+  await request('V8', `${VIEW}/view/token/s/abc`, { type: 'Document' });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'V8', url: `${VIEW}/view/token/s/abc` } });
+  await finish('V8', 'text/html');
+  await capture.drain();
+
+  check('a view origin is on the server once it is added, and not before', () => {
+    assert.equal(before, false);
+    assert.equal(added, true);
+    assert.equal(capture.onServer(`${VIEW}/view/t/s/a`), true);
+    assert.equal(capture.onServer(`${SERVER}/captures`), true);
+    assert.equal(capture.onServer('https://view.example.test/'), false);
+    assert.equal(capture.onServer('http://view.example.test:8443/'), false);
+    assert.deepEqual([...capture.serverOrigins], [SERVER, VIEW]);
+  });
+  check('adding one known says it is not new, and what is not an http(s) origin is not added', () => {
+    assert.equal(again, false);
+    assert.deepEqual(refused, []);
+  });
+  check("no request, frame, resource or WebSocket of the view origin is recorded, nor what its frame loads from elsewhere, and the page around them is", () =>
+    assert.deepEqual(entries.map((e) => e.request.url), ['https://shop.example.test/', 'https://view.example.test/api/other', 'https://shop.example.test/app.css']));
+  check('a navigation to the view origin opens no page', () => assert.deepEqual([...new Set(pages.map((p) => p.title))], ['https://shop.example.test/']));
+}
+
+{
   // No server configured: nothing is taken for one.
   const { capture, entries } = makeCapture({ serverBase: '' });
   await xhr(capture, { id: '920.1', url: 'https://captures.example.test/api/captures' });

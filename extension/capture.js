@@ -981,20 +981,43 @@ export class Capture {
     this.mask = config.maskCredentials === false ? null : MASK;
     /** The origin of the netcapture server this capture uploads to, or null. See onServer(). */
     this.serverOrigin = originOf(config.serverBase);
+    /**
+     * Every origin of netcapture's own that nothing is recorded on: the
+     * server's, and the origin it serves its snapshot viewer from when it
+     * names another (the handshake's viewOrigin), added once it is known
+     * (addServerOrigin()). See onServer().
+     */
+    this.serverOrigins = new Set(this.serverOrigin ? [this.serverOrigin] : []);
   }
 
   /**
-   * Whether `url` is on the origin of the netcapture server this capture
-   * uploads to. Nothing there is recorded, whatever the URL filters say: the
-   * server's web UI sends the secret with every request, and the
-   * application's /api/reveal returns it in a body, which header redaction
-   * cannot reach. This also leaves out the extension's own requests to the
+   * Whether `url` is on an origin of the netcapture server this capture
+   * uploads to: its own, or its snapshot viewer's (serverOrigins). Nothing
+   * there is recorded, whatever the URL filters say: the server's web UI
+   * sends the secret with every request, and the application's /api/reveal
+   * returns it in a body, which header redaction cannot reach; the viewer
+   * shows what earlier captures recorded, and a capture of it would be a
+   * copy of them. This also leaves out the extension's own requests to the
    * server, should they ever reach a capture: the service worker makes them,
-   * and it is never attached. background.js does not attach a tab showing the
-   * server, and lets go of one that goes there.
+   * and it is never attached. background.js does not attach a tab showing
+   * either, and lets go of one that goes there.
    */
   onServer(url) {
-    return this.serverOrigin != null && originOf(url) === this.serverOrigin;
+    if (!this.serverOrigins.size) return false;
+    const origin = originOf(url);
+    return origin != null && this.serverOrigins.has(origin);
+  }
+
+  /**
+   * Record nothing on `origin` either, an http(s) origin of netcapture's own,
+   * such as the one its server serves its snapshot viewer from. True when it
+   * is new, so that the caller lets go of what it holds there; false for one
+   * known, or for anything that is not an origin as `scheme://host[:port]`.
+   */
+  addServerOrigin(origin) {
+    if (typeof origin !== 'string' || !/^https?:\/\//.test(origin) || originOf(origin) !== origin || this.serverOrigins.has(origin)) return false;
+    this.serverOrigins.add(origin);
+    return true;
   }
 
   key(source, requestId) {

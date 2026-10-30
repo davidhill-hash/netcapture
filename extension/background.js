@@ -360,11 +360,12 @@ async function attachTab(tabId, url, { existing = false } = {}) {
   // Not while stopping: stop() has detached, or is about to, and nothing
   // detaches a tab attached after that, so it would stay under the debugger.
   if (!ctx || ctx.stopping) return;
-  // Nothing on the netcapture server's origin is recorded (see
-  // Capture.onServer): its web UI sends the secret with every request. A tab
-  // showing it is treated as one Chrome would not let the extension debug,
-  // and a recorded tab that goes there is let go. The tab events attach it
-  // again once it loads a page elsewhere.
+  // Nothing on the netcapture server's origins is recorded (see
+  // Capture.onServer): its web UI sends the secret with every request, and
+  // its snapshot viewer shows what earlier captures recorded. A tab showing
+  // either is treated as one Chrome would not let the extension debug, and a
+  // recorded tab that goes there is let go. The tab events attach it again
+  // once it loads a page elsewhere.
   if (url && ctx.capture.onServer(url)) return letGo(ctx, tabId);
   if (ctx.attached.has(tabId) || ctx.refused.has(tabId)) return;
   // Chrome detached it a moment ago, and it is attached again when the wait is over.
@@ -422,7 +423,7 @@ async function attachTab(tabId, url, { existing = false } = {}) {
     }
     // A tab can go to the server while it is being attached, and its tab
     // event then finds it not attached yet, with nothing to let go of.
-    if (ctx.capture.serverOrigin) {
+    if (ctx.capture.serverOrigins.size) {
       const tab = await chrome.tabs.get(tabId).catch(() => null);
       if (tab && ctx.capture.onServer(tab.pendingUrl || tab.url)) await letGo(ctx, tabId);
     }
@@ -661,14 +662,14 @@ function fromExtensionPage(sender) {
   return typeof sender?.url === 'string' && sender.url.startsWith(chrome.runtime.getURL(''));
 }
 
-/** The agent as a content script for every frame of every page, the netcapture server's excepted. */
+/** The agent as a content script for every frame of every page, the netcapture server's origins excepted. */
 function agentScript(run) {
-  const server = run.capture.serverOrigin;
+  const own = [...run.capture.serverOrigins];
   return {
     id: AGENT.id,
     js: [...AGENT.files],
     matches: ['<all_urls>'],
-    ...(server ? { excludeMatches: [`${server}/*`] } : {}),
+    ...(own.length ? { excludeMatches: own.map((origin) => `${origin}/*`) } : {}),
     allFrames: true,
     matchOriginAsFallback: true,
     runAt: 'document_start',
@@ -1334,6 +1335,12 @@ async function start({ label, project = null, windowId = null, resume = null, st
   // begun by release 1.0, is given none.
   const pinsPolicy = !resume || (!prior?.policy && Boolean(prior?.unsentStart));
   const uploader = new Uploader(config);
+  // Where this server shows snapshots from, by its last handshake that
+  // answered, which the popup asks for as it opens, and read before anything
+  // is attached: nothing is recorded there either (see Capture.onServer). A
+  // handshake that names a new one adds it (see viewOriginLearnt()).
+  const { serverFeatures } = await chrome.storage.local.get({ serverFeatures: null });
+  const knownViewOrigin = serverFeatures?.serverBase === config.serverBase ? serverFeatures.viewOrigin : null;
   // Page activity, as the policy pins it, or will: a resumed capture records
   // what its policy says, and one given no policy records none. Until the
   // server answers, what it offers is unknown, which leaves snapshots and
@@ -1562,6 +1569,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
     cookies: storage,
   });
 
+  run.capture.addServerOrigin(knownViewOrigin);
   if (resume) {
     run.capture.stats.entries = resume.entries || 0;
     run.capture.stats.bytes = resume.bytes || 0;
@@ -2379,6 +2387,7 @@ async function contextFor(record) {
       maxChunkBytes: learnt.maxChunkBytes,
       serverProtocol: learnt.serverProtocol,
       ui: learnt.ui,
+      viewOrigin: learnt.viewOrigin,
       features: learnt.features,
     });
   }
@@ -2406,7 +2415,8 @@ function handshake(ctx) {
     .then(async (caps) => {
       ctx.handshaken = Boolean(caps);
       ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, ctx.uploader.maxChunkBytes);
-      if (caps) rememberFeatures(ctx.config.serverBase, ctx.uploader.features, ctx.uploader.maxChunkBytes);
+      if (caps) rememberFeatures(ctx.config.serverBase, ctx.uploader);
+      if (caps) viewOriginLearnt(ctx.config.serverBase, ctx.uploader.viewOrigin);
       if (caps && !ctx.uploader.features.includes('blobs')) await blobsWithdrawn(ctx);
     })
     .finally(() => {
@@ -2443,11 +2453,29 @@ const FEATURES_KEPT_MS = 10 * 60_000;
  * Keep what a server said it offers, for the popup, which says before Start
  * when page activity would stay in this browser, and when snapshots and
  * screenshots would not be kept and how large a body the server takes (see
- * paintPageNote() in popup.js): its features and its request limit.
+ * paintPageNote() in popup.js): its features and its request limit; and for
+ * the next Start, the origin of its snapshot viewer when it names one.
  * Best-effort.
  */
-function rememberFeatures(serverBase, features, maxChunkBytes = null) {
-  return chrome.storage.local.set({ serverFeatures: { serverBase, features, maxChunkBytes: Number.isSafeInteger(maxChunkBytes) ? maxChunkBytes : null, at: Date.now() } }).catch(() => {});
+function rememberFeatures(serverBase, { features, maxChunkBytes = null, viewOrigin = null }) {
+  return chrome.storage.local.set({ serverFeatures: { serverBase, features, maxChunkBytes: Number.isSafeInteger(maxChunkBytes) ? maxChunkBytes : null, viewOrigin, at: Date.now() } }).catch(() => {});
+}
+
+/**
+ * Record nothing on `origin` from now on, when a handshake of the live
+ * capture's server names it as where its snapshot viewer is served from and
+ * the capture did not know it: tabs showing it now are let go, as a tab that
+ * goes there is (see attachTab()), and a frame of it in a recorded page has
+ * nothing kept (see Capture.onServer). The agent's registration stays as it
+ * is: no agent is armed there, and the next Start excludes it.
+ */
+function viewOriginLearnt(serverBase, origin) {
+  const run = live;
+  if (!origin || !run?.capture || run.config.serverBase !== serverBase || !run.capture.addServerOrigin(origin)) return;
+  chrome.tabs
+    .query({})
+    .then((tabs) => Promise.all(tabs.filter((tab) => tab.id != null && run.capture.onServer(tab.pendingUrl || tab.url)).map((tab) => letGo(run, tab.id))))
+    .catch((err) => console.warn('[har] view origin', String(err)));
 }
 
 /**
@@ -2458,7 +2486,10 @@ async function learnFeatures(config) {
   const { serverFeatures } = await chrome.storage.local.get({ serverFeatures: null });
   if (serverFeatures?.serverBase === config.serverBase && Date.now() - serverFeatures.at < FEATURES_KEPT_MS) return;
   const uploader = new Uploader(config);
-  if (await uploader.handshake()) await rememberFeatures(config.serverBase, uploader.features, uploader.maxChunkBytes);
+  if (await uploader.handshake()) {
+    await rememberFeatures(config.serverBase, uploader);
+    viewOriginLearnt(config.serverBase, uploader.viewOrigin);
+  }
 }
 
 /** Chrome's major version, for the policy. */

@@ -129,6 +129,67 @@ for (const [label, answer, expected] of [
 }
 
 {
+  // The handshake's viewOrigin: where the server shows snapshots from, when
+  // it is not its own origin, which nothing is recorded on either.
+  const uploader = new Uploader(config);
+  server.caps = { protocol: 1, viewOrigin: 'https://view.example.test' };
+  await uploader.handshake();
+  const named = uploader.viewOrigin;
+  server.caps = { protocol: 1, viewOrigin: 'http://view.example.test:8443' };
+  await uploader.handshake();
+  const withPort = uploader.viewOrigin;
+  const refused = [];
+  for (const value of [
+    'https://view.example.test/',
+    'https://view.example.test/view',
+    'https://view.example.test?x=1',
+    'https://view.example.test#x',
+    'https://u:p@view.example.test',
+    'https://VIEW.example.test',
+    'ftp://view.example.test',
+    'javascript:alert(1)',
+    'view.example.test',
+    '',
+    `https://${'a'.repeat(300)}.example.test`,
+    42,
+    null,
+    ['https://view.example.test'],
+    { origin: 'https://view.example.test' },
+  ]) {
+    server.caps = { protocol: 1, viewOrigin: 'https://view.example.test' };
+    await uploader.handshake();
+    server.caps = { protocol: 1, viewOrigin: value };
+    await uploader.handshake();
+    refused.push([value, uploader.viewOrigin]);
+  }
+  server.caps = { protocol: 1, viewOrigin: 'https://view.example.test' };
+  await uploader.handshake();
+  server.caps = { protocol: 1 };
+  await uploader.handshake();
+  const gone = uploader.viewOrigin;
+  server.caps = { protocol: 1, viewOrigin: 'https://view.example.test' };
+  await uploader.handshake();
+  server.caps = null;
+  await uploader.handshake();
+  const unanswered = uploader.viewOrigin;
+  server.caps = new Response('Not Found', { status: 404 });
+  await uploader.handshake();
+  const noHandshake = uploader.viewOrigin;
+  check("a handshake's viewOrigin is kept when it is an http(s) origin written as one, port included", () => {
+    assert.equal(named, 'https://view.example.test');
+    assert.equal(withPort, 'http://view.example.test:8443');
+  });
+  check('anything else is no view origin, and no error', () => {
+    for (const [value, kept] of refused) assert.equal(kept, null, JSON.stringify(value));
+  });
+  check('a handshake that names none clears it, as does one from a server without the handshake; one unanswered keeps it', () => {
+    assert.equal(gone, null);
+    assert.equal(unanswered, 'https://view.example.test');
+    assert.equal(noHandshake, null);
+  });
+}
+
+{
   // Events go in a chunk's events field when given, and only then.
   const uploader = new Uploader(config);
   server.caps = { protocol: 1, maxChunkBytes: 20_000_000, features: ['events'] };
