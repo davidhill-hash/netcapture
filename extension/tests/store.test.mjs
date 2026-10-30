@@ -505,7 +505,115 @@ const referring = (n, response, post = null) => ({
 }
 
 {
-  // Another capture's blobs are not touched by a discard.
+  // Each write of the queue, its first try aborted as Chrome aborts one
+  // whose blobs it could not write: run again, whole, from its reads, so
+  // that what it does is done exactly once. Each `done` reads what it left.
+  const seeded = async () => {
+    const { idb, store } = await fresh();
+    await store.putCapture(store.newCapture({ captureId: 't1', project: 'blog', settings: {}, uploadEnabled: true }));
+    await store.appendEntry('t1', referring(1, 1), [blob(1)]);
+    await store.appendEntry('t1', referring(2, 1), [blob(1)]);
+    await store.appendEntry('t1', referring(3, 2), [blob(2)]);
+    await store.appendEvent('t1', event(1));
+    return { idb, store };
+  };
+  const uses = async (store, n) => (await store.blobRows('t1', [DIGEST(n)]))[0]?.uses;
+  const writers = {
+    putCapture: {
+      write: (store) => store.putCapture(store.newCapture({ captureId: 't2', project: 'blog', settings: {}, uploadEnabled: true })),
+      done: async (store) => (await store.getCapture('t2'))?.project,
+      expected: 'blog',
+    },
+    updateCapture: {
+      write: (store) => store.updateCapture('t1', (r) => ({ ...r, failures: r.failures + 1 })),
+      done: async (store) => (await store.getCapture('t1')).failures,
+      expected: 1,
+    },
+    discardCapture: {
+      write: (store) => store.discardCapture('t1'),
+      done: async (store) => [await store.getCapture('t1'), await store.counts('t1'), await store.blobPayload('t1', DIGEST(1))],
+      expected: [null, { entries: 0, pages: 0, events: 0 }, null],
+    },
+    appendEntry: {
+      write: (store) => store.appendEntry('t1', referring(4, 1), [blob(1)]),
+      done: async (store) => [(await store.counts('t1')).entries, await uses(store, 1)],
+      expected: [4, 3],
+    },
+    appendPage: {
+      write: (store) => store.appendPage('t1', page(1)),
+      done: async (store) => (await store.counts('t1')).pages,
+      expected: 1,
+    },
+    appendEvent: {
+      write: (store) => store.appendEvent('t1', event(2)),
+      done: async (store) => (await store.counts('t1')).events,
+      expected: 2,
+    },
+    replaceEntry: {
+      write: (store) => store.replaceEntry('t1', 3, referring(3, 1)),
+      done: async (store) => [await uses(store, 1), await uses(store, 2)],
+      expected: [3, undefined],
+    },
+    replaceEvent: {
+      write: (store) => store.replaceEvent('t1', 1, event(9)),
+      done: async (store) => (await store.readAll('t1', ['events'])).events.map((e) => e.id),
+      expected: [event(9).id],
+    },
+    commitBatch: {
+      before: (store) => store.pinBatch('t1', { maxEntries: 1, maxBytes: 1_000_000 }),
+      write: (store, batch) => store.commitBatch('t1', batch),
+      done: async (store) => {
+        const { seq, uploaded } = await store.getCapture('t1');
+        return [seq, uploaded, (await store.counts('t1')).entries, await uses(store, 1)];
+      },
+      expected: [1, 1, 2, 1],
+    },
+    markPresent: {
+      write: (store) => store.markPresent('t1', [DIGEST(1)]),
+      done: async (store) => (await store.blobRows('t1', [DIGEST(1)]))[0].state,
+      expected: 'present',
+    },
+    markRejected: {
+      write: (store) => store.markRejected('t1', new Map([[DIGEST(1), 'blob-rejected']])),
+      done: async (store) => {
+        const [row] = await store.blobRows('t1', [DIGEST(1)]);
+        return [row.state, row.reason, await store.blobPayload('t1', DIGEST(1))];
+      },
+      expected: ['rejected', 'blob-rejected', null],
+    },
+  };
+  for (const [name, { before, write, done, expected }] of Object.entries(writers)) {
+    const { idb, store } = await seeded();
+    const prepared = await before?.(store);
+    let aborted = 0;
+    idb.abort(() => {
+      aborted += 1;
+      return true;
+    });
+    const failure = await write(store, prepared).then(() => null, (err) => err);
+    const left = await done(store);
+    check(`${name} whose transaction was aborted is tried again, and what it does is done once`, () => {
+      assert.equal(aborted, 1);
+      assert.equal(failure, null, String(failure));
+      assert.deepEqual(left, expected);
+    });
+  }
+}
+
+{
+  // A request that fails, awaited inside a write, reaches the write before
+  // the abort that follows it does.
+  const { idb, store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 'q1', project: 'blog', settings: {}, uploadEnabled: true }));
+  idb.fail((name, method) => name === 'captures' && method === 'get');
+  const updated = await store.updateCapture('q1', (r) => ({ ...r, failures: r.failures + 1 })).then((r) => r?.failures, (err) => err);
+  check('a write whose read failed is tried again, its change applied once', () => assert.equal(updated, 1));
+}
+
+{
+  // A value IndexedDB cannot store is thrown as it is put, and what was put
+  // before it in that transaction may still commit: trying again would
+  // repeat that, and the value would be refused again.
   const { store } = await fresh();
   for (const id of ['d1', 'd2']) await store.putCapture(store.newCapture({ captureId: id, project: 'blog', settings: {}, uploadEnabled: true }));
   await store.appendEntry('d1', referring(1, 1), [blob(1)]);
