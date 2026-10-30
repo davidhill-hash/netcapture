@@ -790,9 +790,11 @@ Chrome 156) the same walks took 14 to 33 ms on average, and single calls up
 to 50 ms, where the shared machine paused them. So the test fails if the
 median walk goes more than 15 ms past its 30 ms, or 60 ms with the main
 thread slowed four times, as a step between its looks at the clock takes
-four times as long then, if any one call takes over 120 ms, far past what a
-step beyond the budget costs (the outline test checks with a clock that
-jumps that the budget stops a walk), if a frame's gap, as its agent reports
+four times as long then, if the 95th percentile call takes over 120 ms, far
+past what a step beyond the budget costs, since a walk that stalls does so
+again where a pause of a shared machine lands on one call of a run (the
+outline test checks with a clock that jumps that the budget stops a walk),
+if a frame's gap, as its agent reports
 it, does not double after an outline cut short or its next outline comes
 sooner, or if the agent takes one more than once a second in a frame. Which
 budget a walk reaches first, its nodes or its time, depends on the machine,
