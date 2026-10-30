@@ -519,6 +519,19 @@ const within = (promise, ms) => {
     }),
   ]).finally(() => clearTimeout(timer));
 };
+/**
+ * End a worker a test replaced while its Stop waited for `calls`, commands
+ * nothing answers. Chrome would have stopped that worker, but here it is still
+ * running: when Stop's grace period ended, 5 s later, it would detach the tabs
+ * of whatever was recording by then and write its old state over that
+ * capture's, so a worker restarted then would find nothing to resume. It ends
+ * now instead: the commands fail, as a detach fails them, and a flush waits
+ * for its Stop and for the drain after it.
+ */
+const endReplacedWorker = async (worker, calls) => {
+  for (const call of calls) reply(call.done, undefined, 'Detached while handling command.');
+  await new Promise((resolve) => worker({ type: 'flush' }, {}, resolve));
+};
 /** The flush alarm goes off, as Chrome fires it. */
 const alarmFires = () => listeners.alarm({ name: 'har-flush' });
 /**
@@ -2064,7 +2077,9 @@ const entry = (path) => ({
   send({ type: 'stop' });
   await until(() => storage.recorderState?.stopping === true, 'Stop under way');
   // The old worker goes, and with it its wait for that body: it never ends.
-  for (const call of [...waiting]) if (call.tabId === 7) waiting.delete(call);
+  const unanswered = [...waiting].filter((call) => call.tabId === 7);
+  for (const call of unanswered) waiting.delete(call);
+  const oldWorker = listeners.message;
   const calls = attached.length;
   await import('../background.js?stop-interrupted');
   await until(() => storage.recorderState?.recording === false, 'the Stop finished by the new worker');
@@ -2084,6 +2099,7 @@ const entry = (path) => ({
     ]);
     assert.equal(server.posts.filter((p) => p.op === 'finish' && p.captureId === capture.captureId).length, 1);
   });
+  await endReplacedWorker(oldWorker, unanswered);
 }
 
 {
@@ -2107,7 +2123,9 @@ const entry = (path) => ({
   await until(() => [...waiting].some((call) => call.tabId === 7), 'the body read');
   send({ type: 'stop' });
   await until(() => storage.recorderState?.stopping === true, 'Stop under way');
-  for (const call of [...waiting]) if (call.tabId === 7) waiting.delete(call);
+  const unanswered = [...waiting].filter((call) => call.tabId === 7);
+  for (const call of unanswered) waiting.delete(call);
+  const oldWorker = listeners.message;
   const openBefore = keepalive.open;
   await import('../background.js?stop-interrupted-local');
   await until(() => storage.recorderState?.recording === false, 'the Stop finished by the new worker');
@@ -2118,6 +2136,7 @@ const entry = (path) => ({
     assert.ok(openBefore, 'no keepalive while recording');
     assert.equal(keepalive.open, false);
   });
+  await endReplacedWorker(oldWorker, unanswered);
 }
 
 // --- requests of an out-of-process frame ------------------------------------
