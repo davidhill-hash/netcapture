@@ -455,6 +455,22 @@ const liveOf = (entries) => {
 }
 
 {
+  // A value cut inside an emoji holds a lone surrogate, which
+  // encodeURIComponent throws on: a URL holds it as U+FFFD, %EF%BF%BD encoded.
+  const typed = 'hunter\ud83d2-pw';
+  const sent = typed.toWellFormed();
+  const live = liveOf([[typed, 'password'], [sent, 'password']]);
+  const url = new URL(`https://blog.example.com/reset?k=${typed}`).href;
+  check('a value with a lone surrogate leaves the snapshot whole: it is masked as typed, as sent, and in a link URL-encoded', () => {
+    assert.match(url, /%EF%BF%BD/);
+    assert.equal(
+      maskMarkup(`<p>is ${typed} now</p><p>is ${sent} now</p><a data-nc-href="${url}">x</a>`, live),
+      '<p>is [masked:password] now</p><p>is [masked:password] now</p><a data-nc-href="https://blog.example.com/reset?k=[masked:password]">x</a>',
+    );
+  });
+}
+
+{
   // Values with characters the serializer writes as references: & < > ".
   const live = liveOf([
     ['Tr0ub&dor"9', 'password'],
