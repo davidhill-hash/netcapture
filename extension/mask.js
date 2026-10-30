@@ -265,10 +265,14 @@
   const REASON = /^[a-z][a-z-]{0,39}$/;
   const EMPTY_LIVE = Object.freeze({ exact: new Map(), text: Object.freeze([]), bytes: Object.freeze([]), size: 0 });
 
-  /** text as the bytes of its UTF-8 encoding, one character each, as atob() gives a body's bytes. */
+  /**
+   * text as the bytes of its UTF-8 encoding, one character each, as atob()
+   * gives a body's bytes. A lone surrogate is written as U+FFFD, as
+   * TextEncoder writes it.
+   */
   function utf8Bytes(text) {
     let out = '';
-    for (const ch of text) {
+    for (const ch of text.toWellFormed()) {
       const c = ch.codePointAt(0);
       if (c < 0x80) out += ch;
       else if (c < 0x800) out += String.fromCharCode(0xc0 | (c >> 6), 0x80 | (c & 63));
@@ -282,7 +286,7 @@
    * `value` as the bytes of each charset a binary body may hold it in, one
    * character each, as atob() gives a body's bytes: UTF-8, ISO-8859-1 and
    * windows-1252 when it has their characters, and UTF-16, little-endian
-   * and big-endian.
+   * and big-endian, as it is and as sent (see sentForm()).
    */
   function byteForms(value) {
     const forms = [utf8Bytes(value)];
@@ -290,37 +294,56 @@
     // windows-1252 writes 0x80 to 0x9F for the letters and signs of CP1252, and has no other character outside ISO-8859-1.
     const other = /[^\x00-\x7f\xa0-\xff]/g;
     if ((value.match(other) ?? []).every((c) => CP1252.includes(c))) forms.push(value.replace(other, (c) => String.fromCharCode(0x80 + CP1252.indexOf(c))));
-    let le = '';
-    let be = '';
-    for (let i = 0; i < value.length; i++) {
-      const c = value.charCodeAt(i);
-      le += String.fromCharCode(c & 0xff, c >> 8);
-      be += String.fromCharCode(c >> 8, c & 0xff);
+    for (const text of new Set([value, sentForm(value)])) {
+      let le = '';
+      let be = '';
+      for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        le += String.fromCharCode(c & 0xff, c >> 8);
+        be += String.fromCharCode(c >> 8, c & 0xff);
+      }
+      forms.push(le, be);
     }
-    return [...new Set(forms.concat(le, be))];
+    return [...new Set(forms)];
   }
 
   /**
-   * The forms in which text of no format may hold `value`: as it is, and
-   * written as JSON, XML (in text, in either quotes, and with every name
-   * XML has) and a URL (with %20 or + for its spaces) escape it.
+   * `value` as a browser sends it: with U+FFFD for each lone surrogate, as
+   * a field cut inside an emoji holds, which a form, URLSearchParams, fetch,
+   * XMLHttpRequest, TextEncoder and a URL all write in its place, %EF%BF%BD
+   * percent-encoded. Any other value is sent as it is. A value is
+   * URI-encoded in this form only: encodeURIComponent() throws on a lone
+   * surrogate, and no URL or form holds one.
+   */
+  const sentForm = (value) => value.toWellFormed();
+
+  /**
+   * The forms in which text of no format may hold `value`: as it is and as
+   * sent (see sentForm()), and written as JSON, XML (in text, in either
+   * quotes, and with every name XML has) and a URL (with %20 or + for its
+   * spaces) escape it.
    */
   function textForms(value) {
-    const encoded = encodeURIComponent(value);
-    const named = value.replace(/[&<>"']/g, (c) => `&${{ '&': 'amp', '<': 'lt', '>': 'gt', '"': 'quot', "'": 'apos' }[c]};`);
-    return [...new Set([value, jsonEncode(value), escapeText(value), escapeQuoted('"')(value), escapeQuoted("'")(value), named, encoded, encoded.replace(/%20/g, '+')])];
+    const forms = [];
+    for (const text of new Set([value, sentForm(value)])) {
+      const named = text.replace(/[&<>"']/g, (c) => `&${{ '&': 'amp', '<': 'lt', '>': 'gt', '"': 'quot', "'": 'apos' }[c]};`);
+      forms.push(text, jsonEncode(text), escapeText(text), escapeQuoted('"')(text), escapeQuoted("'")(text), named);
+    }
+    const encoded = encodeURIComponent(sentForm(value));
+    return [...new Set([...forms, encoded, encoded.replace(/%20/g, '+')])];
   }
 
   /**
    * The values the live-value rule masks, made ready to match, from
-   * [{ value, reason }]: each value as it is, trimmed, URI-encoded, with +
-   * for its spaces, and JSON-escaped, so that one sent in any of these forms
-   * inside another is found; those long enough to look for inside text, in
-   * the forms text may hold them in (see textForms()); and each as the
-   * bytes of the charsets a body may be in (see byteForms()), to look for
-   * in a binary body. What is not a string of at least LIVE_MIN characters
-   * with a reason is left out. The result is what maskText(), maskUrl(),
-   * maskFrame() and maskEntry() take as `live`.
+   * [{ value, reason }]: each value as it is and as sent (see sentForm()),
+   * trimmed, URI-encoded, with + for its spaces, and JSON-escaped, so that
+   * one sent in any of these forms inside another is found; those long
+   * enough to look for inside text, in the forms text may hold them in (see
+   * textForms()); and each as the bytes of the charsets a body may be in
+   * (see byteForms()), to look for in a binary body. What is not a string
+   * of at least LIVE_MIN characters with a reason is left out. The result
+   * is what maskText(), maskUrl(), maskFrame() and maskEntry() take as
+   * `live`.
    */
   function liveValues(list) {
     if (!Array.isArray(list) || !list.length) return EMPTY_LIVE;
@@ -338,8 +361,9 @@
     const bytes = [];
     for (const [value, reason] of reasons) {
       const hit = Object.freeze({ value, reason });
-      const encoded = encodeURIComponent(value);
-      for (const form of [value, value.trim(), encoded, encoded.replace(/%20/g, '+'), jsonEncode(value)]) {
+      const sent = sentForm(value);
+      const encoded = encodeURIComponent(sent);
+      for (const form of [value, value.trim(), sent, sent.trim(), encoded, encoded.replace(/%20/g, '+'), jsonEncode(value), jsonEncode(sent)]) {
         if (form.length >= LIVE_MIN && !exact.has(form)) exact.set(form, hit);
       }
       if (value.length >= LIVE_TEXT_MIN) for (const form of textForms(value)) text.push({ form, hit });

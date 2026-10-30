@@ -1732,6 +1732,61 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
   });
 }
 
+{
+  // A password typed into a field cut inside an emoji: half of it, a lone
+  // surrogate, which the page sends as U+FFFD, as every browser API writes
+  // one. Masking it used to throw: every entry, page and frame the capture
+  // masked while the value was live was lost, and so was Stop's drain.
+  const TYPED = 'hunter\ud83d2-pw';
+  const SENT = encodeURIComponent(TYPED.toWellFormed());
+  const PW_URL = '%5Bmasked%3Apassword%5D';
+  let secrets = [{ value: TYPED, reason: 'password' }];
+  const { capture, entries, pages } = makeCapture({}, { 'ls.1': 'ok', 'ls.2': '<p>done</p>', 'ls.3': 'x' }, { secrets: () => secrets });
+  const failed = [];
+  const step = (promise) => promise.catch((err) => failed.push(String(err)));
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...args) => warned.push(args.join(' '));
+  await step(exchange(capture, { id: 'ls.1', url: 'https://blog.example.test/api/session', method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, wire: {}, postData: `user=ada&k=${SENT}` }));
+  // A login form sent with GET: the next page's URL holds it.
+  const done = `https://blog.example.test/done?k=${SENT}`;
+  await step(capture.handleEvent(TAB, 'Network.requestWillBeSent', { requestId: 'ls.2', loaderId: 'ls.2', frameId: 'F1', wallTime: 1_756_000_002, timestamp: 2002, type: 'Document', initiator: { type: 'other' }, request: { url: done, method: 'GET', headers: {} } }));
+  await step(capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'ls.2', url: done } }));
+  await step(capture.handleEvent(TAB, 'Network.responseReceived', { requestId: 'ls.2', type: 'Document', response: { status: 200, statusText: 'OK', mimeType: 'text/html', headers: {} } }));
+  await step(capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'ls.2', timestamp: 2002.1, encodedDataLength: 11 }));
+  // A frame the page sends over a socket.
+  await step(capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'ls.ws', url: 'wss://app.example.test/socket' }));
+  await step(capture.handleEvent(TAB, 'Network.webSocketWillSendHandshakeRequest', { requestId: 'ls.ws', timestamp: 7000, wallTime: 1_756_000_600, request: { headers: {} } }));
+  await step(capture.handleEvent(TAB, 'Network.webSocketFrameSent', { requestId: 'ls.ws', timestamp: 7001, response: { opcode: 1, payloadData: JSON.stringify({ k: TYPED.toWellFormed() }) } }));
+  await step(capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'ls.ws', timestamp: 7002 }));
+  // The field's value is forgotten: what the page loads after still has its URL.
+  secrets = [];
+  await step(exchange(capture, { id: 'ls.3', url: 'https://blog.example.test/image.png', type: 'Image', headers: { Referer: done }, wire: { referer: done }, initiator: { type: 'parser', url: done } }));
+  // Typed again, and sent by a request still in flight at Stop.
+  secrets = [{ value: TYPED, reason: 'password' }];
+  await step(capture.handleEvent(TAB, 'Network.requestWillBeSent', { requestId: 'ls.4', frameId: 'F1', wallTime: 1_756_000_004, timestamp: 2004, type: 'Fetch', initiator: { type: 'script' }, request: { url: `https://blog.example.test/api/slow?k=${SENT}`, method: 'GET', headers: {} } }));
+  await step(capture.drain());
+  console.warn = warn;
+  const byId = (id) => entries.find((e) => e._requestId === id);
+  const header = (entry, name) => entry?.request.headers.find((h) => h.name.toLowerCase() === name)?.value;
+  check('a typed value with a lone surrogate: nothing the capture masks throws, and nothing is lost', () => {
+    assert.deepEqual([failed, warned], [[], []]);
+    assert.deepEqual(entries.map((e) => e._requestId).sort(), ['ls.1', 'ls.2', 'ls.3', 'ls.4', 'ls.ws', 'ls.ws']);
+  });
+  check('it is masked where the page sends it as U+FFFD: a body, a document and its page, a frame, and a request still in flight at Stop', () => {
+    assert.equal(byId('ls.1')?.request.postData.text, `user=ada&k=${PW_URL}`);
+    assert.equal(byId('ls.2')?.request.url, `https://blog.example.test/done?k=${PW_URL}`);
+    assert.deepEqual(pages.map((p) => p.title), [`https://blog.example.test/done?k=${PW_URL}`]);
+    assert.deepEqual(framesOf(entries, 'ls.ws').map((m) => m.data), ['{"k":"[masked:password]"}']);
+    assert.equal(byId('ls.4')?.request.url, `https://blog.example.test/api/slow?k=${PW_URL}`);
+  });
+  check("and, once it masked the document's URL, in what that page loads after the field is forgotten", () => {
+    assert.equal(header(byId('ls.3'), 'referer'), `https://blog.example.test/done?k=${PW_URL}`);
+    assert.equal(byId('ls.3')?._initiator.url, `https://blog.example.test/done?k=${PW_URL}`);
+    assert.equal(JSON.stringify({ entries, pages }).includes(SENT), false);
+  });
+}
+
 // --- whichever reaches the worker first ----------------------------------------
 //
 // The page agent sends a credential's value over its port before the page's
