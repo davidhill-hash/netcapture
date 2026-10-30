@@ -2751,8 +2751,13 @@ const entry = (path) => ({
   await new Promise((resolve) => setTimeout(resolve, 500));
   const before = await send({ type: 'status' });
   // The worker restarts, and the tab has lost what Chrome refused it for, so
-  // the resumed capture records it.
+  // the resumed capture records it. It resumes from the state stored, so
+  // the wait is for this capture's to be there: the workers earlier tests
+  // replaced still run here, as none would in Chrome, and what they still
+  // write can lie over it for a moment.
   forbidden.delete(13);
+  const deadline = Date.now() + 5_000;
+  while ((await store.getMeta('state', {})).captureId !== before.captureId && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 1));
   await import('../background.js?refused-before-restart');
   // A flush waits for the resume to finish (see serially()), its attaches
   // included.
