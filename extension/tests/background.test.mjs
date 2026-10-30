@@ -588,6 +588,14 @@ const until = async (cond, what, ms = 5_000) => {
   }
 };
 
+/**
+ * Wait for `cond`, which may be async, for 5 s at most, and go on either way:
+ * the check after it says what did not happen.
+ */
+const settled = async (cond) => {
+  for (const deadline = Date.now() + 5000; !(await cond()) && Date.now() < deadline; ) await new Promise((resolve) => setTimeout(resolve, 5));
+};
+
 const entry = (path) => ({
   startedDateTime: '2026-10-14T00:00:00.000Z',
   request: { method: 'GET', url: `https://example.com/${path}`, headers: [] },
@@ -5022,8 +5030,8 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
 {
   const FULL = { preset: 'custom', bodies: 'all', maxBodyBytes: null, actions: false, outlines: false, snapshots: false, screenshots: false, console: 'off', storage: 'off', reloadAtStart: false };
   let served = 0;
-  /** A response with this body, as Chrome reports one; resolves once its entry is queued. */
-  const respond = async (captureId, { url, body, mime = 'application/json', base64 = false }) => {
+  /** A response with this body, as Chrome reports one; resolves once its entry is queued, or with `queued: false` at once. */
+  const respond = async (captureId, { url, body, mime = 'application/json', base64 = false, queued = true }) => {
     const id = `blob-${++served}`;
     const size = base64 ? Buffer.from(body, 'base64').length : Buffer.byteLength(body);
     const before = await queuedFor(captureId);
@@ -5038,6 +5046,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: mime, headers: {} } });
     listeners.debuggerEvent({ tabId: 7 }, 'Network.dataReceived', { requestId: id, dataLength: size, encodedDataLength: size });
     listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.5 + served, encodedDataLength: size });
+    if (!queued) return;
     for (const deadline = Date.now() + 5000; (await queuedFor(captureId)) === before; ) {
       if (Date.now() > deadline) throw new Error(`${url} was not queued`);
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -5844,8 +5853,54 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
       );
       assert.deepEqual(rows.map((r) => r?.uses), [undefined, 1]);
     });
-    check('and the popup counts it as a body not kept, with what failed it', () => {
+    check('and the status the popup reads counts it as a body not kept, with what failed it', () => {
       assert.deepEqual(status.notKept, { entries: 0, bodies: 1, pages: 0, events: 0, error: 'DataError: Failed to write blobs (Error)' });
+    });
+  }
+
+  {
+    // Both of an entry's bodies are blobs, which cannot be written: each is
+    // left out, and each is counted.
+    const { captureId } = await send({ type: 'start', label: 'blobs-both-unwritable', project: 'blog' });
+    const POSTED = 'p'.repeat(150_000);
+    const unwritable = idb.failEvery((name, method) => name === 'payloads' && method === 'put');
+    const id = 'both-unwritable';
+    bodies[id] = BIG;
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_764_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      request: { url: 'https://blog.example.com/api/both-unwritable', method: 'POST', headers: { 'Content-Type': 'text/plain' }, postData: POSTED, hasPostData: true },
+    });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.dataReceived', { requestId: id, dataLength: BIG.length, encodedDataLength: BIG.length });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.5, encodedDataLength: BIG.length });
+    await settled(async () => (await queuedFor(captureId)) === 1);
+    unwritable.stop();
+    const [local] = await queuedEntries(captureId);
+    const status = await send({ type: 'status' });
+    await stopAndDrain();
+    check("an entry both of whose bodies cannot be written has each left out, and counts two bodies not kept", () => {
+      assert.deepEqual([local?.request.postData._bodySkipped, local?.response.content._bodySkipped], ['write-failed', 'write-failed']);
+      assert.deepEqual(status.notKept, { entries: 0, bodies: 2, pages: 0, events: 0, error: 'Error: QuotaExceededError: the disk is full' });
+    });
+  }
+
+  {
+    // The disk is full for the entry itself too: without its bodies it
+    // cannot be queued either, and is counted as a request lost.
+    const { captureId } = await send({ type: 'start', label: 'blobs-nothing-kept', project: 'blog' });
+    const full = idb.failEvery((name, method) => name === 'entries' && method === 'add');
+    await respond(captureId, { url: 'https://blog.example.com/api/nothing-kept', body: BIG, queued: false });
+    await settled(async () => (await send({ type: 'status' })).notKept);
+    full.stop();
+    const status = await send({ type: 'status' });
+    const local = await queuedEntries(captureId);
+    await stopAndDrain();
+    check('an entry that cannot be queued even without its bodies is counted as a request not kept', () => {
+      assert.deepEqual(local, []);
+      assert.deepEqual(status.notKept, { entries: 1, bodies: 0, pages: 0, events: 0, error: 'Error: QuotaExceededError: the disk is full' });
     });
   }
 
@@ -5871,6 +5926,21 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
 }
 
 // --- a write that fails ------------------------------------------------------
+/** A request, with no body so that its entry is filed at once. */
+const get = (id) => {
+  bodies[id] = '';
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+    requestId: id,
+    wallTime: 1_762_000_000,
+    timestamp: 1000,
+    type: 'Fetch',
+    request: { url: `https://example.com/${id}`, method: 'GET', headers: {} },
+  });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 204, mimeType: 'text/plain', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 0 });
+};
+const adding = (name, method) => name === 'entries' && method === 'add';
+
 {
   // An IndexedDB write that fails, as when the disk is full for a moment:
   // it is tried again, and the entry it was for kept. One that fails on
@@ -5879,23 +5949,6 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   // and one that failed used to fail every write after it, unseen, for the
   // rest of the capture.
   const { captureId } = await send({ type: 'start', label: 'write-fails', project: 'acme-shop' });
-  const get = (id) => {
-    // Its body, empty, is handed over, so that the entry is filed at once.
-    bodies[id] = '';
-    listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
-      requestId: id,
-      wallTime: 1_762_000_000,
-      timestamp: 1000,
-      type: 'Fetch',
-      request: { url: `https://example.com/${id}`, method: 'GET', headers: {} },
-    });
-    listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 204, mimeType: 'text/plain', headers: {} } });
-    listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 0 });
-  };
-  const settled = async (cond) => {
-    for (const deadline = Date.now() + 5000; !(await cond()) && Date.now() < deadline; ) await new Promise((resolve) => setTimeout(resolve, 5));
-  };
-  const adding = (name, method) => name === 'entries' && method === 'add';
   idb.fail(adding);
   get('write-fails-1');
   await settled(async () => (await queuedFor(captureId)) === 1);
@@ -5915,6 +5968,28 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
 }
 
 {
+  // What a capture could not keep is not forgotten by a worker restart: the
+  // resumed capture goes on counting from it, and the popup says the sum.
+  const { captureId } = await send({ type: 'start', label: 'write-fails-resume', project: 'acme-shop' });
+  const before = idb.failEvery(adding);
+  get('resume-fails-1');
+  await until(() => storage.recorderState?.notKept?.entries === 1, 'the failure in the stored state');
+  before.stop();
+  const handshakes = server.handshakes;
+  await import('../background.js?not-kept-restart');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  const after = idb.failEvery(adding);
+  get('resume-fails-2');
+  await settled(async () => (await send({ type: 'status' })).notKept?.entries > 1);
+  after.stop();
+  const status = await send({ type: 'status' });
+  await stopAndDrain();
+  check('a capture resumed after a restart counts what it could not keep on from what it had counted', () => {
+    assert.deepEqual(status.notKept, { entries: 2, bodies: 0, pages: 0, events: 0, error: 'Error: QuotaExceededError: the disk is full' });
+  });
+}
+
+{
   // A page and an event whose writes fail on every try are counted as not
   // kept, as an entry is, and what is recorded after them is kept.
   server.features = ['policy', 'events'];
@@ -5922,9 +5997,6 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   const T = { tabId: 7 };
   const { captureId } = await send({ type: 'start', label: 'write-fails-page', project: 'blog' });
   await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
-  const settled = async (cond) => {
-    for (const deadline = Date.now() + 5000; !(await cond()) && Date.now() < deadline; ) await new Promise((resolve) => setTimeout(resolve, 5));
-  };
   const eventsFail = idb.failEvery((name, method) => name === 'events' && method === 'add');
   await send({ type: 'mark', text: 'not kept', windowId: 1 });
   await settled(async () => (await send({ type: 'status' })).notKept?.events === 1);
