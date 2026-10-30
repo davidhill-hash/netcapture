@@ -320,21 +320,20 @@ export const blobStore: CaptureStore = {
   // perhaps a third. It lists a thousand, more than a page reads, which costs
   // fewer advanced operations than listing as few as it reads, so one
   // listing can last two pages or more: the cursor is the service's for that
-  // listing, and the last key read from it. That key is looked up, and no
-  // position counted, because a capture deleted between two pages moves
-  // what is listed after it. When it is gone with such a capture the
-  // listing is read from its start again, which reads some refs twice and
-  // never leaves one out. It is listed again for the next page because a
-  // cursor of the service's is all a page can leave behind.
+  // listing, and the last key read from it. A page goes on with the first
+  // refs object after that key, by the keys and not by a position, because
+  // a capture deleted between two pages moves what is listed after it, and
+  // the key itself can go with it: this reads none twice and leaves none
+  // out, and so never gives a cursor it gave before. It is listed again for
+  // the next page because a cursor of the service's is all a page can leave
+  // behind.
   async refsPage(project, cursor, limit, maxBytes) {
-    const [at, after] = (cursor ?? '').split('\n');
+    const [at, after = ''] = (cursor ?? '').split('\n');
     const page = await listed({ prefix: `${projectKey(project)}/`, cursor: at || undefined, limit: 1000 });
-    const refs = page.blobs.filter((blob) => isRefsKey(blob.pathname, project));
+    const refs = page.blobs.filter((blob) => isRefsKey(blob.pathname, project) && blob.pathname > after).sort((a, b) => (a.pathname < b.pathname ? -1 : 1));
     const keys: string[] = [];
     let bytes = 0;
-    let next = refs.findIndex((blob) => blob.pathname === after) + 1;
-    for (; next < refs.length; next++) {
-      const { pathname, size } = refs[next]!;
+    for (const { pathname, size } of refs) {
       if (keys.length && (keys.length === limit || bytes + size > maxBytes)) return { keys, cursor: `${at ?? ''}\n${keys.at(-1)}` };
       keys.push(pathname);
       bytes += size;
