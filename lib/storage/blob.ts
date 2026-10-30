@@ -191,6 +191,31 @@ async function listed(options: { prefix: string; cursor?: string; limit: number 
   }
 }
 
+/**
+ * Where a listing goes on from, or null at its end. A listing that has more
+ * and gives no cursor to it throws: taken for its end, it would leave out of
+ * a walk what it did not show, and a sweep would free what those refs list.
+ */
+function nextOf(page: { hasMore: boolean; cursor?: string }): string | null {
+  if (!page.hasMore) return null;
+  if (!page.cursor) throw new Error('a listing has more and gives no cursor to it');
+  return page.cursor;
+}
+
+/** The digests the refs object at `key` lists, read through the cache or past it, or null when that read finds none. */
+async function refsAt(key: string, useCache: boolean): Promise<string[] | null> {
+  let result;
+  try {
+    result = await get(key, { access: 'private', useCache });
+  } catch (err) {
+    if (err instanceof BlobNotFoundError || /not found|404/i.test(String(err))) return null;
+    throw readFailure(err);
+  }
+  if (!result) return null;
+  if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${key}: status ${result.statusCode}`);
+  return refsList(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer())), key);
+}
+
 /** How many blobs one del() removes: as deleteCapture() removes a capture's objects. */
 const DELETE_BATCH = 500;
 
@@ -290,18 +315,13 @@ export const blobStore: CaptureStore = {
   // never change, so a cached copy is the same list, and a walk's reads cost
   // no operation once the CDN has them. The listing says which refs objects
   // there are, and a cached copy of one deleted since is never asked for.
+  // A 404 from the cache says less: the same key can be put again, by a
+  // capture deleted and imported again under its id, and a 404 kept from
+  // before would drop the references of a live capture from the walk, so
+  // an object is gone only when the store itself says so.
   async readRefs(key) {
     if (!isRefsKey(key)) throw new Error(`not a refs object: ${JSON.stringify(key)}`);
-    let result;
-    try {
-      result = await get(key, { access: 'private', useCache: true });
-    } catch (err) {
-      if (err instanceof BlobNotFoundError || /not found|404/i.test(String(err))) return null;
-      throw readFailure(err);
-    }
-    if (!result) return null;
-    if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${key}: status ${result.statusCode}`);
-    return refsList(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer())), key);
+    return (await refsAt(key, true)) ?? refsAt(key, false);
   },
 
   // One list() call, an advanced operation, the page the service gives.
@@ -313,7 +333,7 @@ export const blobStore: CaptureStore = {
       const found = blobOfKey(blob.pathname);
       if (found) blobs.push({ ...found, size: blob.size, written: new Date(blob.uploadedAt).getTime() });
     }
-    return { blobs, cursor: page.hasMore ? (page.cursor ?? null) : null };
+    return { blobs, cursor: nextOf(page) };
   },
 
   // One list() call of the project's objects, of which the refs objects are
@@ -338,7 +358,7 @@ export const blobStore: CaptureStore = {
       keys.push(pathname);
       bytes += size;
     }
-    return { keys, cursor: page.hasMore ? (page.cursor ?? null) : null };
+    return { keys, cursor: nextOf(page) };
   },
 
   // One put, an advanced operation, for each sweep.

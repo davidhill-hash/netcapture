@@ -211,7 +211,10 @@ key you gave, not a position, which a capture deleted between two pages
 would move. A page that fails to read a refs object fails, with no rows
 from it: one read as listing nothing would free the blobs its chunk refers to.
 A refs object that is gone when you read it belonged to a capture deleted
-since you listed it: leave it out.
+since you listed it: leave it out, but only on the word of the store itself.
+A cache can keep a not-found for a key that has been written again, so read
+past the cache before you take a listed object for gone. A listing that says
+it has more and gives no way to it fails the page too.
 
 A second walk cannot show that nothing was written during the first, as it
 takes as long, so a sweep keeps a mark: one small object at a fixed key, with
