@@ -225,8 +225,8 @@ reads them from it as a folder.
   type of its own is served as `application/octet-stream`, as fonts often do:
   a snapshot's map holds only what the page loaded as one of those. So a
   leaked token reads no API body, document or script. Each response is one
-  blob read, which the CDN keeps
-  (`Cache-Control: private, max-age=900, immutable`).
+  blob read, which the browser keeps and no shared cache may, as its URL is
+  a credential (`Cache-Control: private, max-age=900, immutable`).
 - **What is served.** A document goes through `inertDocument()`, which
   renames the attribute of any `<meta http-equiv>` and live link a snapshot
   holds, read from every place a tag could start, as what comes before one

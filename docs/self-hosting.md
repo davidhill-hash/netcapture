@@ -97,8 +97,9 @@ chunk that holds a script or a stylesheet kept in its entry once, and a
 blob for each file it writes ([docs/export.md](export.md#bundle)). A
 snapshot shown in the web UI reads one events file a token, again from each
 further instance that serves it and for what it still loads a minute on, and
-a blob for each document and resource it loads, which the CDN keeps for repeat
-views.
+a blob for each document and resource it loads, which the browser keeps for
+the token's 15 minutes. No CDN keeps them: the responses are `private`, as a
+URL with a token in it is a credential.
 
 Listing `blobs` changes what the server stores, from then on: chunks and
 events are stored gzip-compressed, at 15 to 30 per cent of their size, as
