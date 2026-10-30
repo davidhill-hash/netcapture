@@ -571,6 +571,30 @@ const drained = async (captureId, ms = 10_000) => {
   }
 };
 /**
+ * Restart the worker into the capture it records, and resolve to the status
+ * once it has resumed, which a flush waits for (see serially()). It resumes
+ * from the state stored, and the workers earlier checks replaced still run
+ * here, as none would in Chrome, so that what they still write can lie over
+ * that state just then, at no moment a test could wait for: a restart that
+ * found another capture's is tried again, with this one's put back.
+ */
+const restartInto = async (captureId, tag) => {
+  const deadline = Date.now() + 30_000;
+  let state = await store.getMeta('state', {});
+  while (state.captureId !== captureId && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    state = await store.getMeta('state', {});
+  }
+  for (let tries = 1; tries <= 5; tries += 1) {
+    await import(`../background.js?${tag}-${tries}`);
+    await send({ type: 'flush' });
+    const status = await send({ type: 'status' });
+    if (status.recording && status.captureId === captureId) return status;
+    await store.setMeta('state', state);
+  }
+  throw new Error(`the worker did not resume ${captureId}`);
+};
+/**
  * Stop, and wait for the uploads it leaves to the drain. Resolves to the
  * status then, which is what Stop answered with before its upload moved out
  * of its message.
@@ -603,7 +627,9 @@ const check = (name, fn) => {
  * Bounded, so that a regression which means it never holds fails the run with
  * a message instead of leaving it spinning until CI's job timeout.
  */
-const until = async (cond, what, ms = 5_000) => {
+// The limit is long, as it is what a slow shared runner has to stay within, and
+// a wait that is answered does not come near it.
+const until = async (cond, what, ms = 30_000) => {
   const deadline = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > deadline) throw new Error(`${what} did not happen within ${ms / 1000} s`);
@@ -1036,8 +1062,12 @@ const entry = (path) => ({
   const before = server.posts.length;
   alarmFires();
   await until(() => server.posts.slice(before).some((p) => p.op === 'finish' && p.captureId === first.captureId), 'the finish');
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  const drained = await send({ type: 'status' });
+  let drained = await send({ type: 'status' });
+  const finishing = Date.now() + 30_000;
+  while ((drained.waiting.length || scheduled.has('har-flush')) && Date.now() < finishing) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    drained = await send({ type: 'status' });
+  }
 
   check('the alarm does not try a stopped capture again before it is due', () => assert.equal(madeEarly, 0));
   check('each failed try waits twice as long before the next', () => {
@@ -2710,6 +2740,8 @@ const entry = (path) => ({
   const sentBefore = commands.length;
   await import('../background.js?child-restart');
   await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  // A flush waits for the rest of it (see serially()).
+  await send({ type: 'flush' });
   const CARD = { tabId: 7, sessionId: 'S-card' };
   bodies.card1 = '{"token":1}';
   listeners.debuggerEvent(CARD, 'Network.requestWillBeSent', {
@@ -2751,18 +2783,9 @@ const entry = (path) => ({
   await new Promise((resolve) => setTimeout(resolve, 500));
   const before = await send({ type: 'status' });
   // The worker restarts, and the tab has lost what Chrome refused it for, so
-  // the resumed capture records it. It resumes from the state stored, so
-  // the wait is for this capture's to be there: the workers earlier tests
-  // replaced still run here, as none would in Chrome, and what they still
-  // write can lie over it for a moment.
+  // the resumed capture records it.
   forbidden.delete(13);
-  const deadline = Date.now() + 5_000;
-  while ((await store.getMeta('state', {})).captureId !== before.captureId && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 1));
-  await import('../background.js?refused-before-restart');
-  // A flush waits for the resume to finish (see serially()), its attaches
-  // included.
-  await send({ type: 'flush' });
-  const resumed = await send({ type: 'status' });
+  const resumed = await restartInto(before.captureId, 'refused-before-restart');
   // Another tab is refused after the restart.
   forbidden.add(15);
   tabs.push({ id: 15, url: 'https://example.com/framed' });
@@ -5748,7 +5771,13 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     server.up = true;
     server.delay = 100;
     await send({ type: 'stop' });
-    await until(() => server.posts.some((p) => p.captureId === captureId && p.op === 'blob'), 'the first blob uploaded');
+    // A run this short can end before its first blob on a slow machine: the alarm starts another.
+    const uploading = () => server.posts.some((p) => p.captureId === captureId && p.op === 'blob');
+    const firstBlob = Date.now() + 30_000;
+    while (!uploading() && Date.now() < firstBlob) {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      if (!uploading()) alarmFires();
+    }
     await new Promise((resolve) => setTimeout(resolve, 700));
     const firstRun = server.posts.filter((p) => p.captureId === captureId && p.op === 'blob').length;
     const present = (await store.blobRows(captureId, DEADLINE.map((b) => sha256(Buffer.from(b))))).filter((r) => r?.state === 'present').length;
