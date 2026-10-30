@@ -340,6 +340,15 @@ await h.scenario('snapshot-viewer', async (t) => {
     fontLoad?.status === 200 && fontLoad.headers['access-control-allow-origin'] === '*' && /\/w\/http\/blog\.example\.test/.test(fontLoad.url),
     JSON.stringify(fontLoad ?? null),
   );
+  const contentType = (r) => r.headers['content-type'] ?? '';
+  const hoisted = responses.filter((r) => /\/b\/[0-9a-f]{64}\.[a-z0-9]+$/.test(r.url));
+  t.check(
+    'what the snapshot hoisted out of its documents is served as what it is: a canvas as an image, a large style as a sheet',
+    hoisted.some((r) => r.status === 200 && contentType(r) === 'image/webp') && hoisted.some((r) => r.status === 200 && contentType(r).startsWith('text/css')),
+    JSON.stringify(hoisted.map((r) => [r.status, contentType(r)])),
+  );
+  const notFound = responses.filter((r) => r.status !== 200).map((r) => [r.status, r.url.replace(/^.*\/view\/[^/]+\//, '')]);
+  t.check('everything the page asks for is found through its event', notFound.length === 0, JSON.stringify(notFound));
   const cardFrame = await h.waitFor(
     async () => {
       for (const f of ui.frames()) {
