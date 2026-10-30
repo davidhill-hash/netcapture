@@ -22,6 +22,7 @@ export declare function plain(value: unknown, max?: number): string;
 export declare function ascii(value: unknown, max?: number, options?: { spaces?: boolean }): string;
 export declare function idsOf(rows: readonly unknown[] | null | undefined): EventIds;
 export declare function clock(t: unknown): string;
+export declare function nearestTaken(rows: readonly EventRow[], kind: string, moment: number, tab?: number | string | null): EventRow | null;
 export declare function describe(row: EventRow, ids?: EventIds | null): string;
 export declare function eventLine(row: EventRow, ids?: EventIds | null): string;
 export declare function listOf(text: string | null | undefined): string[] | null;
