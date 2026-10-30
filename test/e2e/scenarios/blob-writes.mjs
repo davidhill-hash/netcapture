@@ -27,13 +27,16 @@
 // filed twice, as one fetched under two URLs, blobs marked as on the server,
 // a batch committed while a later entry still refers to its blob, a blob
 // refused, an entry replaced, with garbage collected all the while. Every
-// write must land, and every payload stay whole. A control first puts a
-// Blob read back from IndexedDB into its record again the same way, and
-// notes how many of those writes Chrome failed: the condition the queue is
-// built to avoid.
+// write must land, every payload stay whole, and a discarded capture leave
+// no payload behind. A control first puts a Blob read back from IndexedDB
+// into its record again the same way, and reports how many of those writes
+// Chrome failed: the condition the queue is built to avoid. The scenario
+// checks that the backend is the one it asked for, since on the other the
+// queue's writes prove nothing.
+//
+// Last, the popup's words for what a capture could not keep, from a state
+// that says so.
 
-import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
 import * as h from '../lib/index.mjs';
 
 const ROUNDS = h.iterations(8);
@@ -43,12 +46,10 @@ await h.scenario('blob-writes', async (t) => {
   const { browser, ext, profileDir } = await h.launchChrome({ args: ['--enable-features=IdbSqliteBackingStore', '--js-flags=--expose-gc'], protocolTimeout: 180_000 });
   const page = await h.openPage(browser, ext.url('options.html'));
 
-  // The extension's IndexedDB is a directory of SQLite databases on that
-  // backend, and a .leveldb directory on the other.
-  const dir = join(profileDir, 'Default', 'IndexedDB');
-  const names = await readdir(dir).catch(() => []);
-  const ours = names.filter((name) => name.startsWith(`chrome-extension_${ext.id}_`));
-  if (ours.some((name) => name.endsWith('.leveldb'))) t.note(`this Chrome kept the extension's IndexedDB in LevelDB (${ours.join(', ')}): its SQLite backend was not used`);
+  // On LevelDB every write below lands, the broken store's too: this
+  // scenario tests nothing there.
+  const backend = await h.extensionIndexedDb(profileDir, ext.id);
+  t.check("the extension's IndexedDB is on Chrome's SQLite backend", backend.sqlite, backend.names.join());
 
   t.section('control');
   const control = await page.evaluate(async (n) => {
@@ -102,7 +103,11 @@ await h.scenario('blob-writes', async (t) => {
     return { tries: n, failed };
   }, CONTROL);
   const controlFailed = Object.values(control.failed).reduce((sum, n) => sum + n, 0);
-  t.note(`a Blob read back from IndexedDB and put into its record again, its garbage collected while the commit copies it: Chrome failed ${controlFailed} of ${control.tries} writes ${JSON.stringify(control.failed)}`);
+  t.limitation(
+    'Chrome fails the write of a Blob read back from IndexedDB and put into its record again, when its garbage is collected while the commit copies it',
+    controlFailed > 0,
+    `failed ${controlFailed} of ${control.tries} writes ${JSON.stringify(control.failed)}`,
+  );
 
   t.section('queue');
   const queue = await page.evaluate(async (rounds) => {
@@ -166,6 +171,22 @@ await h.scenario('blob-writes', async (t) => {
       };
       if (facts.queued !== 3 || facts.uses.join() !== '1,1,1' || facts.states.join() !== 'present,rejected,pending' || !facts.whole.every(Boolean)) wrong.push(facts);
       await attempt('discardCapture', () => store.discardCapture(captureId));
+      // Read from the database itself: blobPayload() finds no payload whose
+      // record has gone, and localBlobBytes() adds up records.
+      const left = await new Promise((resolve, reject) => {
+        const open = indexedDB.open('netcapture');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const read = db.transaction('payloads').objectStore('payloads').index('captureId').count(IDBKeyRange.only(captureId));
+          read.onerror = () => reject(read.error);
+          read.onsuccess = () => {
+            db.close();
+            resolve(read.result);
+          };
+        };
+      });
+      if (left) wrong.push({ round, payloadsLeftByDiscard: left });
     }
     collecting = false;
     await collector;
@@ -176,5 +197,30 @@ await h.scenario('blob-writes', async (t) => {
     Object.keys(queue.failed).length === 0,
     JSON.stringify(queue.failed),
   );
-  t.check('and what each round leaves is as the writes say: three entries queued, the uses counted, every payload whole', queue.wrong.length === 0, JSON.stringify(queue.wrong.slice(0, 3)));
+  t.check('and what each round leaves is as the writes say: three entries queued, the uses counted, every payload whole, none left by the discard', queue.wrong.length === 0, JSON.stringify(queue.wrong.slice(0, 3)));
+
+  t.section('not kept');
+  // The worker reads the state at its start, so a new one finds this.
+  const shown = async (notKept) => {
+    await page.evaluate(async (counted) => {
+      const store = await import(chrome.runtime.getURL('store.js'));
+      await store.setMeta('state', { ...(await store.getMeta('state', {})), notKept: counted });
+    }, notKept);
+    await ext.closePopup();
+    await ext.restartWorker();
+    return (await ext.readPopup()).error;
+  };
+  const error = 'DataError: Failed to write blobs (Error)';
+  const some = await shown({ entries: 1, bodies: 2, pages: 1, events: 3, error });
+  t.check(
+    'the popup says what the capture could not keep, one of each and many',
+    some === `This browser could not keep 1 request, 2 bodies (their requests kept without them), 1 page, 3 events of this capture (${error})`,
+    some,
+  );
+  const others = await shown({ entries: 2, bodies: 1, pages: 0, events: 1, error });
+  t.check(
+    'and leaves out what it kept all of',
+    others === `This browser could not keep 2 requests, 1 body (its request kept without it), 1 event of this capture (${error})`,
+    others,
+  );
 });
