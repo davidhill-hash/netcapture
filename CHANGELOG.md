@@ -877,12 +877,15 @@ project uses [Semantic Versioning](https://semver.org/).
   recorded with, scaled to the width there is, opened where it was scrolled
   to, with a switcher for the frames stitched into it. A token is an HMAC
   under an HKDF of the secret, holds nothing of the secret, lasts 15 minutes
-  and reads only, and a new secret revokes every token. It is the
-  application's, and no part of the protocol: the reference server has
-  none, and answers both routes with `404`.
+  and reads only, and a new secret revokes every token, as deleting a capture
+  ends those for its snapshots, within a minute on another instance. A
+  stylesheet past 5 MB is served as recorded. It is the application's, and no
+  part of the protocol: the reference server has none, and answers both
+  routes with `404`.
 - A Timeline event's panel shows the nearest screenshot, read with the
   secret, typed as a WebP by the page and shown from a `blob:` URL revoked
-  with the panel, and the nearest snapshot to view.
+  with the panel, and the nearest snapshot to view, on a server that serves
+  `view=blob`, and says so on one that does not.
 - `NETCAPTURE_VIEW_ORIGIN` serves the snapshot viewer from a second hostname,
   as defence in depth: a page may frame it, and the handshake names it in the
   new optional `viewOrigin`, which `netcapture verify` requires to be an
@@ -890,7 +893,10 @@ project uses [Semantic Versioning](https://semver.org/).
 - The extension's check for the server's own origin is a set of origins that
   takes in the handshake's `viewOrigin`, so that nothing is recorded there
   either: no tab attached, no agent, no frame, worker, request or WebSocket.
-  What a handshake said is kept for the next Start.
+  What a handshake said is kept for the next Start, which with no word from
+  the server in the last 10 minutes waits up to 3 seconds for its handshake
+  before attaching anything; an origin named only later has its tabs let go
+  and what was recorded there taken out of the queue.
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and
