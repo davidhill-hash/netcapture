@@ -80,12 +80,19 @@ await h.scenario('blobs-upload', async (t) => {
   const plain = await h.startReferenceServer({ dataDir: await h.newDir('server-plain'), env: { NETCAPTURE_FEATURES: 'policy,events' } });
   const plainProxy = await h.startIngestProxy({ target: plain.url });
   const site = await h.startFixtureSite();
-  const { browser, ext } = await h.launchChrome({ args: ['--enable-features=IdbSqliteBackingStore', '--js-flags=--expose-gc'] });
-  await ext.evaluate((ms) => {
+  const { browser, ext, profileDir } = await h.launchChrome({ args: ['--enable-features=IdbSqliteBackingStore', '--js-flags=--expose-gc'] });
+  const gc = await ext.evaluate((ms) => {
     setInterval(() => globalThis.gc(), ms);
+    return typeof globalThis.gc;
   }, GC_MS);
   await ext.setSettings({ serverBase: proxy.url, ingestSecret: h.SECRET, project: PROJECT });
   const page = await h.openPage(browser, site.url('/blank'));
+
+  // What this scenario runs on, for the writes of its blobs to be put to
+  // the test: without either, Chrome writes them all (see blob-writes.mjs).
+  const backend = await h.extensionIndexedDb(profileDir, ext.id);
+  t.check("the extension's IndexedDB is on Chrome's SQLite backend", backend.sqlite, backend.names.join());
+  t.check('and the worker collects garbage as it records', gc === 'function', gc);
 
   t.check(
     'the extension holds unlimitedStorage, for what waits to upload',

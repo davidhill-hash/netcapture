@@ -3,7 +3,7 @@
 // protocol and the fixture site's hostnames resolving to 127.0.0.1.
 
 import { createWriteStream } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { readFile, readdir, rm } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { join, resolve } from 'node:path';
 import puppeteer from 'puppeteer-core';
@@ -124,6 +124,20 @@ export async function pageDone(page, { timeout = 15_000 } = {}) {
   const title = await page.title();
   if (title !== 'done') throw new Error(`${page.url()}: ${title}`);
   return title;
+}
+
+/**
+ * Where the extension's IndexedDB is in `profileDir`, which has the backend
+ * in its name: { names, sqlite }. A directory of SQLite databases is named
+ * for the origin alone, and LevelDB's ends in .leveldb. `sqlite` is true only
+ * when there is such a directory and it is not LevelDB's: a scenario that
+ * asked for that backend has to know it got it, for Chrome ignores a feature
+ * it does not know.
+ */
+export async function extensionIndexedDb(profileDir, extensionId) {
+  const names = await readdir(join(profileDir, 'Default', 'IndexedDB')).catch(() => []);
+  const ours = names.filter((name) => name.startsWith(`chrome-extension_${extensionId}_`));
+  return { names: ours, sqlite: ours.length > 0 && !ours.some((name) => name.endsWith('.leveldb')) };
 }
 
 /**
