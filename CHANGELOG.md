@@ -863,10 +863,34 @@ project uses [Semantic Versioning](https://semver.org/).
   by why. `cli/lib/snapshot-folder.mjs`, `cli/lib/css-urls.mjs` and
   `cli/lib/zip-store.mjs` have hand-written `.d.mts`.
 - The web UI's capture view has a Snapshots tab for a capture that recorded
-  snapshots: it lists them, and **Download folder** saves one as a ZIP of
-  the folder `netcapture snapshot` writes, on a server that serves
-  `view=blob`, every blob checked against its digest. It renders no
-  snapshot.
+  snapshots: it lists them, **View** shows one in the snapshot viewer, and
+  **Download folder** saves one as a ZIP of the folder `netcapture snapshot`
+  writes, on a server that serves `view=blob`, every blob checked against
+  its digest.
+- The application shows a recorded page without running it, the safe
+  snapshot viewer: `GET /view-token` gives the web UI, with the secret, a
+  token for one snapshot event, and the routes under `/view/<token>/` serve
+  that event's documents, its parts and the stylesheets, images, fonts and
+  media of its resource map, and nothing else, each with a sandbox
+  Content-Security-Policy that lets it load only the token's own paths. View
+  frames one in an `<iframe>` with an empty sandbox, at the viewport it was
+  recorded with, scaled to the width there is, opened where it was scrolled
+  to, with a switcher for the frames stitched into it. A token is an HMAC
+  under an HKDF of the secret, holds nothing of the secret, lasts 15 minutes
+  and reads only, and a new secret revokes every token. It is the
+  application's, and no part of the protocol: the reference server has
+  none, and answers both routes with `404`.
+- A Timeline event's panel shows the nearest screenshot, read with the
+  secret, typed as a WebP by the page and shown from a `blob:` URL revoked
+  with the panel, and the nearest snapshot to view.
+- `NETCAPTURE_VIEW_ORIGIN` serves the snapshot viewer from a second hostname,
+  as defence in depth: a page may frame it, and the handshake names it in the
+  new optional `viewOrigin`, which `netcapture verify` requires to be an
+  origin when it is there. A client that does not know it ignores it.
+- The extension's check for the server's own origin is a set of origins that
+  takes in the handshake's `viewOrigin`, so that nothing is recorded there
+  either: no tab attached, no agent, no frame, worker, request or WebSocket.
+  What a handshake said is kept for the next Start.
 - `netcapture index` prints a capture's policy before its requests, as
   `policy: Network only · bodies text ≤2M · credentials masked · cookies kept`, or
   `policy: not recorded (bodies text)` for a capture without one, and

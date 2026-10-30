@@ -427,3 +427,10 @@ that runs only your own scripts and keeps other sites from framing it
 reference server names its page's one script and style sheet in the policy
 by their hashes, and the application gives each page a nonce
 ([architecture](architecture.md#server)).
+
+Showing a recorded page is optional too, and no part of the protocol: the
+application's snapshot viewer is [described in the
+architecture](architecture.md#snapshot-viewer). Never show one on the origin
+that holds the secret without a sandbox: what a snapshot holds was written by
+a page. If you serve what captures recorded from a second origin, name it in
+the handshake as `viewOrigin`, so that clients record nothing there.

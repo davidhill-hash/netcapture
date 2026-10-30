@@ -412,6 +412,13 @@ Whatever the settings say:
   cannot reach. The origin is the scheme, host and port: the same server
   reached under another name, such as `localhost` for `127.0.0.1`, is
   recorded, with the secret header redacted.
+- **The snapshot view origin.** All of that holds too for the second origin a
+  server may show snapshots from (`NETCAPTURE_VIEW_ORIGIN`), which its
+  handshake names as `viewOrigin`: its pages are what earlier captures
+  recorded. The extension keeps what the last handshake said, which the popup
+  asks for as it opens, so that the origin is known before Start attaches
+  anything; one named for the first time by a later handshake is added then,
+  and a tab showing it is let go.
 - **The extension's own requests.** Uploads, the capabilities handshake and
   the project list go to the server's origin, from the extension's service
   worker, which is never attached.
@@ -830,12 +837,18 @@ snapshot as a folder, `netcapture screenshot` a screenshot as its file
 ([docs/cli.md](cli.md)), `netcapture export --format wacz` a capture's
 snapshots as records and each page's first screenshot as its thumbnail,
 and `export --format bundle` each screen's latest of both
-([docs/export.md](export.md)), and the web UI's Snapshots tab lists a capture's
-snapshots, each to download as that folder, zipped, while the server serves
-blobs (`view=blob`), every blob checked against its digest: a page that
-cannot hash, one not served over HTTPS or from localhost, saves none.
-Nothing shows a snapshot's HTML: neither the extension nor the web UI
-renders it.
+([docs/export.md](export.md)). The application's web UI lists a capture's
+snapshots under Snapshots, each to view or to download as that folder, zipped,
+while the server serves blobs (`view=blob`), every blob checked against its
+digest: a page that cannot hash, one not served over HTTPS or from localhost,
+saves none. **View** shows the snapshot in a frame with an empty sandbox, at
+the viewport it was recorded with, scaled to the width there is and opened
+where the page was scrolled to, with a switcher for the frames stitched into
+it, where it runs nothing and its links and forms do nothing
+([SECURITY.md](../SECURITY.md#the-snapshot-viewer); what it cannot show is in
+[docs/events.md](events.md#snapshot)). A Timeline event's panel shows the
+nearest screenshot, and the nearest snapshot to view. The extension renders
+nothing of a snapshot, and the reference server has no viewer.
 
 - **When.** A tab's top-frame agent asks for one once its page has settled
   after it loaded (once the tab is shown, and the page's fonts are ready or

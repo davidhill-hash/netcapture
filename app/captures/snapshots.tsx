@@ -45,7 +45,7 @@ async function readBlob(secret: string, base: string, digest: string): Promise<U
 
 const VIEWER: React.CSSProperties = { margin: '10px 0' };
 const VIEWER_BAR: React.CSSProperties = { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 };
-const VIEWER_BOX: React.CSSProperties = { position: 'relative', overflow: 'hidden', border: '1px solid var(--line)', borderRadius: 8, background: '#fff' };
+const VIEWER_BOX: React.CSSProperties = { position: 'relative', overflow: 'hidden', boxSizing: 'content-box', border: '1px solid var(--line)', borderRadius: 8, background: '#fff' };
 const VIEWER_FRAME: React.CSSProperties = { border: 0, display: 'block', transformOrigin: '0 0' };
 
 /**

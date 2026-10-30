@@ -101,10 +101,11 @@ usually act as the recorded user until those sessions expire.
   own, never in the markup; it asks each frame for it through
   `chrome.scripting`, never through the page. With **Screenshots** on, it keeps images of the active
   tab, which are never masked. Both are stored as blobs on a server with
-  the blobs feature. Neither the extension nor the web UI renders a
-  snapshot's HTML: the web UI lists snapshots and saves each as a ZIP, and
-  `netcapture snapshot` writes one as a folder whose every document carries
-  a Content-Security-Policy that lets nothing load from the network or run.
+  the blobs feature. The extension never renders a snapshot's HTML. The web
+  UI shows one only in the [snapshot viewer](#the-snapshot-viewer), saves
+  each as a ZIP, and `netcapture snapshot` writes one as a folder whose
+  every document carries a Content-Security-Policy that lets nothing load
+  from the network or run.
   See [Snapshots and screenshots](docs/extension.md#snapshots-and-screenshots).
 - **Browser messages and storage.** With **Console** set to **Browser
   messages**, the extension records the warnings and errors the browser
@@ -136,6 +137,42 @@ usually act as the recorded user until those sessions expire.
   length and digest only, unless the capture stores its bodies as blobs. Each request's cookies gain their attributes, and those
   Chrome withheld are listed without their values. See
   [Browser messages and storage](docs/extension.md#browser-messages-and-storage).
+
+## The snapshot viewer
+
+The application's web UI shows a recorded page in a frame (the reference
+server has no viewer). What a snapshot holds was written by a page, which may
+be hostile, and the page around the frame holds the secret. What keeps them
+apart:
+
+- **An opaque origin.** The frame's `<iframe>` has an empty `sandbox`, and
+  every response of `/view` has a `Content-Security-Policy` that starts with
+  `sandbox`, so that the same holds for a viewer's URL opened in a tab of its
+  own. The document has no origin to share: it runs no script and no handler,
+  and cannot reach the page, its `sessionStorage`, where the secret is, or
+  this server's API with anything of the page's. netcapture uses no cookies.
+- **Nothing to load but its own.** `default-src 'none'`, with images, styles,
+  fonts, media and frames allowed from the token's own paths and nowhere
+  else, `form-action 'none'`, `base-uri 'none'`, and no Referer. Nothing a
+  snapshot names can reach another site, or another token's paths.
+- **Links that go nowhere.** No policy stops a click, so the serializer moves
+  every `href` and `action` out of the document and removes `<meta
+  http-equiv>`, and the viewer renames any it finds in a snapshot from
+  a client that wrote its own.
+- **A token for one snapshot.** The frame's URL holds a token that reads one
+  snapshot event's documents, its parts, and the stylesheets, images, fonts
+  and media of its resource map, for 15 minutes, read-only, and nothing else:
+  no API body, document or script its map names, and no other event's blobs.
+  It is an HMAC under a key derived from the secret, so that it holds nothing
+  of the secret, and a new secret revokes every token.
+
+**A token is a credential for that one snapshot**, which is as sensitive as
+the page it shows: anyone who has the URL can read it until it expires, and,
+since a sandboxed document's fonts load from an opaque origin, every
+response allows any origin to read it. A token cannot be revoked by itself:
+rotate the secret to revoke them all. Set `NETCAPTURE_VIEW_ORIGIN` to serve
+the viewer from a second hostname, as defence in depth; the extension records
+nothing there, as it records nothing on the server's own origin.
 
 ## What credential masking does not cover
 
@@ -312,7 +349,8 @@ delete that could reach stored data, and sends such names to no blob op but
 **The secret in a web UI.** Send the secret only in the
 `x-netcapture-secret` header, from a page on the server's own origin, as the
 [protocol](docs/protocol.md#web-ui-optional) requires. The extension leaves
-out everything on the origin of the server it uploads to, and redacts that
+out everything on the origin of the server it uploads to, and on the
+`viewOrigin` its handshake names, and redacts that
 header wherever else it is sent. A secret sent any other way, such as in a
 URL, in a body or under another header name, from a page on another origin,
 is recorded with the rest of that page's traffic.

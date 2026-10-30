@@ -441,7 +441,8 @@ agent, out of the page's reach, which reads the page without changing it,
 and stored as blobs, which the event refers to: snapshots need a server with
 the [`blobs` feature](protocol.md#blobs), and without one they are not
 recorded ([docs/extension.md](extension.md#snapshots-and-screenshots)).
-`netcapture snapshot` writes one as a folder that opens from disk.
+`netcapture snapshot` writes one as a folder that opens from disk, and the
+application's web UI shows one in a sandbox.
 
 ```json
 {"id": "q7m2xa.33", "kind": "snapshot", "t": 1789208122110.4, "tab": 3, "top": true,
@@ -532,6 +533,19 @@ tab is snapshotted at most once every 2 seconds, Snapshot now and Stop
 aside, and twice as long after each snapshot of its document cut short; a
 document cut short twice only at its load and by Snapshot now. A hidden tab
 takes its load's snapshot once it is shown.
+
+**What the viewer cannot show.** The web UI's viewer shows a snapshot in an
+opaque origin with no scripts, so these are lost or approximate:
+
+- external SVG sprites (`<use href=…>` of another file), which an opaque
+  origin refuses;
+- inner scroll positions: the page opens where it was scrolled to, and
+  `data-nc-scroll` keeps where an inner scroller was, for reading only;
+- `:hover` and `:focus`, as nothing is hovered or focused;
+- the top layer: modals and popovers a script showed;
+- fonts registered through the FontFace API;
+- lazy images that never loaded;
+- collapsed long runs, whose rest is counted, not shown.
 
 ### `screenshot`
 

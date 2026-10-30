@@ -94,7 +94,9 @@ that time, and `gc` gets the `504` Vercel answers. The references it read
 are cached, so running it again gets further. A rebuild bundle
 (`export --format bundle`) reads, besides what the reports read, each
 chunk that holds a script or a stylesheet kept in its entry once, and a
-blob for each file it writes ([docs/export.md](export.md#bundle)).
+blob for each file it writes ([docs/export.md](export.md#bundle)). A
+snapshot shown in the web UI reads one events file a token, and a blob for
+each document and resource it loads, which the CDN keeps for repeat views.
 
 Listing `blobs` changes what the server stores, from then on: chunks and
 events are stored gzip-compressed, at 15 to 30 per cent of their size, as
@@ -215,6 +217,7 @@ All configuration is through environment variables.
 | `NETCAPTURE_PUBLIC_URL` | No | derived from the request | Public address of the server, for example `https://netcapture.example.com`. Written into the extension download as its default server. |
 | `NETCAPTURE_MAX_CHUNK_BYTES` | No | `20000000` (`4000000` on Vercel) | Largest upload chunk accepted, in bytes, measured after decompression. Advertised to clients in the handshake. |
 | `NETCAPTURE_FEATURES` | No | `policy,events`: every feature the server implements but `blobs` | The optional [protocol features](protocol.md#features) the server offers, comma separated, or `none`. A feature that is not listed is not used: without `policy`, a capture does not keep the recording settings a client sends with it; without `events`, the page activity a client records is not uploaded (events already stored are kept, but not read until the feature is listed again); and without `blobs`, a client uploads no blob, and the server stores chunks and events as they are, not compressed. Bodies already stored as blobs are kept, but until the feature is listed again the download and `view=entry` give them as references, without their content, a search does not read them, and there is no `view=blob`: a client of release 1.0 then gets no such body from `get` or `entry`. Blobs are off unless listed, for the reasons in [Blobs on Vercel](#blobs-on-vercel); a sweep removes those no capture refers to ([Backups and retention](#backups-and-retention)). A name the server does not implement is ignored, with a warning in its log. |
+| `NETCAPTURE_VIEW_ORIGIN` | No | none | An origin, such as `https://view.netcapture.example.com`, to serve the snapshot viewer from, a second hostname that reaches this same server, as defence in depth: a snapshot is safe to show on the server's own origin ([SECURITY.md](../SECURITY.md)). The web UI frames it from there, its pages may, and the handshake names it as `viewOrigin`, so that the extension records nothing there. Anything that is not an `http(s)` origin is ignored, with a warning in the log, and the viewer stays on this server's origin. |
 | `NETCAPTURE_REVEAL_PASSWORD` | No | none | Enables the form on the front page that displays `NETCAPTURE_SECRET` to someone who knows this password. When unset, the form's endpoint is disabled. |
 | `PORT` | No | `3000` | Listening port (Docker image and `npm start`). |
 
@@ -236,7 +239,10 @@ The server works behind a reverse proxy that terminates TLS. Check three things:
   application and allow long-running responses.
 - **Forwarded headers.** Pass `Host` (or `X-Forwarded-Host`) and
   `X-Forwarded-Proto` so that the extension download is configured with the
-  public address. Alternatively set `NETCAPTURE_PUBLIC_URL`.
+  public address, for which `NETCAPTURE_PUBLIC_URL` also does. The snapshot
+  viewer needs them whatever else is set: its Content-Security-Policy lets a
+  snapshot load only the address the request came to, so that without them a
+  snapshot shows unstyled.
 
 Example nginx location:
 
