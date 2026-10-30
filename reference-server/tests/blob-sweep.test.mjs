@@ -1,7 +1,8 @@
 // The blobs feature's reports and sweeps, on a real server with filesystem
-// storage. GET /api/captures?view=blobs reports a project's blobs, which of
-// them the refs files of its captures list, and which a sweep would remove,
-// or without a project every project that has blobs; DELETE with view=blobs
+// storage. GET /api/captures?view=blobs walks a project a page at a time, its
+// blobs and then the digests the refs files of its captures list, for a
+// client to join, or without a project every project that has blobs, and no
+// page reads more than a bounded number of refs files; DELETE with view=blobs
 // sweeps a project, removing the blobs no refs file lists that were uploaded
 // more than `grace` seconds before (a day unless it says), and nothing when
 // the project is written while it runs, which it answers with 409.
@@ -144,8 +145,57 @@ function client(base) {
   const start = (project, id) => ingest({ op: 'start', captureId: id, project, label: 'blob sweep', startedAt: new Date().toISOString() });
   const chunk = (project, id, seq, entries, events) => ingest({ op: 'chunk', captureId: id, project, seq, entries, pages: [], ...(events ? { events } : {}) });
   const finish = (project, id) => ingest({ op: 'finish', captureId: id, project, entries: 1, chunks: 1 });
-  const report = (project, grace) => call('GET', `view=blobs&project=${project}${grace === undefined ? '' : `&grace=${grace}`}`);
-  const totals = () => call('GET', 'view=blobs');
+  /** One page of view=blobs, `query` after the view. */
+  const page = (query, cursor) => call('GET', `view=blobs${query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+  /** Every page of a walk, or the first answer that is no page: { status, headers, pages, body }, where a refusal's body is its own. */
+  const walk = async (query) => {
+    const pages = [];
+    let res;
+    do {
+      res = await page(query, pages.at(-1)?.cursor);
+      if (res.status !== 200) return { ...res, pages };
+      pages.push(res.body);
+    } while (res.body.cursor);
+    return { ...res, pages };
+  };
+  /**
+   * What a client makes of a whole walk of `project`: the digests its
+   * captures refer to joined with its blobs, and those no capture refers to
+   * that were uploaded at least `grace` seconds ago.
+   */
+  const report = async (project, grace = DAY, limit) => {
+    const walked = await walk(`&project=${project}${limit ? `&limit=${limit}` : ''}`);
+    if (walked.status !== 200) return walked;
+    const size = (blobs) => blobs.reduce((sum, blob) => sum + blob.bytes, 0);
+    const blobs = walked.pages.flatMap((one) => one.blobs);
+    const refs = new Set(walked.pages.flatMap((one) => one.refs));
+    const unreferenced = blobs.filter((blob) => !refs.has(blob.digest));
+    const removable = unreferenced.filter((blob) => blob.age >= grace);
+    return {
+      ...walked,
+      body: {
+        project,
+        blobs: blobs.length,
+        bytes: size(blobs),
+        referenced: blobs.length - unreferenced.length,
+        unreferenced: unreferenced.length,
+        unreferencedBytes: size(unreferenced),
+        grace,
+        removable: removable.length,
+        removableBytes: size(removable),
+      },
+    };
+  };
+  /** Every project that has blobs, its rows of every page added up, by name. */
+  const totals = async (limit) => {
+    const walked = await walk(limit ? `&limit=${limit}` : '');
+    const rows = new Map();
+    for (const { project, blobs, bytes } of walked.pages.flatMap((one) => one.projects)) {
+      const row = rows.get(project) ?? { project, blobs: 0, bytes: 0 };
+      rows.set(project, { project, blobs: row.blobs + blobs, bytes: row.bytes + bytes });
+    }
+    return { ...walked, body: { projects: [...rows.values()].sort((a, b) => (a.project < b.project ? -1 : 1)) } };
+  };
   const sweep = async (project, grace) => {
     await afterWrites();
     return call('DELETE', `view=blobs&project=${project}${grace === undefined ? '' : `&grace=${grace}`}`);
@@ -159,7 +209,7 @@ function client(base) {
     const res = await fetch(`${base}/api/captures/${id}?project=${project}`, { headers });
     return res.json();
   };
-  return { ingest, upload, have, start, chunk, finish, report, totals, sweep, remove, download };
+  return { ingest, upload, have, start, chunk, finish, page, walk, report, totals, sweep, remove, download };
 }
 
 /** An entry whose response refers to blob `digest` of `bytes` bytes, or holds a short text with no digest. */
@@ -303,13 +353,52 @@ async function featureChecks(label, base, dir, { events }) {
     const listed = await fetch(`${base}/api/captures?view=projects`, { headers: { 'x-netcapture-secret': SECRET } }).then((res) => res.json());
     check(`${label}: a project that has blobs and no capture is still not a project in view=projects`, () => assert.ok(!listed.projects.some((p) => p.project === Q), JSON.stringify(listed)));
 
+    const bySingles = await api.report(P, DAY, 1);
+    const singleTotals = await api.totals(1);
+    check(`${label}: with limit=1, no page holds more than one blob, or more than the digests of one refs file, and the walk comes to the same`, () => {
+      assert.equal(bySingles.status, 200);
+      assert.deepEqual(bySingles.body, r.body);
+      for (const one of bySingles.pages) {
+        assert.ok(one.blobs.length <= 1, JSON.stringify(one));
+        assert.ok(one.refs.length <= 1, JSON.stringify(one));
+      }
+      assert.ok(bySingles.pages.length >= 6, `${bySingles.pages.length} pages`);
+    });
+    check(`${label}: a page holds blobs or references, the blobs first, and the last alone has no cursor`, () => {
+      const kinds = r.pages.map((one) => (one.blobs.length ? 'blobs' : one.refs.length ? 'refs' : 'none'));
+      assert.ok(kinds.lastIndexOf('blobs') < kinds.indexOf('refs'), kinds.join());
+      assert.ok(r.pages.every((one) => one.project === P && Array.isArray(one.blobs) && Array.isArray(one.refs)), JSON.stringify(r.pages));
+      assert.ok(r.pages.slice(0, -1).every((one) => typeof one.cursor === 'string' && one.cursor));
+      assert.equal(r.pages.at(-1).cursor, undefined);
+    });
+    check(`${label}: a blob in a page says its digest, its stored size and its age in whole seconds`, () => {
+      const rows = r.pages.flatMap((one) => one.blobs);
+      const u1 = rows.find((row) => row.digest === D.u1);
+      assert.deepEqual(Object.keys(u1).sort(), ['age', 'bytes', 'digest']);
+      assert.equal(u1.bytes, stored.u1);
+      assert.ok(u1.age >= 2 * DAY && u1.age < 2 * DAY + 3600, String(u1.age));
+      assert.ok(rows.find((row) => row.digest === D.u2).age < 3600);
+    });
+    check(`${label}: without a project, limit=1 pages the list too, and a project's rows add up across its pages`, () => {
+      assert.ok(singleTotals.pages.length >= 5, `${singleTotals.pages.length} pages`);
+      assert.deepEqual(singleTotals.body.projects.filter((row) => projects.includes(row.project)), all.body.projects.filter((row) => projects.includes(row.project)));
+    });
+
     const refused = [];
+    const otherCursor = (await api.page(`&project=${Q}&limit=1`)).body.cursor;
+    const listCursor = (await api.page('&limit=1')).body.cursor;
     for (const [method, query] of [
       ['GET', 'view=blobs&project=..'],
       ['GET', 'view=blobs&project=.'],
-      ['GET', `view=blobs&project=${P}&grace=-1`],
-      ['GET', `view=blobs&project=${P}&grace=1.5`],
-      ['GET', `view=blobs&project=${P}&grace=`],
+      ['GET', `view=blobs&project=${P}&limit=0`],
+      ['GET', `view=blobs&project=${P}&limit=-1`],
+      ['GET', `view=blobs&project=${P}&limit=1.5`],
+      ['GET', `view=blobs&project=${P}&limit=`],
+      ['GET', `view=blobs&project=${P}&cursor=not-a-cursor`],
+      ['GET', `view=blobs&project=${P}&cursor=`],
+      ['GET', `view=blobs&project=${P}&cursor=${encodeURIComponent(otherCursor)}`],
+      ['GET', `view=blobs&project=${P}&cursor=${encodeURIComponent(listCursor)}`],
+      ['GET', `view=blobs&cursor=${encodeURIComponent(otherCursor)}`],
       ['DELETE', 'view=blobs'],
       ['DELETE', 'view=blobs&project='],
       ['DELETE', 'view=blobs&project=..'],
@@ -320,7 +409,7 @@ async function featureChecks(label, base, dir, { events }) {
       const res = await fetch(`${base}/api/captures?${query}`, { method, headers: { 'x-netcapture-secret': SECRET } });
       if (res.status !== 400) refused.push(`${method} ${query}: ${res.status}`);
     }
-    check(`${label}: a report or a sweep with a project made only of dots, or a malformed grace, and a sweep without a project, are 400`, () => assert.deepEqual(refused, []));
+    check(`${label}: a page or a sweep with a project made only of dots, a page with a malformed limit or cursor, or the cursor of another walk, and a sweep with a malformed grace or without a project, are 400`, () => assert.deepEqual(refused, []));
     const noSecret = await fetch(`${base}/api/captures?view=blobs&project=${P}`, { method: 'DELETE' });
     check(`${label}: a sweep without the secret is 401`, () => assert.equal(noSecret.status, 401));
     const stillAll = await api.have(P, Object.values(D));
@@ -514,6 +603,62 @@ async function featureChecks(label, base, dir, { events }) {
     }
 
     {
+      // No page reads more than a bounded number of refs files, however
+      // many the project has, and it reads them from where the last page
+      // ended. The files are written straight into the directory, as
+      // uploads leave them, each listing a digest of its own.
+      const R = newProject('refs-page');
+      const listed = [];
+      for (let n = 0; n < 450; n++) {
+        const digest = sha(utf8(`refs page ${RUN} ${n}`));
+        const name = sha(utf8(`refs file ${n}`)).slice(7);
+        const file = join(dir, 'captures', R, `20261028T19${String(n % 7).padStart(4, '0')}Z-pages`, 'refs', String(n + 1).padStart(6, '0'), `${name}.json`);
+        await mkdir(join(file, '..'), { recursive: true });
+        await writeFile(file, JSON.stringify([digest]));
+        listed.push(digest);
+      }
+      const walked = await api.walk(`&project=${R}`);
+      const reached = walked.pages.flatMap((one) => one.refs);
+      check(`${label}: 450 refs files take three pages of references, of 200 at most`, () => {
+        assert.equal(walked.status, 200, JSON.stringify(walked.body));
+        const sizes = walked.pages.filter((one) => one.refs.length).map((one) => one.refs.length);
+        assert.deepEqual(sizes, [200, 200, 50]);
+      });
+      check(`${label}: ... which between them list every digest, each once`, () => assert.deepEqual([...reached].sort(), [...listed].sort()));
+
+      const big = newProject('refs-bytes');
+      const many = Array.from({ length: 30_000 }, (_, n) => sha(utf8(`refs bytes ${RUN} ${n}`)));
+      for (const seq of ['000001', '000002']) {
+        const file = join(dir, 'captures', big, '20261028T200000Z-big', 'refs', seq, `${sha(utf8(seq)).slice(7)}.json`);
+        await mkdir(join(file, '..'), { recursive: true });
+        await writeFile(file, JSON.stringify(many));
+      }
+      const bigWalk = await api.walk(`&project=${big}`);
+      check(`${label}: two refs files of more than a page's bytes come in a page each`, () => {
+        assert.equal(bigWalk.status, 200, JSON.stringify(bigWalk.body));
+        assert.deepEqual(bigWalk.pages.filter((one) => one.refs.length).map((one) => one.refs.length), [many.length, many.length]);
+      });
+
+      // Captures with no refs still have to be looked at, and no page looks
+      // at more than a thousand directories: the walk goes on in the next.
+      const sparse = newProject('refs-dirs');
+      const empties = [];
+      for (let n = 0; n < 1100; n++) empties.push(mkdir(join(dir, 'captures', sparse, `20261028T21${String(n).padStart(5, '0')}Z-none`, 'chunks'), { recursive: true }));
+      await Promise.all(empties);
+      const lastFile = join(dir, 'captures', sparse, '20261028T23000000Z-last', 'refs', '000001', `${'b'.repeat(64)}.json`);
+      await mkdir(join(lastFile, '..'), { recursive: true });
+      const farDigest = sha(utf8(`refs dirs ${RUN}`));
+      await writeFile(lastFile, JSON.stringify([farDigest]));
+      const sparseWalk = await api.walk(`&project=${sparse}`);
+      check(`${label}: a project of captures with no refs takes more than one page, empty ones among them, and reaches the refs after them`, () => {
+        assert.equal(sparseWalk.status, 200, JSON.stringify(sparseWalk.body));
+        assert.ok(sparseWalk.pages.length >= 3, `${sparseWalk.pages.length} pages`);
+        assert.ok(sparseWalk.pages.slice(0, -1).some((one) => !one.blobs.length && !one.refs.length && one.cursor));
+        assert.deepEqual(sparseWalk.pages.flatMap((one) => one.refs), [farDigest]);
+      });
+    }
+
+    {
       // A sweep removes at most 1,000 blobs, the oldest it chose, and says
       // there are more, so that the time between its check and its last
       // removal stays short however much a project has to remove: the next
@@ -561,15 +706,12 @@ async function featureChecks(label, base, dir, { events }) {
       const ahead = new Date(Date.now() + 60_000);
       await utimes(blobFile(dir, R, late), ahead, ahead);
       const res = await api.sweep(R, 0);
-      const report = await api.report(R, 0);
       const present = await api.have(R, [digest, late]);
       await age(dir, R, late, 60).catch(() => {});
       check(`${label}: a sweep that finds a blob stored after it began, by its time, removes nothing, with grace=0 too, and answers 409`, () => {
         assert.equal(res.status, 409, JSON.stringify(res.body));
         assert.deepEqual(present, []);
       });
-      check(`${label}: ... and the report does not count that blob as one a sweep with grace=0 removes`, () =>
-        assert.deepEqual([report.body?.unreferenced, report.body?.removable], [2, 1], JSON.stringify(report.body)));
     }
 
     {

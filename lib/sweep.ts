@@ -51,7 +51,7 @@ export const DEFAULT_GRACE = 86_400;
  */
 export const WRITTEN_RETRY_AFTER = 600;
 
-/** How many refs objects a report or a sweep reads at once. */
+/** How many refs objects a page of a report or a sweep reads at once. */
 const REFS_READS = 8;
 
 /**
@@ -112,53 +112,122 @@ async function census(store: CaptureStore, project: string): Promise<Census> {
  */
 const pastGrace = (blob: StoredObject, grace: number, start: number) => blob.written < start - grace * 1000;
 
-/** The report of view=blobs with a project. */
-export interface BlobReport {
-  project: string;
-  /** How many blobs the project has, and their stored size. */
-  blobs: number;
-  bytes: number;
-  /** How many of them a refs file of one of its captures lists. */
-  referenced: number;
-  /** How many none lists, and their stored size. */
-  unreferenced: number;
-  unreferencedBytes: number;
-  /** The grace a sweep would be given, in seconds. */
-  grace: number;
-  /** Of the unreferenced, how many a sweep with that grace would remove now, and their stored size. */
-  removable: number;
-  removableBytes: number;
+/** How many blobs one page of view=blobs lists at most: one listing of a store. */
+export const BLOBS_PAGE = 1000;
+
+/**
+ * How many refs objects one page of view=blobs reads at most, and how many
+ * bytes of them, or one larger: what keeps a page well within 20 seconds
+ * however large the project is (docs/protocol.md, Reports and sweeps). 200 is
+ * ten seconds of reads at the 20 a second Vercel Blob's Hobby plan allows,
+ * eight at a time, and the bytes keep the answer under Vercel's 4.5 MB.
+ */
+export const REFS_PAGE = 200;
+export const REFS_PAGE_BYTES = 2_000_000;
+
+/** Where a walk of view=blobs is: which walk, and the store's cursor in it. */
+interface WalkAt {
+  walk: 'blobs' | 'refs';
+  at: string | null;
 }
 
-/** What blobs a project has, which its captures refer to, and which a sweep with `grace` would remove. Removes nothing. */
-export async function blobReport(store: CaptureStore, project: string, grace: number): Promise<BlobReport> {
-  const start = Date.now();
-  const { blobs, referenced } = await census(store, project);
-  const report: BlobReport = {
-    project,
-    blobs: blobs.size,
-    bytes: 0,
-    referenced: 0,
-    unreferenced: 0,
-    unreferencedBytes: 0,
-    grace,
-    removable: 0,
-    removableBytes: 0,
-  };
-  for (const [digest, blob] of blobs) {
-    report.bytes += blob.size;
-    if (referenced.has(digest)) {
-      report.referenced += 1;
-      continue;
-    }
-    report.unreferenced += 1;
-    report.unreferencedBytes += blob.size;
-    if (pastGrace(blob, grace, start)) {
-      report.removable += 1;
-      report.removableBytes += blob.size;
-    }
+/** A cursor for a client to send back as it was sent, which names the project it belongs to. */
+function cursorFor(project: string | null, at: WalkAt): string {
+  return Buffer.from(JSON.stringify({ project, ...at })).toString('base64url');
+}
+
+/**
+ * Where a `cursor` parameter says a walk of `project` is, the start when
+ * there is none, or null for one that view=blobs of this project did not
+ * give, which the route refuses with 400.
+ */
+export function cursorOf(raw: string | null, project: string | null): WalkAt | null {
+  if (raw === null) return { walk: 'blobs', at: null };
+  let value;
+  try {
+    value = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+  } catch {
+    return null;
   }
-  return report;
+  const known = value?.project === project && (value?.walk === 'blobs' || (value?.walk === 'refs' && project !== null));
+  return known && (value.at === null || typeof value.at === 'string') ? { walk: value.walk, at: value.at } : null;
+}
+
+/**
+ * A `limit` parameter: the most blobs, or refs objects, a page may hold. No
+ * parameter means as many as a page holds; a number above that means the
+ * same; anything but an integer of 1 or more is null, which the route
+ * refuses with 400.
+ */
+export function limitOf(raw: string | null): number | null {
+  if (raw === null) return Number.MAX_SAFE_INTEGER;
+  return /^[1-9]\d{0,15}$/.test(raw) ? Math.min(Number(raw), Number.MAX_SAFE_INTEGER) : null;
+}
+
+/** A blob in a page of view=blobs. */
+export interface BlobRow {
+  digest: string;
+  /** Its stored size. */
+  bytes: number;
+  /** How long ago it was stored, in whole seconds, by this server's clock and the storage's. */
+  age: number;
+}
+
+/** One page of view=blobs of a project: `blobs` while the walk is in its blobs, and then `refs`, the digests refs objects list. */
+export interface BlobsPage {
+  project: string;
+  blobs: BlobRow[];
+  refs: string[];
+  /** Where the next page begins; absent on the last. */
+  cursor?: string;
+}
+
+/**
+ * One page of a walk of a project's blobs and the references its captures
+ * keep, the blobs first, so that a refs object written while the blobs are
+ * listed is listed itself. Bounded by BLOBS_PAGE and REFS_PAGE, whatever the
+ * project holds. Removes nothing.
+ */
+export async function blobsPage(store: CaptureStore, project: string, walk: WalkAt, limit: number): Promise<BlobsPage> {
+  if (walk.walk === 'blobs') {
+    const page = await store.blobPage(project, walk.at, Math.min(limit, BLOBS_PAGE));
+    const now = Date.now();
+    return {
+      project,
+      blobs: page.blobs.map((blob) => ({ digest: blob.digest, bytes: blob.size, age: Math.max(0, Math.floor((now - blob.written) / 1000)) })),
+      refs: [],
+      // Past the last page of the blobs: the first of the references.
+      cursor: cursorFor(project, page.cursor === null ? { walk: 'refs', at: null } : { walk: 'blobs', at: page.cursor }),
+    };
+  }
+  const page = await store.refsPage(project, walk.at, Math.min(limit, REFS_PAGE), REFS_PAGE_BYTES);
+  const refs = new Set<string>();
+  // A refs object gone when it is read belonged to a capture deleted since
+  // it was listed, whose references no longer count.
+  for await (const digests of readInOrder(page.keys, (key) => store.readRefs(key), REFS_READS)) {
+    for (const digest of digests ?? []) refs.add(digest);
+  }
+  return { project, blobs: [], refs: [...refs], ...(page.cursor === null ? {} : { cursor: cursorFor(project, { walk: 'refs', at: page.cursor }) }) };
+}
+
+/** A project's share of one page of view=blobs without a project: a client adds up a project's rows, which can span pages. */
+export interface BlobTotalsRow {
+  project: string;
+  blobs: number;
+  bytes: number;
+}
+
+/** One page of view=blobs without a project: what one listing of every project's blobs found of each, in the listing's order. */
+export async function blobTotalsPage(store: CaptureStore, walk: WalkAt, limit: number): Promise<{ projects: BlobTotalsRow[]; cursor?: string }> {
+  const page = await store.blobPage(null, walk.at, Math.min(limit, BLOBS_PAGE));
+  const rows = new Map<string, BlobTotalsRow>();
+  for (const blob of page.blobs) {
+    let row = rows.get(blob.project);
+    if (!row) rows.set(blob.project, (row = { project: blob.project, blobs: 0, bytes: 0 }));
+    row.blobs += 1;
+    row.bytes += blob.size;
+  }
+  return { projects: [...rows.values()], ...(page.cursor === null ? {} : { cursor: cursorFor(null, { walk: 'blobs', at: page.cursor }) }) };
 }
 
 /**

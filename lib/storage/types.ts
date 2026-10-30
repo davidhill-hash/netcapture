@@ -120,13 +120,26 @@ export interface StoredObject {
   pending?: boolean;
 }
 
-/** A project that has blobs, as view=blobs without a project lists it. */
-export interface BlobTotals {
+/** A blob, as one page of a listing gives it (the blobs feature). */
+export interface ListedBlob {
   project: string;
-  /** How many blobs it has. */
-  blobs: number;
-  /** Their stored size, in bytes. */
-  bytes: number;
+  digest: string;
+  /** Its stored size, in bytes. */
+  size: number;
+  /** When it was last written, in milliseconds since the epoch, by the storage's clock. */
+  written: number;
+}
+
+/** One bounded page of a store's blobs: `cursor` asks for the next, and is null after the last. */
+export interface BlobPage {
+  blobs: ListedBlob[];
+  cursor: string | null;
+}
+
+/** One bounded page of the keys of a project's refs objects: `cursor` asks for the next, and is null after the last. */
+export interface RefsPage {
+  keys: string[];
+  cursor: string | null;
 }
 
 export interface CaptureStore {
@@ -215,8 +228,25 @@ export interface CaptureStore {
    * not a refs object's. Throws StorageBusy as missingBlobs does.
    */
   readRefs(key: string): Promise<string[] | null>;
-  /** Every project that has blobs, with how many and their stored size, by project. */
-  blobTotals(): Promise<BlobTotals[]>;
+  /**
+   * One page of a project's blobs, or with `project` null of every
+   * project's, in the store's order, from `cursor`, which a page before this
+   * one gave, or from the first with null. At most `limit` blobs, from one
+   * listing: what it costs does not grow with what the store holds, and a
+   * page can hold fewer, or none, and still have a next. An object stored
+   * under blobs/ at no blob's address is left out. A listing that fails
+   * throws, and StorageBusy as missingBlobs does.
+   */
+  blobPage(project: string | null, cursor: string | null, limit: number): Promise<BlobPage>;
+  /**
+   * One page of the keys of a project's refs objects, for readRefs(), from
+   * `cursor` as for blobPage(). At most `limit` keys, of at most `maxBytes`
+   * of stored refs together, or one larger object, from one listing, so that
+   * reading them is bounded too. A listing that fails throws: a refs object
+   * left out of a walk would let a sweep free what it lists. Throws
+   * StorageBusy as missingBlobs does.
+   */
+  refsPage(project: string, cursor: string | null, limit: number, maxBytes: number): Promise<RefsPage>;
   /**
    * Removes these blobs of the project, and resolves to the digests of those
    * it removed. Throws StorageBusy as writeBlob does.

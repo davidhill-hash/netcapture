@@ -859,24 +859,169 @@ async function census(project, files) {
 /** Whether an unreferenced blob is old enough to remove: uploaded more than `grace` seconds before `start`; with a grace of 0, before it. */
 const pastGrace = (file, grace, start) => file.written < start - grace * 1000;
 
-async function blobReport(project, grace) {
-  const start = Date.now();
-  const { blobs, referenced } = await census(project, await projectFiles(project));
-  const report = { project, blobs: blobs.size, bytes: 0, referenced: 0, unreferenced: 0, unreferencedBytes: 0, grace, removable: 0, removableBytes: 0 };
-  for (const [digest, file] of blobs) {
-    report.bytes += file.size;
-    if (referenced.has(digest)) {
-      report.referenced += 1;
+/** How many blobs one page of view=blobs lists at most. */
+const BLOBS_PAGE = 1000;
+/**
+ * How many refs files one page of view=blobs reads at most, and how many
+ * bytes of them, or one larger: what keeps a page well within 20 seconds
+ * however large the project is.
+ */
+const REFS_PAGE = 200;
+const REFS_PAGE_BYTES = 2_000_000;
+/**
+ * How many directories one page of a walk reads at most: it stops there and
+ * goes on from that directory in the next. Directories with nothing to give,
+ * as the captures of a project that keep no refs, would otherwise let a
+ * page's work grow with the project.
+ */
+const WALK_DIRS = 1000;
+
+/** What the names on each level of a walk must be. A blob's: sha256/<hh>/<hex>. A refs file's below its project: <id>/refs/<seq>/<hex>.json. */
+const BLOB_LEVELS = [(name) => name === 'sha256', (name) => /^[0-9a-f]{2}$/.test(name), (name) => /^[0-9a-f]{64}$/.test(name)];
+const REFS_LEVELS = [(name) => safeName(name) !== null, (name) => name === 'refs', (name) => /^\d{6,}$/.test(name), (name) => /^[0-9a-f]{64}\.json$/.test(name)];
+
+/**
+ * The paths of the files below `dir`, each a list of the names that lead to
+ * it, one for each of `levels`, in order by those names, from just after the
+ * path `after`, or from the start of the directory a shorter `after` names.
+ * Only the directories on the way are read, so a page of a walk costs what
+ * it reads and not what comes before it, and where one page ended is all the
+ * next needs. A directory that is not there is empty; any other failure
+ * throws: a file left out of a walk would let a sweep free what it lists.
+ * When `budget.dirs` runs out, the walk ends, with the directory it did not
+ * read in `budget.stopped`.
+ */
+async function* walkInOrder(dir, levels, after, budget, path = []) {
+  if (budget.dirs <= 0) {
+    budget.stopped = path;
+    return;
+  }
+  budget.dirs -= 1;
+  let names;
+  try {
+    names = (await readdir(dir)).sort();
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return;
+    throw err;
+  }
+  const [level, ...below] = levels;
+  const [from, ...within] = after;
+  for (const name of names) {
+    if (!level(name) || (from !== undefined && name < from)) continue;
+    if (!below.length) {
+      if (name !== from) yield [...path, name];
       continue;
     }
-    report.unreferenced += 1;
-    report.unreferencedBytes += file.size;
-    if (pastGrace(file, grace, start)) {
-      report.removable += 1;
-      report.removableBytes += file.size;
-    }
+    yield* walkInOrder(join(dir, name), below, name === from ? within : [], budget, [...path, name]);
+    if (budget.stopped) return;
   }
-  return report;
+}
+
+/** A file's stat, or null when it is gone since its directory was read. */
+const statOf = (path) =>
+  stat(path).catch((err) => {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  });
+
+/** A cursor for a client to send back as it was sent, which names the project it belongs to. */
+const cursorFor = (project, walk, at) => Buffer.from(JSON.stringify({ project, walk, at })).toString('base64url');
+
+/** Where a `cursor` parameter says a walk of `project` is, the start when there is none, or null for one this view did not give. */
+function cursorOf(raw, project) {
+  if (raw === null) return { walk: 'blobs', at: [] };
+  let value;
+  try {
+    value = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+  const known = value?.project === project && (value?.walk === 'blobs' || (value?.walk === 'refs' && project !== null));
+  return known && Array.isArray(value.at) && value.at.every((name) => typeof name === 'string') ? { walk: value.walk, at: value.at } : null;
+}
+
+/** A `limit` parameter: the most blobs, or refs files, a page may hold; none means as many as it holds, and anything but an integer of 1 or more is null, for a 400. */
+function limitOf(raw) {
+  if (raw === null) return Infinity;
+  return /^[1-9]\d{0,15}$/.test(raw) ? Number(raw) : null;
+}
+
+/** One page of blobs, a project's or with project null every project's: { blobs: [{ project, digest, size, written }], next }. */
+async function blobPage(project, after, limit) {
+  const top = project === null ? BLOBS_DIR : blobsOf(project);
+  const levels = project === null ? [(name) => blobsOf(name) !== null, ...BLOB_LEVELS] : BLOB_LEVELS;
+  const budget = { dirs: WALK_DIRS };
+  const blobs = [];
+  let last = after;
+  for await (const path of walkInOrder(top, levels, after, budget)) {
+    const name = project ?? path[0];
+    const digest = `sha256:${path.at(-1)}`;
+    if (blobs.length === limit) return { blobs, next: last };
+    const info = await statOf(join(top, ...path));
+    if (!info) continue;
+    blobs.push({ project: name, digest, size: info.size, written: info.mtimeMs });
+    last = path;
+  }
+  return { blobs, next: budget.stopped ?? null };
+}
+
+/** One page of the refs files of a project, as paths below its directory: { paths, next }. */
+async function refsPage(project, after, limit) {
+  const top = join(CAPTURES, project);
+  const budget = { dirs: WALK_DIRS };
+  const paths = [];
+  let bytes = 0;
+  let last = after;
+  for await (const path of walkInOrder(top, REFS_LEVELS, after, budget)) {
+    const info = await statOf(join(top, ...path));
+    if (!info) continue;
+    if (paths.length && (paths.length === limit || bytes + info.size > REFS_PAGE_BYTES)) return { paths, next: last };
+    paths.push(path);
+    bytes += info.size;
+    last = path;
+  }
+  return { paths, next: budget.stopped ?? null };
+}
+
+/**
+ * One page of a walk of a project's blobs and the references its captures
+ * keep, the blobs first, so that a refs file written while the blobs are
+ * walked is walked itself. Bounded by BLOBS_PAGE and REFS_PAGE, whatever the
+ * project holds. Removes nothing.
+ */
+async function blobsView(project, walk, limit) {
+  if (walk.walk === 'blobs') {
+    const { blobs, next } = await blobPage(project, walk.at, Math.min(limit, BLOBS_PAGE));
+    const now = Date.now();
+    return {
+      project,
+      blobs: blobs.map((blob) => ({ digest: blob.digest, bytes: blob.size, age: Math.max(0, Math.floor((now - blob.written) / 1000)) })),
+      refs: [],
+      // Past the last page of the blobs: the first of the references.
+      cursor: next === null ? cursorFor(project, 'refs', []) : cursorFor(project, 'blobs', next),
+    };
+  }
+  const { paths, next } = await refsPage(project, walk.at, Math.min(limit, REFS_PAGE));
+  const refs = new Set();
+  for (let i = 0; i < paths.length; i += 8) {
+    const read = await Promise.all(paths.slice(i, i + 8).map((path) => readRefs(['captures', project, ...path].join('/'))));
+    // A refs file gone when it is read belonged to a capture deleted since it was listed, whose references no longer count.
+    for (const digests of read) for (const digest of digests ?? []) refs.add(digest);
+  }
+  return { project, blobs: [], refs: [...refs], ...(next === null ? {} : { cursor: cursorFor(project, 'refs', next) }) };
+}
+
+/** One page of every project's blobs, as what it found of each, in order by name: a client adds up a project's rows, which can span pages. */
+async function blobTotalsView(walk, limit) {
+  const { blobs, next } = await blobPage(null, walk.at, Math.min(limit, BLOBS_PAGE));
+  const rows = new Map();
+  for (const blob of blobs) {
+    let row = rows.get(blob.project);
+    if (!row) rows.set(blob.project, (row = { project: blob.project, blobs: 0, bytes: 0 }));
+    row.blobs += 1;
+    row.bytes += blob.size;
+  }
+  return { projects: [...rows.values()], ...(next === null ? {} : { cursor: cursorFor(null, 'blobs', next) }) };
 }
 
 /**
@@ -931,25 +1076,6 @@ async function sweepBlobs(project, grace) {
   const blobsAfter = after.filter((file) => blobAt(file.key, project));
   const more = removable.length > chosen.length ? { more: true } : {};
   return { removed, bytes, kept: blobsAfter.length - removed, keptBytes: sizes(blobsAfter) - bytes, ...more };
-}
-
-/** Every project that has blobs, with how many and their size, by name: from blobs/ alone, since a project need have no capture. */
-async function blobTotals() {
-  let names;
-  try {
-    names = await readdir(BLOBS_DIR, { withFileTypes: true });
-  } catch (err) {
-    if (err.code === 'ENOENT') return [];
-    throw err;
-  }
-  const rows = [];
-  for (const item of names) {
-    const own = item.isDirectory() ? blobsOf(item.name) : null;
-    if (!own) continue;
-    const blobs = (await filesUnder(join(own, 'sha256'))).filter((file) => blobAt(file.key, item.name));
-    if (blobs.length) rows.push({ project: item.name, blobs: blobs.length, bytes: blobs.reduce((sum, file) => sum + file.size, 0) });
-  }
-  return rows.sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));
 }
 
 // --- the four routes --------------------------------------------------------
@@ -1610,14 +1736,22 @@ async function listRoute(req, res, url) {
   // The blobs feature's report and sweep. Without the feature, view=blobs is
   // a view this server does not know: the listing, and a delete that names
   // no capture.
-  if (BLOBS && url.searchParams.get('view') === 'blobs' && (req.method === 'GET' || req.method === 'DELETE')) {
+  if (BLOBS && url.searchParams.get('view') === 'blobs' && req.method === 'GET') {
+    const limit = limitOf(url.searchParams.get('limit'));
+    if (limit === null) return json(res, 400, { error: 'limit must be an integer of 1 or more' });
+    const named = url.searchParams.has('project');
+    const project = named ? safeName(url.searchParams.get('project')) : null;
+    if (named && !project) return json(res, 400, { error: 'bad project' });
+    const walk = cursorOf(url.searchParams.get('cursor'), project);
+    if (!walk) return json(res, 400, { error: 'bad cursor' });
+    return json(res, 200, project ? await blobsView(project, walk, limit) : await blobTotalsView(walk, limit));
+  }
+  if (BLOBS && url.searchParams.get('view') === 'blobs' && req.method === 'DELETE') {
     const grace = graceOf(url.searchParams.get('grace'));
     if (grace === null) return json(res, 400, { error: 'grace must be a number of seconds, 0 or more' });
-    if (req.method === 'GET' && !url.searchParams.has('project')) return json(res, 200, { projects: await blobTotals() });
     // Never a default project: a sweep removes blobs, of the project it names.
     const project = safeName(url.searchParams.get('project'));
-    if (!project) return json(res, 400, { error: req.method === 'GET' ? 'bad project' : 'a sweep needs a project' });
-    if (req.method === 'GET') return json(res, 200, await blobReport(project, grace));
+    if (!project) return json(res, 400, { error: 'a sweep needs a project' });
     const outcome = await sweepBlobs(project, grace);
     if (outcome.written) {
       return json(res, 409, { error: 'project written during sweep', retryAfter: WRITTEN_RETRY_AFTER }, { 'retry-after': String(WRITTEN_RETRY_AFTER) });

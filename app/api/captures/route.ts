@@ -4,13 +4,13 @@
 //   GET    /api/captures[?project=…][&limit=…][&before=<id>]   list captures
 //   GET    /api/captures?view=projects                        list projects
 //   DELETE /api/captures?id=…[&project=…]                     delete one
-//   GET    /api/captures?view=blobs[&project=…][&grace=…]     report blobs, every project's or one's
+//   GET    /api/captures?view=blobs[&project=…][&limit=…][&cursor=…]   one page of a walk of blobs, every project's or one's
 //   DELETE /api/captures?view=blobs&project=…[&grace=…]       sweep a project's unreferenced blobs
 
 import { blobsAdvertised } from '../../../lib/features';
 import { RESPONSE_HEADERS } from '../../../lib/protocol';
 import { authorized, DEFAULT_PROJECT, safeName, store, StorageBusy } from '../../../lib/store';
-import { blobReport, graceOf, sweepBlobs, WRITTEN_RETRY_AFTER } from '../../../lib/sweep';
+import { blobsPage, blobTotalsPage, cursorOf, graceOf, limitOf, sweepBlobs, WRITTEN_RETRY_AFTER } from '../../../lib/sweep';
 import { forgetCapture } from '../../../lib/view';
 
 export const dynamic = 'force-dynamic';
@@ -39,25 +39,22 @@ function failed(err: unknown, what: string): Response {
 }
 
 /**
- * The blobs feature's report: with a project, its blobs, how many of them
- * its captures refer to, and how many a sweep with `grace` would remove;
- * without one, every project that has blobs, with how many and their size,
- * projects that have no capture left included. Removes nothing.
+ * The blobs feature's report, a page at a time: with a project, its blobs
+ * and then the references its captures keep, for a client to join; without
+ * one, every project that has blobs, with how many and their size, projects
+ * that have no capture left included. Removes nothing.
  */
 async function reportBlobs(params: URLSearchParams): Promise<Response> {
-  const grace = graceOf(params.get('grace'));
-  if (grace === null) return refused('grace must be a number of seconds, 0 or more');
-  if (!params.has('project')) {
-    try {
-      return Response.json({ projects: await store.blobTotals() }, { headers: RESPONSE_HEADERS });
-    } catch (err) {
-      return failed(err, 'blob report');
-    }
-  }
-  const project = safeName(params.get('project'));
-  if (!project) return refused('bad project');
+  const limit = limitOf(params.get('limit'));
+  if (limit === null) return refused('limit must be an integer of 1 or more');
+  const named = params.has('project');
+  const project = named ? safeName(params.get('project')) : null;
+  if (named && !project) return refused('bad project');
+  const walk = cursorOf(params.get('cursor'), project);
+  if (!walk) return refused('bad cursor');
   try {
-    return Response.json(await blobReport(store, project, grace), { headers: RESPONSE_HEADERS });
+    const page = project ? await blobsPage(store, project, walk, limit) : await blobTotalsPage(store, walk, limit);
+    return Response.json(page, { headers: RESPONSE_HEADERS });
   } catch (err) {
     return failed(err, 'blob report');
   }

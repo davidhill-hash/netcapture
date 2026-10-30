@@ -639,7 +639,7 @@ try {
       // The sweep's checks ask `have` what a sweep of the run's own project removed.
       [
         '  FAIL a blob uploaded to one project is missing in another',
-        '  FAIL a sweep without a grace keeps a blob uploaded just now, and says the project has what the report counted',
+        '  FAIL a sweep without a grace keeps a blob uploaded just now, and says the project has what the walk counted',
         '  FAIL a sweep with grace=0 removes unreferenced blobs and keeps referenced ones',
       ],
     ],
@@ -681,11 +681,14 @@ try {
           return [res.status, await res.json()];
         },
       },
-      // Its report does not show the run's project, so the run sends it no sweep.
+      // Its walk does not show the run's project, so the run sends it no sweep.
       [
-        '  FAIL view=blobs reports blob counts',
-        '  FAIL view=blobs with grace=0 counts every unreferenced blob as one a sweep removes',
-        '  FAIL view=blobs without a project lists every project that has blobs',
+        "  FAIL view=blobs walks a project's blobs and the digests its captures refer to, in pages",
+        '  FAIL a blob in a page says its stored size and its age in seconds',
+        '  FAIL view=blobs holds to a limit of 1, and its cursors reach every blob',
+        '  FAIL view=blobs with a malformed cursor is 400',
+        '  FAIL view=blobs with a limit of 0 is 400',
+        '  FAIL view=blobs without a project lists every project that has blobs, in pages that add up',
       ],
     ],
     [
@@ -694,8 +697,8 @@ try {
         answer: async (method, url) =>
           method === 'DELETE' && url.searchParams.get('view') === 'blobs' ? [200, { ok: true, removed: 0, bytes: 0, kept: 2, keptBytes: 200 }] : null,
       },
-      // What it says it kept is not what the report counted, so the run sends it no sweep with grace=0.
-      ['  FAIL a sweep without a grace keeps a blob uploaded just now, and says the project has what the report counted'],
+      // What it says it kept is not what the walk counted, so the run sends it no sweep with grace=0.
+      ['  FAIL a sweep without a grace keeps a blob uploaded just now, and says the project has what the walk counted'],
     ],
     [
       'a server whose sweep takes no grace for a grace of 0',
@@ -707,7 +710,7 @@ try {
         },
       },
       // It removed a blob with the default grace, so the run sends it no sweep with grace=0.
-      ['  FAIL a sweep without a grace keeps a blob uploaded just now, and says the project has what the report counted'],
+      ['  FAIL a sweep without a grace keeps a blob uploaded just now, and says the project has what the walk counted'],
     ],
     [
       // As one that counted no reference, or read a refs file as listing none.

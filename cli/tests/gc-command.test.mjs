@@ -315,11 +315,12 @@ try {
   await rm(cacheDir, { recursive: true, force: true });
 }
 
-// --- how long gc waits for a report or a sweep ---------------------------------------
-// A server sends nothing of a report or a sweep until it has read every refs
-// file of the project, which the application may take 300 seconds to do. gc
-// runs here in this process, with a stand-in for fetch() that answers when
-// the test says, and the timers mocked, so that minutes pass at once.
+// --- how long gc waits for a sweep ---------------------------------------------------
+// A server sends nothing of a sweep until it has read every refs file of the
+// project, which the application may take 300 seconds to do; a page of a
+// report is a bounded request like any other. gc runs here in this process,
+// with a stand-in for fetch() that answers when the test says, and the timers
+// mocked, so that minutes pass at once.
 {
   const { mock } = await import('node:test');
   const { gc } = await import('../commands/gc.mjs');
@@ -351,11 +352,7 @@ try {
   };
   const waited = [];
   try {
-    for (const [what, flags, switches, body] of [
-      ['a sweep', { project: 'blog' }, [], { ok: true, removed: 0, bytes: 0, kept: 0, keptBytes: 0 }],
-      ['a dry run', { project: 'blog' }, ['dry-run'], { project: 'blog', blobs: 0, bytes: 0, referenced: 0, unreferenced: 0, unreferencedBytes: 0, grace: DAY, removable: 0, removableBytes: 0 }],
-      ['--list', {}, ['list'], { projects: [] }],
-    ]) {
+    for (const [what, flags, switches, body] of [['a sweep', { project: 'blog' }, [], { ok: true, removed: 0, bytes: 0, kept: 0, keptBytes: 0 }]]) {
       const from = asked.length;
       const outcome = runGc(flags, switches);
       await settle();
@@ -371,21 +368,32 @@ try {
     mock.timers.tick(331_000);
     await settle();
     waited.push(['a sweep past 330 s', asked[from]?.abandoned, await givenUp]);
+    const pageFrom = asked.length;
+    const givenUpPage = runGc({ project: 'blog' }, ['dry-run']);
+    await settle();
+    mock.timers.tick(61_000);
+    await settle();
+    waited.push(['a page past 60 s', asked[pageFrom]?.abandoned, await givenUpPage]);
   } finally {
     mock.timers.reset();
     globalThis.fetch = realFetch;
     console.log = realLog;
   }
-  check('gc waits for a report, a sweep or the list of projects for as long as the server may take, past the minute other requests wait', () => {
-    for (const [what, stillWaiting, outcome] of waited.slice(0, 3)) {
+  check('gc waits for a sweep for as long as the server may take, past the minute other requests wait', () => {
+    for (const [what, stillWaiting, outcome] of waited.slice(0, 1)) {
       assert.ok(stillWaiting, `${what} was given up within 299 s`);
       assert.equal(outcome, 'done', `${what}: ${outcome?.message ?? outcome}`);
     }
   });
   check('... and gives one up once the server has sent nothing for 330 s', () => {
-    const [, abandoned, outcome] = waited[3];
+    const [, abandoned, outcome] = waited[1];
     assert.ok(abandoned);
     assert.match(String(outcome?.message), /^the server sent nothing for 330 seconds: \/api\/captures\?view=blobs&project=blog/);
+  });
+  check('a page of a report is given up after the minute other requests wait', () => {
+    const [, abandoned, outcome] = waited[2];
+    assert.ok(abandoned);
+    assert.match(String(outcome?.message), /^the server sent nothing for 60 seconds: \/api\/captures\?view=blobs&project=blog/);
   });
 }
 

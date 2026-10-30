@@ -1304,7 +1304,21 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     await swept({ op: 'start', label: 'verify' });
     await swept({ op: 'chunk', seq: 1, pages: [], entries: [referring(11, ref(KEEP_DIGEST, { size: Buffer.byteLength(KEEP), mimeType: 'text/plain' }))] });
     const missingIn = async (digests) => (await swept({ op: 'have', digests }))[1]?.missing;
-    const report = (query) => api(`/api/captures?view=blobs${query}`);
+    /**
+     * Every page of a walk of view=blobs, `query` after the view: the
+     * pages, and the answer that ended it, the last page's or the first
+     * that was no page. A server whose cursors never end stops at 1,000.
+     */
+    const walk = async (query) => {
+      const pages = [];
+      for (;;) {
+        const cursor = pages.at(-1)?.cursor;
+        const [res, body] = await api(`/api/captures?view=blobs${query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+        if (res.status !== 200 || typeof body !== 'object' || body === null) return { res, body, pages };
+        pages.push(body);
+        if (typeof body.cursor !== 'string' || pages.length >= 1000) return { res, body, pages };
+      }
+    };
     /** A sweep of SWEPT. A 409 says the project was written while it ran, which only this run writes to: asked again a few times, a second apart. */
     const sweep = async (query = '') => {
       let res;
@@ -1318,44 +1332,58 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     };
     const size = (n) => Number.isSafeInteger(n) && n >= 0;
 
-    const [r1, r1Body] = await report(`&project=${SWEPT}`);
+    const rowsOf = (pages) => pages.flatMap((page) => (Array.isArray(page.blobs) ? page.blobs : []));
+    const refsOf = (pages) => pages.flatMap((page) => (Array.isArray(page.refs) ? page.refs : []));
+    const walked = await walk(`&project=${SWEPT}`);
+    const blobRows = rowsOf(walked.pages);
+    const refDigests = refsOf(walked.pages);
+    const blobRow = (digest) => blobRows.find((row) => row?.digest === digest);
     ok(
-      'view=blobs reports blob counts',
-      r1.status === 200 && isJson(r1) && hasProtocolHeader(r1) && r1Body.project === SWEPT &&
-        r1Body.blobs === 2 && r1Body.referenced === 1 && r1Body.unreferenced === 1 && r1Body.grace === 86400 && r1Body.removable === 0 &&
-        size(r1Body.bytes) && size(r1Body.unreferencedBytes) && r1Body.unreferencedBytes <= r1Body.bytes && r1Body.removableBytes === 0,
-      `${r1.status} ${JSON.stringify(r1Body).slice(0, 300)}`,
+      "view=blobs walks a project's blobs and the digests its captures refer to, in pages",
+      walked.res.status === 200 && isJson(walked.res) && hasProtocolHeader(walked.res) && walked.pages.every((page) => page.project === SWEPT && Array.isArray(page.blobs) && Array.isArray(page.refs)) &&
+        typeof walked.body.cursor === 'undefined' && blobRows.length === 2 && blobRow(KEEP_DIGEST) && blobRow(DROP_DIGEST) && refDigests.includes(KEEP_DIGEST) && !refDigests.includes(DROP_DIGEST),
+      `${walked.res.status} ${JSON.stringify(walked.body).slice(0, 300)}`,
     );
-    const [, r0Body] = await report(`&project=${SWEPT}&grace=0`);
     ok(
-      'view=blobs with grace=0 counts every unreferenced blob as one a sweep removes',
-      r0Body?.grace === 0 && r0Body.removable === 1 && size(r0Body.removableBytes) && r0Body.removableBytes === r0Body.unreferencedBytes,
-      JSON.stringify(r0Body).slice(0, 300),
+      'a blob in a page says its stored size and its age in seconds',
+      blobRows.length === 2 && blobRows.every((row) => size(row?.bytes) && size(row?.age)),
+      JSON.stringify(blobRows).slice(0, 300),
     );
-    const [totals, totalsBody] = await report('');
-    const row = Array.isArray(totalsBody?.projects) ? totalsBody.projects.find((p) => p?.project === SWEPT) : undefined;
+    const single = await walk(`&project=${SWEPT}&limit=1`);
     ok(
-      'view=blobs without a project lists every project that has blobs',
-      totals.status === 200 && row?.blobs === 2 && row.bytes === r1Body?.bytes,
-      `${totals.status} ${JSON.stringify(row ?? totalsBody).slice(0, 300)}`,
+      'view=blobs holds to a limit of 1, and its cursors reach every blob',
+      single.res.status === 200 && single.pages.every((page) => page.blobs?.length <= 1) && rowsOf(single.pages).length === 2,
+      `${single.res.status} ${JSON.stringify(single.pages.map((page) => page.blobs)).slice(0, 300)}`,
+    );
+    const [badCursor] = await api(`/api/captures?view=blobs&project=${SWEPT}&cursor=zzzz-verify`);
+    ok('view=blobs with a malformed cursor is 400', badCursor.status === 400, badCursor.status);
+    const [badLimit] = await api(`/api/captures?view=blobs&project=${SWEPT}&limit=0`);
+    ok('view=blobs with a limit of 0 is 400', badLimit.status === 400, badLimit.status);
+    const totalsOf = (pages) => pages.flatMap((page) => (Array.isArray(page.projects) ? page.projects : []));
+    const listed = await walk('');
+    const listedRows = totalsOf(listed.pages).filter((row) => row?.project === SWEPT);
+    ok(
+      'view=blobs without a project lists every project that has blobs, in pages that add up',
+      listed.res.status === 200 && listedRows.reduce((sum, row) => sum + row.blobs, 0) === 2 && listedRows.reduce((sum, row) => sum + row.bytes, 0) === blobRows.reduce((sum, row) => sum + row.bytes, 0),
+      `${listed.res.status} ${JSON.stringify(listedRows).slice(0, 300)}`,
     );
 
     // A sweep with grace=0 removes every blob no capture refers to, those a
     // recording has uploaded and not yet referred to among them. It is sent
-    // only once the report and a sweep with the default grace, which keeps
+    // only once the walk and a sweep with the default grace, which keeps
     // such blobs, have shown the state of SWEPT and nothing else, so that a
     // server whose sweep reaches another project than the one it is given
     // is never sent one.
-    const reportsSwept = r1.status === 200 && r1Body?.project === SWEPT && r1Body.blobs === 2 && r1Body.referenced === 1;
+    const reportsSwept = walked.res.status === 200 && blobRows.length === 2 && refDigests.includes(KEEP_DIGEST);
     if (!reportsSwept) {
-      log("  skip  the sweeps: the report of the run's own project did not show its two blobs, so a sweep could reach another project");
+      log("  skip  the sweeps: the walk of the run's own project did not show its two blobs, so a sweep could reach another project");
       return;
     }
     const [s1, s1Body] = await sweep();
     const afterDefault = await missingIn([KEEP_DIGEST, DROP_DIGEST]);
-    const sweptOwn = s1.status === 200 && s1Body.ok === true && s1Body.removed === 0 && s1Body.kept === 2 && s1Body.keptBytes === r1Body.bytes;
+    const sweptOwn = s1.status === 200 && s1Body.ok === true && s1Body.removed === 0 && s1Body.kept === 2 && s1Body.keptBytes === blobRows.reduce((sum, row) => sum + row.bytes, 0);
     ok(
-      'a sweep without a grace keeps a blob uploaded just now, and says the project has what the report counted',
+      'a sweep without a grace keeps a blob uploaded just now, and says the project has what the walk counted',
       sweptOwn && sameJson(afterDefault, []),
       `${s1.status} ${JSON.stringify(s1Body).slice(0, 200)}; have ${JSON.stringify(afterDefault)}`,
     );
@@ -1380,11 +1408,11 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       last.status === 200 && sameJson(afterDelete, [KEEP_DIGEST]),
       `${last.status} ${JSON.stringify(lastBody).slice(0, 200)}; have ${JSON.stringify(afterDelete)}`,
     );
-    const [, emptied] = await report('');
+    const emptied = await walk('');
     ok(
       'a project whose blobs a sweep removed is no longer in view=blobs',
-      Array.isArray(emptied?.projects) && !emptied.projects.some((p) => p?.project === SWEPT),
-      JSON.stringify(emptied).slice(0, 300),
+      emptied.res.status === 200 && !totalsOf(emptied.pages).some((row) => row?.project === SWEPT),
+      JSON.stringify(emptied.body).slice(0, 300),
     );
   });
 

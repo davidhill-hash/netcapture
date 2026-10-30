@@ -167,7 +167,7 @@ because the storage asks to be retried later, and a `409` of a
 
 | Status | Meaning |
 |---|---|
-| `400` | Malformed name, `seq`, `n`, `op`, cursor (`before`, `after`) or body; a required parameter is missing; a blob refused by its checks (see [`op: "blob"`](#op-blob)) |
+| `400` | Malformed name, `seq`, `n`, `op`, cursor (`before`, `after`, `cursor`) or body; a required parameter is missing; a blob refused by its checks (see [`op: "blob"`](#op-blob)) |
 | `401` | Missing or incorrect secret |
 | `404` | No such capture in that project; `finish` for an unknown capture; `n` out of range, of an entry or an event; no chunk at that `seq` |
 | `405` | Method not supported by the route |
@@ -245,7 +245,7 @@ server lists it.
 |---|---|
 | `policy` | A `start` carries the capture's recording settings, which the server keeps with its metadata |
 | `events` | A `chunk` carries page activity as events, which the server keeps by `seq` and serves as `view=events`, `view=event` and the download's `log._events`; index rows carry the fields that join an entry to the events |
-| `blobs` | Large content is stored once per project, by its SHA-256: a client asks which blobs a project lacks (`have`) and uploads each once (`blob`), which the server checks before it stores it; chunks refer to blobs, and a chunk's reply counts the blobs it refers to (`refs`); the HAR download and `view=entry` put a body's content back, `view=blob` serves a blob, and `view=search&blobs=on` searches text blobs; `view=blobs` reports a project's blobs, and a sweep removes those no capture refers to |
+| `blobs` | Large content is stored once per project, by its SHA-256: a client asks which blobs a project lacks (`have`) and uploads each once (`blob`), which the server checks before it stores it; chunks refer to blobs, and a chunk's reply counts the blobs it refers to (`refs`); the HAR download and `view=entry` put a body's content back, `view=blob` serves a blob, and `view=search&blobs=on` searches text blobs; `view=blobs` walks a project's blobs and references a page at a time, and a sweep removes those no capture refers to |
 
 ### `policy`
 
@@ -433,7 +433,8 @@ accepted and stored all the same.
    serves blobs with [`view=blob`](#viewblob) (see [Reads](#reads)).
 7. **Searches text blobs** with [`view=search&blobs=on`](#viewsearch).
 8. **Says which index rows have a body in a blob** ([Index rows](#index-rows)).
-9. **Reports a project's blobs** with [`view=blobs`](#get-apicapturesviewblobs-report-blobs),
+9. **Reports a project's blobs,** a bounded page at a time, with
+   [`view=blobs`](#get-apicapturesviewblobs-report-blobs),
    and **removes those no capture refers to** when a client asks for a
    [sweep](#delete-apicapturesviewblobs-sweep-blobs), never otherwise, and
    never while the project is being written.
@@ -786,51 +787,76 @@ refers to.
 
 With the [`blobs`](#blobs) feature. Removes nothing.
 
-`GET /api/captures?view=blobs&project={project}[&grace={seconds}]` reports
-one project's blobs, and which of them a sweep given the same `grace` would
-remove now:
+A project can hold more blobs and references than one request can read, so
+this view is a walk: a client asks for one page at a time, and follows
+`cursor` until a reply has none. Each page is a bounded amount of work for
+the server, however much the project holds, and it is the client that joins
+what the pages say.
+
+`GET /api/captures?view=blobs&project={project}[&limit={n}][&cursor={cursor}]`
+walks one project, its blobs first and then the references its captures keep:
 
 ```json
 {
   "project": "blog",
-  "blobs": 1212,
-  "bytes": 316041625,
-  "referenced": 1124,
-  "unreferenced": 88,
-  "unreferencedBytes": 42991616,
-  "grace": 86400,
-  "removable": 88,
-  "removableBytes": 42991616
+  "blobs": [
+    { "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "bytes": 1931774, "age": 172845 }
+  ],
+  "refs": [],
+  "cursor": "eyJwcm9qZWN0IjoiYmxvZyIsIndhbGsiOiJibG9icyIsImF0IjpudWxsfQ"
 }
 ```
 
 | Field | Description |
 |---|---|
-| `blobs`, `bytes` | How many blobs the project has, and their stored size |
-| `referenced` | How many of them a capture of the project refers to, by the references the server keeps for each `seq` |
-| `unreferenced`, `unreferencedBytes` | How many no capture refers to, and their stored size |
-| `grace` | The `grace` of the request, in seconds: 86400, a day, when it gives none |
-| `removable`, `removableBytes` | Of the unreferenced, how many were stored more than `grace` seconds ago, which a sweep would remove, and their stored size |
+| `blobs` | Blobs of the project: each one's `digest`, `bytes`, its stored size, which can be compressed ([Storage layout](#storage-layout)), and `age`, how long ago it was stored, in whole seconds |
+| `refs` | Digests that references the project keeps name, the references of the `seq`s of its captures, whether or not the project has those blobs |
+| `cursor` | Where the next page begins. Send it back as it is. The last page has none |
 
-Sizes are of what is stored, which can be compressed ([Storage
-layout](#storage-layout)). `grace` is an integer of 0 or more; anything else
-is `400`, and so is a `project` that is not a valid name.
+- A blob no page's `refs` names is one no capture refers to. Once every page
+  has been read, a client can tell the blobs that are referred to from those
+  that are not, how many and of what size, and with `age` how many a
+  [sweep](#delete-apicapturesviewblobs-sweep-blobs) would remove. A client
+  decides nothing from part of a walk: a page that failed leaves the walk
+  unfinished, and it asks for that page again, with the same `cursor`, or
+  stops.
+- A page can hold blobs or references or neither, and still have a `cursor`.
+  The servers in this repository give every blob before any reference, so
+  that a reference stored while the blobs are listed is in the walk, but a
+  client does not depend on the order, and a digest can come in `refs` more
+  than once.
+- `limit` asks for at most that many blobs, or stored lists of references, in
+  a page. It is an integer of 1 or more, and asks for no more than the
+  server gives anyway: anything else is `400`.
+- A malformed `cursor`, or one a walk of another project gave, is `400`, and
+  so is a `project` that is not a valid name.
+- A walk is no snapshot: what is stored while a client walks can be in it or
+  not, and a blob can be gone by its last page. Only a
+  [sweep](#delete-apicapturesviewblobs-sweep-blobs) needs to know, and it has
+  its own check.
 
-Without `project`, `GET /api/captures?view=blobs` lists every project that
-has at least one blob, ordered by name, a project whose captures are all
-deleted included, which [`view=projects`](#get-apicapturesviewprojects-list-projects)
-does not list:
+**What a page costs.** The servers in this repository list at most 1,000
+blobs in a page, or make one listing of the project's capture objects and
+read at most 200 stored lists of references from it, and at most 2 MB of
+them, or one larger, and on a filesystem read at most 1,000 directories in
+either. The time a page takes therefore does not depend on how many
+references the project keeps; docs/self-hosting.md says what was measured.
+A server stays within such bounds of its own: a page that took more than a
+few seconds would be given up by a client as any other request is. A store
+that limits how fast it can be read is met as a `503` with `Retry-After`, as
+any request meets it, after which a client asks for the same page again.
+
+Without `project`, `GET /api/captures?view=blobs[&limit={n}][&cursor={cursor}]`
+walks every project that has at least one blob, by name, a project whose
+captures are all deleted included, which
+[`view=projects`](#get-apicapturesviewprojects-list-projects) does not list:
 
 ```json
-{ "projects": [{ "project": "blog", "blobs": 1212, "bytes": 316041625 }] }
+{ "projects": [{ "project": "blog", "blobs": 1000, "bytes": 260441625 }], "cursor": "eyJwcm9qZWN0IjpudWxsLCJ3YWxrIjoiYmxvYnMiLCJhdCI6bnVsbH0" }
 ```
 
-Both read every blob's listing, and the report every reference its project
-keeps, so a client asks for them when a person does, not on every page it
-shows. A server sends nothing of a report, or of a sweep, until it has
-read them all, which for a large project can take minutes: a client waits
-for one longer than for other requests (`netcapture gc` waits 330 seconds
-for a server to send something, as the application may run for 300).
+Each row says what that page found of the project: a project with more blobs
+than a page holds has a row in each, and a client adds them up.
 
 ## `DELETE /api/captures?view=blobs`: sweep blobs
 

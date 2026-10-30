@@ -49,7 +49,7 @@ import {
   summariseProjects,
   unpacked,
 } from './shared';
-import type { BlobTotals, CaptureMeta, CaptureStore, HarEntry, ProjectSummary, StoredObject } from './types';
+import type { CaptureMeta, CaptureStore, HarEntry, ListedBlob, ProjectSummary, StoredObject } from './types';
 
 // Every key and listing prefix is built by captureKey() or projectKey(), which
 // refuse a name that is not one. A key is a string here, not a path, but the
@@ -206,6 +206,15 @@ async function objectsUnder(prefix: string): Promise<StoredObject[]> {
   return found;
 }
 
+/** One list() call, failing as writeJson() does. */
+async function listed(options: { prefix: string; cursor?: string; limit: number }) {
+  try {
+    return await list(options);
+  } catch (err) {
+    throw blobFailure(err);
+  }
+}
+
 /** How many blobs one del() removes: as deleteCapture() removes a capture's objects. */
 const DELETE_BATCH = 500;
 
@@ -328,17 +337,42 @@ export const blobStore: CaptureStore = {
     return refsList(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer())), key);
   },
 
-  async blobTotals(): Promise<BlobTotals[]> {
-    const byProject = new Map<string, BlobTotals>();
-    for (const object of await objectsUnder(`${BLOB_ROOT}/`)) {
-      const blob = blobOfKey(object.key);
-      if (!blob) continue;
-      let row = byProject.get(blob.project);
-      if (!row) byProject.set(blob.project, (row = { project: blob.project, blobs: 0, bytes: 0 }));
-      row.blobs += 1;
-      row.bytes += object.size;
+  // One list() call, an advanced operation, the page the service gives.
+  async blobPage(project, cursor, limit) {
+    const prefix = project === null ? `${BLOB_ROOT}/` : `${blobsPrefix(project)}sha256/`;
+    const page = await listed({ prefix, cursor: cursor ?? undefined, limit });
+    const blobs: ListedBlob[] = [];
+    for (const blob of page.blobs) {
+      const found = blobOfKey(blob.pathname);
+      if (found) blobs.push({ ...found, size: blob.size, written: new Date(blob.uploadedAt).getTime() });
     }
-    return [...byProject.values()].sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));
+    return { blobs, cursor: page.hasMore ? (page.cursor ?? null) : null };
+  },
+
+  // One list() call of the project's objects, of which the refs objects are
+  // perhaps a third. It lists a thousand, more than a page reads, which costs
+  // fewer advanced operations than listing as few as it reads, so one
+  // listing can last two pages or more: the cursor is the service's for that
+  // listing, and the last key read from it. That key is looked up, and no
+  // position counted, because a capture deleted between two pages moves
+  // what is listed after it. When it is gone with such a capture the
+  // listing is read from its start again, which reads some refs twice and
+  // never leaves one out. It is listed again for the next page because a
+  // cursor of the service's is all a page can leave behind.
+  async refsPage(project, cursor, limit, maxBytes) {
+    const [at, after] = (cursor ?? '').split('\n');
+    const page = await listed({ prefix: `${projectKey(project)}/`, cursor: at || undefined, limit: 1000 });
+    const refs = page.blobs.filter((blob) => isRefsKey(blob.pathname, project));
+    const keys: string[] = [];
+    let bytes = 0;
+    let next = refs.findIndex((blob) => blob.pathname === after) + 1;
+    for (; next < refs.length; next++) {
+      const { pathname, size } = refs[next]!;
+      if (keys.length && (keys.length === limit || bytes + size > maxBytes)) return { keys, cursor: `${at ?? ''}\n${keys.at(-1)}` };
+      keys.push(pathname);
+      bytes += size;
+    }
+    return { keys, cursor: page.hasMore ? (page.cursor ?? null) : null };
   },
 
   // del() of an object that is not stored succeeds, so the blobs removed

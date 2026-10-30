@@ -42,7 +42,71 @@ import {
   summariseProjects,
   unpacked,
 } from './shared';
-import type { BlobTotals, CaptureMeta, CaptureStore, HarEntry, ProjectSummary, StoredObject } from './types';
+import type { CaptureMeta, CaptureStore, HarEntry, ListedBlob, ProjectSummary, StoredObject } from './types';
+
+/**
+ * How many directories one page of a walk reads at most: it stops there and
+ * goes on from that directory in the next. Directories with nothing to give,
+ * as the captures of a project that keep no refs, would otherwise let a page's
+ * work grow with the project.
+ */
+const WALK_DIRS = 1000;
+
+/** What one walk may still read, and where it stopped when that ran out: the path of the directory it left unread. */
+interface WalkBudget {
+  dirs: number;
+  stopped?: string[];
+}
+
+/**
+ * What the names on each level of a walk must be. A blob's: sha256/<hh>/<hex>.
+ * A refs file's below its project: <id>/refs/<seq>/<hex>.json.
+ */
+const BLOB_LEVELS = [(name: string) => name === 'sha256', (name: string) => /^[0-9a-f]{2}$/.test(name), (name: string) => /^[0-9a-f]{64}$/.test(name)];
+const REFS_LEVELS = [isName, (name: string) => name === 'refs', (name: string) => /^\d{6,}$/.test(name), (name: string) => /^[0-9a-f]{64}\.json$/.test(name)];
+
+/**
+ * The paths of the files below `dir`, each a list of the names that lead to
+ * it, one for each of `levels`, in order by those names, from just after the
+ * path `after`, or from the start of the directory a shorter `after` names.
+ * Only the directories on the way are read, so a page of a walk costs what
+ * it reads and not what comes before it; the order is that of the names, so
+ * that where one page ended is all the next needs. A directory that is not
+ * there is empty; any other failure throws: a file left out of a walk would
+ * let a sweep free what it lists. When `budget` runs out, the walk ends, with
+ * the directory it did not read in `budget.stopped`.
+ */
+async function* walkInOrder(
+  dir: string,
+  levels: ((name: string) => boolean)[],
+  after: string[],
+  budget: WalkBudget,
+  path: string[] = [],
+): AsyncGenerator<string[]> {
+  if (budget.dirs <= 0) {
+    budget.stopped = path;
+    return;
+  }
+  budget.dirs -= 1;
+  let names: string[];
+  try {
+    names = (await readdir(dir)).sort();
+  } catch (err) {
+    if (['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '')) return;
+    throw err;
+  }
+  const [level, ...below] = levels;
+  const [from, ...within] = after;
+  for (const name of names) {
+    if (!level!(name) || (from !== undefined && name < from)) continue;
+    if (!below.length) {
+      if (name !== from) yield [...path, name];
+      continue;
+    }
+    yield* walkInOrder(join(dir, name), below, name === from ? within : [], budget, [...path, name]);
+    if (budget.stopped) return;
+  }
+}
 
 /**
  * Flushes a directory's entries to disk, a rename into it among them. A
@@ -453,27 +517,49 @@ export function createFsStore(rootDir: string): CaptureStore {
       return text === null ? null : refsList(text, key);
     },
 
-    async blobTotals(): Promise<BlobTotals[]> {
-      let projects;
-      try {
-        projects = await readdir(blobRoot, { withFileTypes: true });
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-        throw err;
+    // The cursor is the path of the last blob the page gave, or of the
+    // directory it stopped at.
+    async blobPage(project, cursor, limit) {
+      const top = project === null ? blobRoot : blobsDir(project);
+      const levels = project === null ? [isName, ...BLOB_LEVELS] : BLOB_LEVELS;
+      const budget: WalkBudget = { dirs: WALK_DIRS };
+      const blobs: ListedBlob[] = [];
+      let last = '';
+      for await (const path of walkInOrder(top, levels, cursor ? cursor.split('/') : [], budget)) {
+        const blob = blobOfKey([BLOB_ROOT, ...(project === null ? [] : [project]), ...path].join('/'));
+        if (!blob) continue;
+        if (blobs.length === limit) return { blobs, cursor: last };
+        // Gone since the directory was read: a sweep removed it.
+        const info = await stat(join(top, ...path)).catch((err) => {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw err;
+        });
+        if (!info) continue;
+        blobs.push({ ...blob, size: info.size, written: info.mtimeMs });
+        last = path.join('/');
       }
-      const rows: BlobTotals[] = [];
-      for (const item of projects) {
-        if (!item.isDirectory() || !isName(item.name)) continue;
-        let blobs = 0;
-        let bytes = 0;
-        for (const object of await objectsUnder(join(blobsDir(item.name), 'sha256'))) {
-          if (blobOfKey(object.key)?.project !== item.name) continue;
-          blobs += 1;
-          bytes += object.size;
-        }
-        if (blobs) rows.push({ project: item.name, blobs, bytes });
+      return { blobs, cursor: budget.stopped ? budget.stopped.join('/') : null };
+    },
+
+    async refsPage(project, cursor, limit, maxBytes) {
+      const top = pathOf(projectKey(project));
+      const budget: WalkBudget = { dirs: WALK_DIRS };
+      const keys: string[] = [];
+      let bytes = 0;
+      let last = '';
+      for await (const path of walkInOrder(top, REFS_LEVELS, cursor ? cursor.split('/') : [], budget)) {
+        // Gone since the directory was read: its capture was deleted.
+        const info = await stat(join(top, ...path)).catch((err) => {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw err;
+        });
+        if (!info) continue;
+        if (keys.length && (keys.length === limit || bytes + info.size > maxBytes)) return { keys, cursor: last };
+        keys.push(`${projectKey(project)}/${path.join('/')}`);
+        bytes += info.size;
+        last = path.join('/');
       }
-      return rows.sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));
+      return { keys, cursor: budget.stopped ? budget.stopped.join('/') : null };
     },
 
     async removeBlobs(project, digests) {
