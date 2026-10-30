@@ -16,12 +16,18 @@
 // docs/extension.md gives, on the median call only, and say whether a walk
 // was cut short by what most calls did, since a shared machine can pause
 // any one call for tens of milliseconds or more; the first call and the
-// largest are notes. That the time budget stops a walk at all is checked
-// exactly with a clock that jumps in the snapshot scenario.
+// largest are notes, as is the longest step between two looks at the clock,
+// which says what the budget could not stop. The walk stops by the clock
+// however slow the thread, so its limit slowed does not grow with the
+// slowdown: SNAPSHOT_COST_SLOWDOWN raised on a fast machine shows what a
+// slow runner would. That the time budget stops a walk at all is checked
+// exactly with a clock that jumps, among a long run's rows here and in the
+// snapshot scenario otherwise.
 //
 //   node test/e2e/scenarios/snapshot-cost.mjs
 //
-//   SNAPSHOT_COST_RUNS=<n>   take() calls per page (default 20)
+//   SNAPSHOT_COST_RUNS=<n>       take() calls per page (default 20)
+//   SNAPSHOT_COST_SLOWDOWN=<n>   how many times the CPU is slowed (default 4)
 
 import { writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -30,10 +36,11 @@ import * as h from '../lib/index.mjs';
 
 const PROJECT = 'blog';
 const RUNS = Number(process.env.SNAPSHOT_COST_RUNS) || 20;
-/** The walk's time budget, and how far past it the median walk may go: the clock is read every 500 elements. */
+/** The walk's time budget, and how far past it the median walk may go as is and slowed. */
 const BUDGET_MS = 250;
 const OVER_MS = 60;
-const SLOWDOWN = 4;
+const SLOWED_OVER_MS = 240;
+const SLOWDOWN = Number(process.env.SNAPSHOT_COST_SLOWDOWN) || 4;
 const FILES = ['mask.js', 'page/describe.js', 'page/snapshot.js'];
 
 await h.scenario('snapshot-cost', async (t) => {
@@ -78,7 +85,21 @@ await h.scenario('snapshot-cost', async (t) => {
             args: [count, cacheKey],
             func: async (n, capture) => {
               const S = globalThis.netcaptureSnapshot;
-              const take = (nonce) => S.take({ ignore: [], maskUrl: globalThis.netcaptureMask.maskUrl, mask: true, nonce, cacheKey: capture });
+              /** The longest a walk went without a look at the clock, what no budget could stop. */
+              const steps = [];
+              const take = (nonce) => {
+                let last = performance.now();
+                let step = 0;
+                const clock = () => {
+                  const now = performance.now();
+                  step = Math.max(step, now - last);
+                  last = now;
+                  return now;
+                };
+                const taken = S.take({ ignore: [], maskUrl: globalThis.netcaptureMask.maskUrl, mask: true, nonce, cacheKey: capture, clock });
+                steps.push(step);
+                return taken;
+              };
               S.forget();
               const firstStarted = performance.now();
               const first = take('Nonce0000');
@@ -101,6 +122,7 @@ await h.scenario('snapshot-cost', async (t) => {
               const finished = await S.finish(last);
               const encodeMs = performance.now() - encodeStarted;
               times.sort((a, b) => a - b);
+              steps.sort((a, b) => a - b);
               const at = (q) => times[Math.min(times.length - 1, Math.floor(q * times.length))];
               return {
                 n,
@@ -109,6 +131,7 @@ await h.scenario('snapshot-cost', async (t) => {
                 p50: at(0.5),
                 p95: at(0.95),
                 max: times.at(-1),
+                step: steps[Math.floor(steps.length / 2)],
                 nodes: last.nodes,
                 chars: finished.chars,
                 truncated: last.truncated ?? null,
@@ -140,6 +163,34 @@ await h.scenario('snapshot-cost', async (t) => {
     await pages[name].emulateCPUThrottling(null);
   }
 
+  // A clock that jumps a millisecond a reading runs out among the 19,900 rows of the run, wherever a machine would.
+  const counted = await ext.evaluate(
+    async (id) =>
+      (
+        await chrome.scripting.executeScript({
+          target: { tabId: id },
+          func: () => {
+            const S = globalThis.netcaptureSnapshot;
+            let now = 0;
+            const taken = S.take({ ignore: [], maskUrl: globalThis.netcaptureMask.maskUrl, mask: true, nonce: 'NonceCut', cacheKey: 'cost-cut', limits: { ...S.LIMITS, ms: 120 }, clock: () => (now += 1) });
+            return {
+              rows: ['Order 99<', 'Order 100<'].map((text) => taken.html.includes(text)),
+              truncated: taken.truncated ?? null,
+              said: Number(/ data-nc-collapsed="(\d+)"/.exec(taken.html)?.[1]),
+              comment: Number(/<!-- nc-collapsed: ([\d,]+) more div -->/.exec(taken.html)?.[1].replaceAll(',', '')),
+              closed: taken.html.endsWith('</html>') && / data-nc-truncated="time"/.test(taken.html),
+            };
+          },
+        })
+      )[0]?.result,
+    tabs.appHuge,
+  );
+  t.check(
+    "a budget reached among a long run's rows ends the walk there, its first 100 written: the count is of those it passed, and the document says it was cut",
+    counted.truncated === 'time' && counted.rows[0] && !counted.rows[1] && counted.said > 0 && counted.said < 19_900 && counted.comment === counted.said && counted.closed,
+    JSON.stringify(counted),
+  );
+
   // --- while recording: the snapshots the recorder takes, as the agent measured them --------
   t.section('recording');
   await ext.chooseRecording({ bodies: 'all', cap: null, actions: true, snapshots: true });
@@ -157,20 +208,20 @@ await h.scenario('snapshot-cost', async (t) => {
   await ext.stopCapture();
 
   const chromeVersion = await browser.version();
-  const report = { chrome: chromeVersion, platform: process.platform, arch: process.arch, cpus: os.cpus()[0]?.model, runs: RUNS, elements, alone, slowed4x: slowed, recorded };
+  const report = { chrome: chromeVersion, platform: process.platform, arch: process.arch, cpus: os.cpus()[0]?.model, runs: RUNS, slowdown: SLOWDOWN, elements, alone, slowed, recorded };
   await writeFile(join(t.dir, 'snapshot-cost.json'), JSON.stringify(report, null, 2));
   const ms = (v) => (typeof v === 'number' ? v.toFixed(1) : String(v));
   for (const [label, all] of [['', alone], [` at ${SLOWDOWN}x slowdown`, slowed]]) {
     for (const [name, s] of Object.entries(all)) {
-      t.note(`${name} (${elements[name]} elements)${label}: first ${ms(s.firstMs)} ms, then mean ${ms(s.mean)} ms, median ${ms(s.p50)} ms, p95 ${ms(s.p95)} ms, max ${ms(s.max)} ms; ${s.nodes} elements written, ${s.chars} characters${s.truncated ? `, cut at ${s.truncated}` : ''}, ${s.cut} of ${s.n} calls cut short; ${s.canvases} canvases encoded in ${ms(s.encodeMs)} ms`);
+      t.note(`${name} (${elements[name]} elements)${label}: first ${ms(s.firstMs)} ms, then mean ${ms(s.mean)} ms, median ${ms(s.p50)} ms, p95 ${ms(s.p95)} ms, max ${ms(s.max)} ms; ${s.nodes} elements written, ${s.chars} characters${s.truncated ? `, cut at ${s.truncated}` : ''}, ${s.cut} of ${s.n} calls cut short, longest step between looks at the clock ${ms(s.step)} ms; ${s.canvases} canvases encoded in ${ms(s.encodeMs)} ms`);
     }
   }
   for (const [name, r] of Object.entries(recorded)) t.note(`${name} while recording: ${ms(r.ms)} ms, ${r.nodes} elements, ${r.bytes} bytes${r.truncated ? `, cut at ${r.truncated}` : ''}`);
   t.note(`${chromeVersion}, ${process.platform} ${process.arch}, ${report.cpus}`);
 
   t.check(
-    `the median walk stops within ${OVER_MS} ms of its ${BUDGET_MS} ms as is, and within ${SLOWDOWN} times that slowed ${SLOWDOWN} times`,
-    Object.values(alone).every((s) => s.p50 <= BUDGET_MS + OVER_MS) && Object.values(slowed).every((s) => s.p50 <= BUDGET_MS + SLOWDOWN * OVER_MS),
+    `the median walk stops within ${OVER_MS} ms of its ${BUDGET_MS} ms as is, and within ${SLOWED_OVER_MS} ms of it slowed ${SLOWDOWN} times`,
+    Object.values(alone).every((s) => s.p50 <= BUDGET_MS + OVER_MS) && Object.values(slowed).every((s) => s.p50 <= BUDGET_MS + SLOWED_OVER_MS),
     Object.entries(alone)
       .map(([name, s]) => `${name} median/max ${ms(s.p50)}/${ms(s.max)}, slowed ${ms(slowed[name].p50)}/${ms(slowed[name].max)}`)
       .join('; '),
@@ -189,7 +240,7 @@ await h.scenario('snapshot-cost', async (t) => {
   );
   t.check(
     'the recorder took a snapshot of each page while recording, each within the budget as the agent measured it',
-    Object.values(recorded).every((r) => typeof r.ms === 'number' && r.ms <= BUDGET_MS + OVER_MS * SLOWDOWN),
+    Object.values(recorded).every((r) => typeof r.ms === 'number' && r.ms <= BUDGET_MS + SLOWED_OVER_MS),
     JSON.stringify(recorded),
   );
   t.check('the worker logged no failure', ext.warnings().length === 0, ext.warnings().join(' | ') || 'none');

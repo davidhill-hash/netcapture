@@ -938,42 +938,72 @@ so its time is what the page cannot use meanwhile. It is bounded by its
 budgets: 100,000 elements, 8 million characters (fewer when one upload to
 the server carries less, as on Vercel, where the worker then cuts a document
 still too large where one upload ends) and 250 ms, the clock read
-every 500 elements and after each stylesheet read from its rules, past
-which it stops, closes what is open and says so. A stylesheet written as a
+every 32 nodes passed, before each form field, and every 32 rules of a
+stylesheet read from its rules, past which it stops, closes what is open
+and says so: a stylesheet is cut among its rules, and a run's count ends
+where the walk did. A stylesheet written as a
 part of its own counts toward the characters, and one text, attribute,
 field's value or stylesheet longer than the characters left, as a large
 JSON response Chrome shows in one `<pre>`, is cut where they end, never
 read or escaped whole. Past a long run's first 100
-rows, items or options, the rest are counted, not walked, and a stylesheet
-the capture's agent wrote before, unchanged, is not read again. Canvases
+rows, items or options, the rest are counted as the walk passes them, not
+walked, and a stylesheet
+the capture's agent wrote before, unchanged, is not read again. Nothing
+reads the whole page ahead of the walk, which is what keeps its cost from
+growing with the page past the budget: what Never describe keeps out is
+tested on each element the walk reaches, and a tree's labels are found once,
+not through each field's own list, which walks the whole tree for each
+field whenever the DOM has changed. Canvases
 are encoded after the walk, asynchronously. The `snapshot-cost` browser
 test ([test/e2e/README.md](../test/e2e/README.md)) times `take()` in the
 agent's world, a first call of a capture and 20 after it, as is and with
 the page's main thread slowed four times, `finish()`, which encodes the
 canvases, and the snapshots the agent takes while recording, as it
 measures them itself. On an Apple A18 Pro with Chrome 156 on macOS, over
-two runs on 2026-10-29, the ranges of the two:
+three runs on 2026-10-30, the ranges of the three:
 
 | Page | Elements | Written | First call | Then: median, 95th percentile, largest | Slowed 4x: median, largest | While recording |
 |---|---|---|---|---|---|---|
-| A server-rendered admin table of 500 posts (`/admin/posts`) | 10,026 | 2,026 elements, 65 KB | 39 to 50 ms | 6.5 to 7.4 ms, 16 to 17 ms, 17 ms | 21 to 25 ms, 44 ms | 8 to 19 ms |
-| A client-rendered app of 2,000 cards with shadow DOM (`/app`) | 22,010 | 1,410 elements, 44 KB | 33 to 39 ms | 6.4 to 9.2 ms, 13 to 16 ms, 16 ms | 23 to 28 ms, 31 ms | 13 to 17 ms |
-| The same app with 20,000 cards | 220,010 | 1,410 elements, 44 KB | 79 to 87 ms | 24 to 25 ms, 34 to 39 ms, 39 ms | 80 to 84 ms, 93 ms | 41 to 60 ms |
-| A table of 3,000 rows that changes every animation frame (`/outline/storm`) | 21,017 | 717 elements, 14 KB | 19 to 24 ms | 3.2 to 4.1 ms, 7 ms, 7 ms | 3 ms, 12 ms | 4 to 6 ms |
-| The storm's rows as bare nested elements, which no long run collapses | 36,011 | 36,011 elements, 530 KB | 125 to 131 ms | 103 to 106 ms, 124 to 145 ms, 145 ms | 255 to 256 ms, 281 ms, cut at 250 ms | 106 to 124 ms |
-| The snapshot cases page, with its 7 frames, its linked, inline and adopted stylesheets, one of 34 KB, and canvases (`/snapshot/cases`) | 982 | 436 elements, 13 KB | 57 to 75 ms | 2.1 to 2.2 ms, 4 to 5 ms, 5 ms | 6 ms, 10 ms | 3 to 9 ms |
+| A server-rendered admin table of 500 posts (`/admin/posts`) | 10,026 | 2,026 elements, 65 KB | 23 to 42 ms | 6.7 to 9.6 ms, 9 to 17 ms, 17 ms | 22 to 25 ms, 34 ms | 10 to 13 ms |
+| A client-rendered app of 2,000 cards with shadow DOM (`/app`) | 22,010 | 1,410 elements, 44 KB | 23 to 48 ms | 5.4 to 8.1 ms, 8 to 13 ms, 13 ms | 21 to 26 ms, 31 ms | 12 to 13 ms |
+| The same app with 20,000 cards | 220,010 | 1,410 elements, 44 KB | 36 to 98 ms | 17 to 24 ms, 26 to 33 ms, 33 ms | 72 to 95 ms, 104 ms | 25 to 36 ms |
+| A table of 3,000 rows that changes every animation frame (`/outline/storm`) | 21,017 | 717 elements, 14 KB | 15 to 21 ms | 2.2 to 2.6 ms, 4 to 5 ms, 5 ms | 7.6 to 11 ms, 19 ms | 2.7 to 3.3 ms |
+| The storm's rows as bare nested elements, which no long run collapses | 36,011 | 36,011 elements, 530 KB | 134 to 150 ms | 106 to 132 ms, 127 to 158 ms, 158 ms | 254 ms, 258 ms, cut at 250 ms | 107 to 155 ms |
+| The snapshot cases page, with its 7 frames, its linked, inline and adopted stylesheets, one of 34 KB, and canvases (`/snapshot/cases`) | 986 | 440 elements, 13 KB | 30 to 40 ms | 1.7 to 2.2 ms, 4 to 6 ms, 6 ms | 3 to 7 ms, 18 ms | 4 to 7 ms |
 
 A page with long runs is snapshotted in a few milliseconds whatever its
-size, but for the 20,000 cards, where reading the role of each card to
-count the run takes most of the time. The first call of a capture costs
-more: it reads every stylesheet from its rules (the cases page's 600-rule
-sheet is most of its 57 to 75 ms) and makes Chrome bring its styles up to
-date; the sheet cache spares the next ones. A page of nested elements with
-no structure is walked whole, about 3 ms a thousand elements, and with the
-main thread slowed four times reaches the time budget and is cut short, as
-designed. Encoding the cases page's canvas took 4 to 6 ms, 10 to 13 ms
-slowed, after the walk. The test fails if the median walk goes more than
-60 ms past its 250 ms, or 240 ms slowed four times, if the 20,000 cards
+size, but for the 20,000 cards, where passing the cards to count their run
+and the two queries below take most of the time. The first call of a
+capture costs 15 to 30 ms more on any page, as the serializer runs cold;
+it also reads every stylesheet from its rules, about 4 µs a rule, and makes
+Chrome bring its styles up to date, which the sheet cache spares the next
+ones. A page of nested elements with no structure is walked whole, about 3
+ms a thousand elements, and with the main thread slowed four times reaches
+the time budget and is cut short, as designed. Encoding the cases page's
+canvas took 2 to 6 ms, 3 to 33 ms slowed, after the walk. Slowed 36 times,
+which on this machine is about what four times is on a GitHub runner (an
+AMD EPYC 9V74), no page's median walk went past 275 ms, however large the
+page, each cut short where it reached the budget.
+
+What no look at the clock can stop is one call into Chrome, and three can
+take time with the size of the page, each once a walk. The query for a
+document's labels, as its first field is read, and the query for the
+password fields the walk did not reach, after it and only while the time
+lasts, take about 2.4 ms each on the 220,010 elements. On that page the
+first of them is the longest step between two looks at the clock, which
+the test prints: 3 to 5 ms as is, 13 to 19 ms slowed four times, 105 to
+200 ms slowed 36 times. And the first scroll position read makes Chrome
+bring style and layout up to date. On a page that has rendered since it
+last changed, that is nothing; right after a change to the style of the
+root of the 220,010 elements it is 100 to 160 ms, and 4 to 5 seconds
+slowed 36 times. The page owes that work to its next frame, and the walk
+counts it, so when it takes the whole budget the walk stops at its next
+look, having written little.
+
+The test fails if the median walk goes more than 60 ms past its 250 ms, or
+240 ms slowed, however many times (`SNAPSHOT_COST_SLOWDOWN`, four by
+default), if a clock that jumps runs out among the 20,000 cards and the
+walk does not stop there, if the 20,000 cards
 are written as more than twice the 2,000, if most walks of them or of the
 admin table are cut short, or if a snapshot the agent took while
 recording took more than its budget allows. It judges by the median and

@@ -723,8 +723,9 @@ project uses [Semantic Versioning](https://semver.org/).
   "server"}`, on one without it or with uploading off, and the popup says
   so. The popup counts them while recording. The `snapshot-cost` browser
   test measures the walk on the fixture site's large pages, which
-  docs/extension.md gives: a few milliseconds on pages with structure, 24
-  ms for 20,000 cards, about 3 ms a thousand bare elements.
+  docs/extension.md gives: a few milliseconds on pages with structure, 17
+  to 24 ms for 20,000 cards, about 3 ms a thousand bare elements, and the
+  walk stops within one step of its 250 ms however large the page.
 - **Screenshots**, a switch beside Page snapshots: after each snapshot of a
   tab's top frame, or with snapshots off after each of its outlines, and
   once for Snapshot now and once for Stop, a
