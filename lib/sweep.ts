@@ -38,11 +38,11 @@
 // since the sweep began, so the walk, which came after the mark, saw every
 // refs file there is: refs are written once, and before their chunk. The
 // check is one read, however large the project is, and a removal takes at
-// most SWEEP_BATCH blobs, so that the time in which a write
-// goes unseen, from the check to the last removal, stays that of one batch. A
-// second sweep's mark replaces the first's, and that sweep stops, as for a
-// write. Nothing but a sweep looks at a mark, and a client that stops part-way
-// leaves one that the next write removes: it needs no expiry.
+// most SWEEP_BATCH blobs, so that the time in which a write goes unseen, from
+// the check to the last removal, stays that of one batch. A second sweep's
+// mark replaces the first's, and that sweep stops, as for a write. Nothing but
+// a sweep looks at a mark, and a client that stops part-way leaves one that
+// the next write removes: it needs no expiry.
 //
 // An operation already under way when the mark is stored has made its first
 // removal, of no mark, and what it stores can land behind the walk. Its second
