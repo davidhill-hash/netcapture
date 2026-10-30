@@ -138,11 +138,17 @@ export class AssetsMap {
     this.pages = new Map();
   }
 
-  /** Keep what `entry` says of an asset, filed under its page; returns { url, item } for the store to keep too, or null. */
-  note(entry) {
+  /** What the map takes of `entry`, nothing of it kept yet: { url, item }, for the store to keep with the entry, or null. */
+  adds(entry) {
     const found = assetOf(entry);
     if (!found) return null;
-    if (!this.urls.has(found.url) && this.urls.size >= this.limits.urls) return null;
+    return this.urls.has(found.url) || this.urls.size < this.limits.urls ? found : null;
+  }
+
+  /** Keep what `entry`, now stored, says of an asset, filed under its page; returns { url, item }, or null. */
+  note(entry) {
+    const found = this.adds(entry);
+    if (!found) return null;
     this.urls.set(found.url, found.item);
     // A redirect's hop too: a URL only a stylesheet names, as an @import or
     // a font, is in the snapshot's map only through its page's list, by the
@@ -895,13 +901,16 @@ export class SnapshotRecorder {
     if (this.closed || !this.stillAt(tabId, document)) return null;
     if (bytesOf({ id: `${this.page.boot}.${this.page.counter + 1}`, ...fields }) > SNAPSHOT_MAX_BYTES) return this.skipped(tabId, want, 'too-large');
     if (this.counts.snapshots >= this.limits.perCapture) return this.capped(tabId, tab, want);
-    const event = this.page.emit(fields, stitched.blobs);
+    // The agents' sheet caches name the parts by their digests once they are
+    // stored: a later snapshot then refers to them and sends none. One whose
+    // write failed left nothing to name, and the agents send its sheets again.
+    const event = this.page.emit(fields, stitched.blobs, () => {
+      for (const frame of chosen) this.deps.done(tabId, frame, nonce, stitched.digests);
+    });
     if (!event) return null;
     if (want.reason === 'stop') this.stopped.add(tabId);
     this.counts.snapshots += 1;
     if (truncated) tab.cut += 1;
-    // The agents' sheet caches name the parts stored by their digests from now on.
-    for (const frame of chosen) this.deps.done(tabId, frame, nonce, stitched.digests);
     if (this.screenshots) await this.shot(tabId, { reason: want.reason, of: want.of, visible: topReport?.visible !== false && want.visible !== false, at: want.at });
     return event;
   }

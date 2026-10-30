@@ -5095,6 +5095,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     const sentOps = ops(captureId, from);
     const chunk = chunks(captureId).filter((c) => c.entries.length).at(-1);
     const rowsAfter = await store.blobRows(captureId, digests);
+    const payloadsAfter = await Promise.all(digests.map((digest) => store.blobPayload(captureId, digest)));
     const kept = server.blobs.get('blog');
     const stored = await store.localBlobBytes();
     const after = await send({ type: 'status' });
@@ -5129,7 +5130,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
       assert.deepEqual(chunk.entries.map((e) => contentOf(e)._blob?.digest ?? contentOf(e).text), [digests[0], digests[0], digests[1], digests[2], SMALL]);
     });
     check('once the chunk is acknowledged, this browser keeps no payload of them, only that the server has them', () => {
-      assert.deepEqual(rowsAfter.map((r) => [r.state, r.blob, r.uses]), [['present', null, 0], ['present', null, 0], ['present', null, 0]]);
+      assert.deepEqual(rowsAfter.map((r, i) => [r.state, r.size, payloadsAfter[i], r.uses]), [['present', 0, null, 0], ['present', 0, null, 0], ['present', 0, null, 0]]);
       assert.equal(stored, 0);
       assert.deepEqual(after.blobs, { blobs: 0, bytes: 0 });
     });
@@ -5191,6 +5192,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     server.refuseBlob = null;
     const chunk = chunks(captureId).filter((c) => c.entries.length).at(-1);
     const local = await store.blobRows(captureId, [sha256(Buffer.from(refusedText)), sha256(Buffer.from(OTHER))]);
+    const localPayloads = await Promise.all(local.map((r) => r && store.blobPayload(captureId, r.digest)));
     await stopAndDrain();
     check("a body whose blob the server refuses is left out of its entry, blob-rejected, or too large for the server after a 413, and the chunk goes", () => {
       assert.deepEqual(chunk.entries.map((e) => contentOf(e)), [
@@ -5200,9 +5202,9 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
       // Nothing refers to them any more: their payloads are let go, and
       // what the server said of them is kept, for the capture's later
       // entries that refer to them again.
-      assert.deepEqual(local.map((r) => [r?.state, r?.reason, r?.blob, r?.uses]), [
-        ['rejected', 'blob-rejected', null, 0],
-        ['rejected', 'too-large-for-server', null, 0],
+      assert.deepEqual(local.map((r, i) => [r?.state, r?.reason, r?.size, localPayloads[i], r?.uses]), [
+        ['rejected', 'blob-rejected', 0, null, 0],
+        ['rejected', 'too-large-for-server', 0, null, 0],
       ]);
     });
   }
@@ -5446,6 +5448,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
       await respond(captureId, first);
       await send({ type: 'flush' });
       const [committed] = await store.blobRows(captureId, [sha256(Buffer.from(bytes))]);
+      const committedPayload = await store.blobPayload(captureId, sha256(Buffer.from(bytes)));
       server.up = false;
       await respond(captureId, later);
       await send({ type: 'stop' });
@@ -5463,7 +5466,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
         .findLast((e) => e.request.url === later.url);
       const asSaved = har.log?.entries.find((e) => e.request.url === later.url);
       const got = (e) => (e ? [contentOf(e).text === later.body, contentOf(e).text?.length ?? null, contentOf(e).encoding ?? null] : null);
-      seen.push({ label, committed: [committed?.state, Boolean(committed?.blob)], saved: har.error ?? got(asSaved), inline: got(sent) });
+      seen.push({ label, committed: [committed?.state, Boolean(committed?.size || committedPayload)], saved: har.error ?? got(asSaved), inline: got(sent) });
     }
     const wanted = orders.map(([label, , , later]) => ({ label, committed: ['present', false], saved: [true, later.body.length, later.base64 ? 'base64' : null], inline: [true, later.body.length, later.base64 ? 'base64' : null] }));
     check('a body of the other encoding that gives a committed blob its payload back is saved and sent inline as it was recorded', () => {
@@ -5485,6 +5488,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     await respond(captureId, { url: 'https://blog.example.com/api/report.json', body: REPORT });
     await send({ type: 'flush' });
     const [committed] = await store.blobRows(captureId, [digest]);
+    const committedPayload = await store.blobPayload(captureId, digest);
     const from = server.posts.length;
     await respond(captureId, { url: 'https://blog.example.com/download/report.json', body: Buffer.from(REPORT).toString('base64'), mime: 'application/octet-stream', base64: true });
     const [queued] = await queuedEntries(captureId);
@@ -5493,7 +5497,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     const sent = server.posts.slice(from).filter((p) => p.captureId === captureId);
     const carried = sent.flatMap((p) => p.entries ?? []).find((e) => e.request.url.endsWith('/download/report.json'));
     check('on a server of 4,000,000 bytes, a download of a file uploaded as text refers to its blob, whose op in base64 would not fit', () => {
-      assert.deepEqual([committed?.state, Boolean(committed?.blob)], ['present', false]);
+      assert.deepEqual([committed?.state, Boolean(committed?.size || committedPayload)], ['present', false]);
       assert.deepEqual(contentOf(queued), { size: Buffer.byteLength(REPORT), mimeType: 'application/octet-stream', encoding: 'base64', _blob: { digest, bytes: Buffer.byteLength(REPORT) } });
       assert.deepEqual(contentOf(carried)?._blob, { digest, bytes: Buffer.byteLength(REPORT) });
       assert.deepEqual(sent.map((p) => p.op), ['chunk', 'finish']);
@@ -5833,6 +5837,38 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
   }
 
   {
+    // The blob a body made cannot be written, on any try of its write, as
+    // when Chrome fails to write it (DataError "Failed to write blobs"):
+    // the entry is queued all the same, that body left out and marked
+    // 'write-failed', so that its request is recorded, and the popup counts
+    // the body as not kept. The body after it is filed as a blob as before.
+    const holdsBlob = (value) => value instanceof Blob || (value !== null && typeof value === 'object' && Object.values(value).some(holdsBlob));
+    const OTHER_BIG = JSON.stringify({ other: 'o'.repeat(100_000) });
+    const { captureId } = await send({ type: 'start', label: 'blobs-write-failed', project: 'blog' });
+    for (let i = 0; i < (store.WRITE_ATTEMPTS ?? 1); i++) idb.abort((ops) => ops.some(([, op, , value]) => op === 'put' && holdsBlob(value)));
+    const first = await respond(captureId, { url: 'https://blog.example.com/api/unwritable', body: BIG }).then(() => null, (err) => err);
+    await respond(captureId, { url: 'https://blog.example.com/api/after', body: OTHER_BIG });
+    const local = await queuedEntries(captureId);
+    const rows = await store.blobRows(captureId, [sha256(Buffer.from(BIG)), sha256(Buffer.from(OTHER_BIG))]);
+    const status = await send({ type: 'status' });
+    await stopAndDrain();
+    check("a body whose blob cannot be written is left out of its entry, marked 'write-failed', and its request recorded", () => {
+      assert.equal(first, null, String(first));
+      assert.deepEqual(
+        local.map((e) => [e.request.url, contentOf(e)]),
+        [
+          ['https://blog.example.com/api/unwritable', { size: Buffer.byteLength(BIG), mimeType: 'application/json', _bodySkipped: 'write-failed' }],
+          ['https://blog.example.com/api/after', { size: Buffer.byteLength(OTHER_BIG), mimeType: 'application/json', _blob: { digest: sha256(Buffer.from(OTHER_BIG)), bytes: Buffer.byteLength(OTHER_BIG) } }],
+        ],
+      );
+      assert.deepEqual(rows.map((r) => r?.uses), [undefined, 1]);
+    });
+    check('and the popup counts it as a body not kept, with what failed it', () => {
+      assert.deepEqual(status.notKept, { entries: 0, bodies: 1, pages: 0, events: 0, error: 'DataError: Failed to write blobs (Error)' });
+    });
+  }
+
+  {
     // A server without the feature: bodies inline, as before, and no op of it.
     server.features = ['policy', 'events'];
     const { captureId, policy } = await send({ type: 'start', label: 'no-blobs', project: 'blog' });
@@ -5855,12 +5891,16 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
 
 // --- a write that fails ------------------------------------------------------
 {
-  // An IndexedDB write that fails, as when the disk is full: the entry it
-  // was for is lost, and those after it are stored all the same. The writes
-  // go one after another on a chain, and one that failed used to fail every
-  // write after it, unseen, for the rest of the capture.
+  // An IndexedDB write that fails, as when the disk is full for a moment:
+  // it is tried again, and the entry it was for kept. One that fails on
+  // every try loses its entry, which the popup counts, and those after it
+  // are stored all the same. The writes go one after another on a chain,
+  // and one that failed used to fail every write after it, unseen, for the
+  // rest of the capture.
   const { captureId } = await send({ type: 'start', label: 'write-fails', project: 'acme-shop' });
   const get = (id) => {
+    // Its body, empty, is handed over, so that the entry is filed at once.
+    bodies[id] = '';
     listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
       requestId: id,
       wallTime: 1_762_000_000,
@@ -5871,16 +5911,62 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 204, mimeType: 'text/plain', headers: {} } });
     listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 0 });
   };
-  idb.fail((name, method) => name === 'entries' && method === 'add');
+  const settled = async (cond) => {
+    for (const deadline = Date.now() + 5000; !(await cond()) && Date.now() < deadline; ) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  const adding = (name, method) => name === 'entries' && method === 'add';
+  idb.fail(adding);
   get('write-fails-1');
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await settled(async () => (await queuedFor(captureId)) === 1);
+  for (let i = 0; i < (store.WRITE_ATTEMPTS ?? 1); i++) idb.fail(adding);
   get('write-fails-2');
+  await settled(async () => (await send({ type: 'status' })).notKept?.entries === 1);
   get('write-fails-3');
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await settled(async () => (await queuedFor(captureId)) >= 2);
+  const status = await send({ type: 'status' });
   await stopAndDrain();
   const sent = chunks(captureId).flatMap((c) => c.entries.map((e) => e.request.url));
-  check('an IndexedDB write that fails loses its entry only: the entries after it are stored, and uploaded', () =>
-    assert.deepEqual(sent, ['https://example.com/write-fails-2', 'https://example.com/write-fails-3']));
+  check('an IndexedDB write that fails is tried again, and its entry kept', () => assert.ok(sent.includes('https://example.com/write-fails-1'), JSON.stringify(sent)));
+  check('one that fails on every try loses its entry only, which the popup counts: the entries after it are stored, and uploaded', () => {
+    assert.deepEqual(sent, ['https://example.com/write-fails-1', 'https://example.com/write-fails-3']);
+    assert.deepEqual(status.notKept, { entries: 1, bodies: 0, pages: 0, events: 0, error: 'Error: QuotaExceededError: the disk is full' });
+  });
+}
+
+{
+  // A page and an event whose writes fail on every try are counted as not
+  // kept, as an entry is, and what is recorded after them is kept.
+  server.features = ['policy', 'events'];
+  storage.record = ACTIONS;
+  const T = { tabId: 7 };
+  const { captureId } = await send({ type: 'start', label: 'write-fails-page', project: 'blog' });
+  await eventSeen(captureId, (e) => e.kind === 'session', 'the session');
+  const settled = async (cond) => {
+    for (const deadline = Date.now() + 5000; !(await cond()) && Date.now() < deadline; ) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  for (let i = 0; i < (store.WRITE_ATTEMPTS ?? 1); i++) idb.fail((name, method) => name === 'events' && method === 'add');
+  await send({ type: 'mark', text: 'not kept', windowId: 1 });
+  await settled(async () => (await send({ type: 'status' })).notKept?.events === 1);
+  for (let i = 0; i < (store.WRITE_ATTEMPTS ?? 1); i++) idb.fail((name, method) => name === 'pages' && method === 'add');
+  listeners.debuggerEvent(T, 'Network.requestWillBeSent', {
+    requestId: 'WF-NAV', loaderId: 'WF-NAV', frameId: 'F7', wallTime: 1_789_000_300, timestamp: 90, type: 'Document',
+    request: { url: 'https://example.com/unkept', method: 'GET', headers: {} },
+  });
+  listeners.debuggerEvent(T, 'Page.frameNavigated', { frame: { id: 'F7', loaderId: 'WF-NAV', url: 'https://example.com/unkept' }, type: 'Navigation' });
+  await settled(async () => (await send({ type: 'status' })).notKept?.pages === 1);
+  await send({ type: 'mark', text: 'kept', windowId: 1 });
+  await eventSeen(captureId, (e) => e.kind === 'mark' && e.text === 'kept', 'the mark after');
+  const status = await send({ type: 'status' });
+  await stopAndDrain();
+  const marks = sentEvents(captureId).filter((e) => e.kind === 'mark').map((e) => e.text);
+  const pages = chunks(captureId).flatMap((c) => c.pages ?? []).map((p) => p.title);
+  check('a page and an event whose writes fail on every try are counted as not kept, and what follows them is kept', () => {
+    assert.deepEqual(status.notKept, { entries: 0, bodies: 0, pages: 1, events: 1, error: 'Error: QuotaExceededError: the disk is full' });
+    assert.deepEqual(marks, ['kept']);
+    assert.equal(pages.includes('https://example.com/unkept'), false, JSON.stringify(pages));
+  });
+  storage.record = null;
+  server.features = null;
 }
 
 // --- page titles ------------------------------------------------------------
@@ -6096,6 +6182,79 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     assert.deepEqual(top.policy, { actions: false, outlines: false, snapshots: true, maskCredentials: true });
     assert.equal(snapshot.reason, 'load');
     assert.ok(!kinds.includes('click') && kinds.includes('session') && kinds.includes('snapshot'), kinds.join(','));
+  });
+  frameAnswers.reports = (tabId) => [{ frameId: 0, result: { path: [], ignored: [] } }];
+  storage.record = null;
+  server.features = null;
+}
+{
+  // What cannot be written, on any try of its write. A stylesheet whose
+  // blob is not kept is left out of its entry, and the assets map does not
+  // name it, so that no snapshot does. A snapshot whose blobs are not kept
+  // has no version without them: it is lost whole, counted, and its agents
+  // are not told of its parts, which they then send again.
+  const { referencesOf } = await import('../blobs.js');
+  storage.record = { ...ACTIONS, actions: false, snapshots: true };
+  server.features = ['policy', 'events', 'blobs'];
+  const css = '.lost { color: teal; }';
+  let walks = 0;
+  frameAnswers.reports = (tabId, injection) => {
+    if (injection.func.name === 'surveyFrame') return [{ frameId: 0, documentId: 'DOCW', result: { path: [], url: 'https://example.com/', top: true, visible: true, children: [] } }];
+    if (injection.func.name === 'serializeFrame') {
+      const [{ nonce }] = injection.args;
+      walks += 1;
+      const part = `nc-part:${nonce}:0`;
+      return [{ frameId: 0, documentId: 'DOCW', result: { results: [{ path: [], html: `<!DOCTYPE html><p>walk ${walks}</p><link rel="stylesheet" href="../b/${part}.css">`, url: 'https://example.com/', nodes: 2, urls: ['https://example.com/site.css'], parts: [{ part, mimeType: 'text/css', text: `.walk-${walks} { color: red; }` }], reused: [] }] } }];
+    }
+    return [{ frameId: 0, result: { path: [], ignored: [] } }];
+  };
+  const holdsBlob = (value) => value instanceof Blob || (value !== null && typeof value === 'object' && Object.values(value).some(holdsBlob));
+  const settled = async (cond, what) => {
+    for (const deadline = Date.now() + 5000; !(await cond()); await new Promise((resolve) => setTimeout(resolve, 5))) {
+      if (Date.now() > deadline) throw new Error(`${what} did not happen within 5 s`);
+    }
+  };
+  const { captureId } = await send({ type: 'start', label: 'snapshots-not-kept', project: 'blog' });
+  await helloFrom(contentScript());
+  const port = await agentPortFrom(contentScript());
+  for (let i = 0; i < store.WRITE_ATTEMPTS; i++) idb.abort((ops) => ops.some(([name]) => name === 'assets') && ops.some(([, op, , value]) => op === 'put' && holdsBlob(value)));
+  bodies['css-lost'] = css;
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', { requestId: 'css-lost', loaderId: 'L1', wallTime: 1_762_000_000, timestamp: 2000, type: 'Stylesheet', request: { url: 'https://example.com/site.css', method: 'GET', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: 'css-lost', type: 'Stylesheet', response: { status: 200, mimeType: 'text/css', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'css-lost', timestamp: 2000.1, encodedDataLength: css.length });
+  await settled(async () => (await send({ type: 'status' })).notKept?.bodies === 1, 'the stylesheet counted as a body not kept');
+  const assetsAfter = await store.assetRows(captureId);
+  const doneBefore = scriptCalls.filter((q) => q.func === 'snapDoneIn').length;
+  port.post({ t: 'snap', item: { at: Date.now(), url: 'https://example.com/', reason: 'load', visible: true } });
+  const stored = await eventSeen(captureId, (e) => e.kind === 'snapshot' && e.reason === 'load', 'the snapshot that names no stylesheet');
+  await until(() => scriptCalls.filter((q) => q.func === 'snapDoneIn').length > doneBefore, 'its agent told of its parts');
+  const doneStored = scriptCalls.filter((q) => q.func === 'snapDoneIn').length;
+  // Snapshot now's: its blobs and its event fail together.
+  for (let i = 0; i < store.WRITE_ATTEMPTS; i++) idb.abort((ops) => ops.some(([name]) => name === 'events') && ops.some(([, op, , value]) => op === 'put' && holdsBlob(value)));
+  await send({ type: 'snapshot', text: 'lost', windowId: 1 });
+  await settled(async () => (await send({ type: 'status' })).notKept?.events === 1, 'the snapshot counted as an event not kept');
+  const eventsAfter = (await store.readAll(captureId, ['events'])).events;
+  const blobsAfter = (await store.blobRows(captureId, [sha256(Buffer.from(`.walk-${walks} { color: red; }`))]))[0];
+  const status = await send({ type: 'status' });
+  const doneLost = scriptCalls.filter((q) => q.func === 'snapDoneIn').length;
+  await stopAndDrain();
+  const sent = sentEvents(captureId).filter((e) => e.kind === 'snapshot');
+  const held = server.blobs.get('blog');
+  const [entryKept] = chunks(captureId).flatMap((c) => c.entries ?? []);
+  check("a stylesheet whose blob cannot be written is left out of its entry, and the assets map does not name it", () => {
+    assert.equal(entryKept.response.content._bodySkipped, 'write-failed');
+    assert.deepEqual(assetsAfter, []);
+    assert.deepEqual([stored.missing, stored.detail.resources], [1, []]);
+  });
+  check('a snapshot whose blobs cannot be written is counted as an event not kept, and leaves no event and no blob', () => {
+    assert.deepEqual([status.notKept.entries, status.notKept.bodies, status.notKept.pages, status.notKept.events], [0, 1, 0, 1]);
+    assert.ok(!eventsAfter.some((e) => e.reason === 'manual'), JSON.stringify(eventsAfter.map((e) => [e.kind, e.reason])));
+    assert.equal(blobsAfter, undefined);
+  });
+  check('its agents are not told of its parts, as they are of a snapshot stored', () => assert.equal(doneLost, doneStored));
+  check('and the snapshots stored after it have every blob they name', () => {
+    assert.ok(sent.some((e) => e.reason === 'stop') && !sent.some((e) => e.reason === 'manual'), JSON.stringify(sent.map((e) => e.reason)));
+    for (const event of sent) for (const digest of referencesOf([], [event])) assert.ok(held.has(digest), digest);
   });
   frameAnswers.reports = (tabId) => [{ frameId: 0, result: { path: [], ignored: [] } }];
   storage.record = null;

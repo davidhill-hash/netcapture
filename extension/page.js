@@ -578,7 +578,7 @@ export class PageRecorder {
    * @param {(tabId: number) => Promise<{url: string, title: string}|null>} [opts.tabInfo]  chrome.tabs.get
    * @param {(target: object, method: string, params?: object) => Promise<any>} [opts.send]
    *        a DevTools command, with a time limit
-   * @param {(event: object, blobs: object[]) => void} opts.onEvent  an event recorded, with the blobs its detail refers to
+   * @param {(event: object, blobs: object[], stored: ?function) => void} opts.onEvent  an event recorded, with the blobs its detail refers to, and what to call once they are stored
    * @param {() => Promise<void>|null} [opts.synced]
    *        settled once the page agents have handed over every value they
    *        sent before it was asked for, or null when there is none to wait
@@ -686,16 +686,16 @@ export class PageRecorder {
    * Record an event: give it an id, leave out what is empty, fit its row.
    * One of the Actions stream's kinds is not recorded with Actions off.
    * `blobs` are those its detail refers to, as a snapshot's are, which are
-   * stored with it.
+   * stored with it, and `stored` is called once it and they are.
    */
-  emit(fields, blobs = []) {
+  emit(fields, blobs = [], stored = null) {
     if (this.closed || (!this.actions && ACTION_KINDS.has(fields.kind))) return null;
     const event = compact({ id: `${this.boot}.${++this.counter}`, ...fields });
     fitRow(event);
     this.stats.events += 1;
     // The navigation a tab's load and route outlines follow.
     if (event.kind === 'navigate' && event.tab != null) this.tab(event.tab).navigated = event.id;
-    this.onEvent(event, blobs);
+    this.onEvent(event, blobs, stored);
     return event;
   }
 

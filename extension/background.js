@@ -164,6 +164,13 @@ const EMPTY_STATE = {
    * lastError, which the drain's uploads set and clear.
    */
   detachError: null,
+  /**
+   * What the capture could not keep in this browser, even after its writes
+   * were tried again: { entries, bodies, pages, events, error }, how many of
+   * each, a body counted when its entry was kept without it, and the last
+   * failure, for the popup. See notKept().
+   */
+  notKept: null,
   /** When the drain tries this capture's upload again, after one that failed. See noteFailure(). */
   retryAt: null,
   attachErrors: [],
@@ -1375,6 +1382,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
     inflight: new Set(),
     /** Serialises IndexedDB writes, which must stay ordered. */
     writes: Promise.resolve(),
+    /** What it could not keep, as the state counts it (see notKept()), from before a restart for a resume. */
+    notKept: resume?.notKept ?? null,
     stopping: false,
     capture: null,
     /** Page activity, with Actions on (see page.js). */
@@ -1482,11 +1491,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
       const filing = run.blobs && !ctx.blobsOff;
       if (!filing) ctx.pendingBytes += pendingBytesOf(entry);
       return queueWrite(run, async () => {
-        const filed = filing ? await fileBlobs(run, entry) : { entry, blobs: [] };
+        const filed = await keepEntry(run, filing ? await fileBlobs(run, entry) : { entry, blobs: [] }, filing ? run.assets : null);
+        if (!filed) return;
         if (filing) ctx.pendingBytes += pendingBytesOf(filed.entry);
-        // What the snapshots name: the asset's body by its digest, or where it redirected.
-        const asset = filing && run.assets ? run.assets.note(filed.entry) : null;
-        await store.appendEntry(captureId, filed.entry, filed.blobs, asset);
         for (const blob of filed.blobs) ctx.pendingBlobBytes += blob.payload.length;
         const state = await writeState({
           entries: run.capture.stats.entries,
@@ -1498,7 +1505,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
       });
     },
     onPage: (page) => {
-      queueWrite(run, () => store.appendPage(captureId, page));
+      queueWrite(run, () => store.appendPage(captureId, page).catch((err) => notKept(run, 'pages', err)));
     },
   });
 
@@ -1554,7 +1561,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
       // A navigation's URL, and a tab's, is masked once the agents have
       // handed over the values they sent before it, as a request's is.
       synced: () => syncAgents(run),
-      onEvent: (event, blobs) => queueEvent(run, event, blobs),
+      onEvent: (event, blobs, stored) => queueEvent(run, event, blobs, stored),
     });
     // A resumed capture counts on from the outlines it recorded before, for
     // its cap (OUTLINE_LIMITS.perCapture), as its links are.
@@ -1775,7 +1782,7 @@ async function fileBlobs(run, entry) {
       // and one whose blob the server has however large its own op would be.
       kept: async (digest) => {
         const [row] = await store.blobRows(run.captureId, [digest]);
-        return row?.blob ? 'payload' : row?.state === 'present' ? 'server' : null;
+        return row?.size ? 'payload' : row?.state === 'present' ? 'server' : null;
       },
     });
   } catch (err) {
@@ -1999,11 +2006,22 @@ function sendSession(run, policy, { t } = {}) {
  * its events (see sendsEvents()). Events that stay here call for none: the
  * chunk such a call sends carries only the few entries queued by then, and
  * the entries' own triggers and the alarm decide.
+ *
+ * `blobs` are those its detail refers to, and `stored` is called once it
+ * and they are. An event that cannot be queued, tried again as every write
+ * is (see WRITE_ATTEMPTS in store.js), is counted as not kept, its blobs
+ * with it: there is no version of a snapshot without them, as an entry has
+ * without its body (see keepEntry()).
  */
-function queueEvent(run, event, blobs = []) {
+function queueEvent(run, event, blobs = [], stored = null) {
   const { captureId, ctx } = run;
   queueWrite(run, async () => {
-    await store.appendEvent(captureId, event, blobs);
+    try {
+      await store.appendEvent(captureId, event, blobs);
+    } catch (err) {
+      return notKept(run, 'events', err);
+    }
+    stored?.();
     for (const blob of blobs) ctx.pendingBlobBytes += blob.payload.length;
     await writeState(
       {
@@ -2031,10 +2049,65 @@ function queueEvent(run, event, blobs = []) {
 }
 
 /**
+ * Queue an entry, and the blobs it made, as fileBlobs() filed it, with what
+ * it adds to `assets`, the assets map of a capture whose bodies are filed,
+ * and resolve to what was queued, { entry, blobs }. A store write that
+ * fails is tried again (see WRITE_ATTEMPTS in store.js); one that still
+ * fails with blobs to write, as when Chrome cannot write them, has the
+ * entry queued with the bodies that refer to them left out, `_bodySkipped:
+ * 'write-failed'`, so that its request is recorded, and each such body
+ * counted as not kept. Resolves to null when not even that could be, or the
+ * entry made no blob, the entry counted as not kept.
+ *
+ * The map takes an asset once it is stored, from the entry as it was: a
+ * snapshot names what the map says, and an entry whose body was left out,
+ * or that was not kept at all, gives it no body to name.
+ */
+async function keepEntry(run, filed, assets = null) {
+  const queue = async (entry, blobs) => {
+    await store.appendEntry(run.captureId, entry, blobs, assets?.adds(entry) ?? null);
+    assets?.note(entry);
+  };
+  try {
+    await queue(filed.entry, filed.blobs);
+    return filed;
+  } catch (err) {
+    const entry = withoutBlobs(filed.entry, new Map(filed.blobs.map((blob) => [blob.digest, 'write-failed'])));
+    if (entry !== filed.entry) {
+      try {
+        await queue(entry, []);
+        const left = ['response', 'request'].filter((part) => entry[part] !== filed.entry[part]).length;
+        notKept(run, 'bodies', err, left);
+        return { entry, blobs: [] };
+      } catch (again) {
+        notKept(run, 'entries', again);
+        return null;
+      }
+    }
+    notKept(run, 'entries', err);
+    return null;
+  }
+}
+
+/**
+ * Count what a capture could not keep in this browser, even after its
+ * write was tried again: `n` more of `kind` ('entries', 'bodies', 'pages'
+ * or 'events') in its state, with `err`, which the popup shows, and in the
+ * worker's log. Nothing is lost without a trace.
+ */
+function notKept(run, kind, err, n = 1) {
+  console.warn(`[har] not kept (${kind}):`, String(err));
+  // Counted on the run, at once, so that two failures together both count.
+  const counted = { entries: 0, bodies: 0, pages: 0, events: 0, ...run.notKept };
+  run.notKept = { ...counted, [kind]: counted[kind] + n, error: String(err) };
+  writeState({ notKept: run.notKept }, { captureId: run.captureId }).catch(() => {});
+}
+
+/**
  * Run `work`, a write of what a capture recorded, after the writes before
  * it, which must stay in order, and resolve once it has, whether it failed
- * or not: one that fails, as when the disk is full, loses what it was for
- * and is logged, and the writes after it go on. Chained as they were, one
+ * or not: one that fails loses only what it was for, which the work counts
+ * (see notKept()), and the writes after it go on. Chained as they were, one
  * failure failed every write after it, unseen, for the rest of the capture.
  */
 function queueWrite(run, work) {
