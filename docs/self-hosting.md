@@ -386,7 +386,9 @@ accepts chunks of up to 64 MB (`NETCAPTURE_MAX_CHUNK_BYTES`). `PORT`,
 It listens on every interface, so that a recorder on another machine can
 reach it. To keep it to one address, name it with `--host` or
 `NETCAPTURE_HOST`: `--host 127.0.0.1` keeps it to this machine, as this
-repository's tests do with every server they start.
+repository's tests do with every server they start. A flag it does not have,
+or one with no value, stops it with a message: it never starts on some other
+address than the one you named.
 
 It is intended for local use and as a readable companion to the
 [protocol reference](protocol.md). For a deployment, use the main application.

@@ -36,7 +36,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { createGunzip, gunzip, gzip } from 'node:zlib';
 import { pipeline as pipe } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { promisify } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 
 const PROTOCOL_VERSION = 1;
 const MAX_CHUNK_BYTES = Number(process.env.NETCAPTURE_MAX_CHUNK_BYTES) || 64_000_000;
@@ -91,15 +91,28 @@ function acceptPolicy(value) {
   return Buffer.byteLength(JSON.stringify(value), 'utf8') <= MAX_POLICY_BYTES ? value : undefined;
 }
 
-const args = process.argv.slice(2);
-const flag = (name, fallback) => {
-  const i = args.indexOf(`--${name}`);
-  return i === -1 ? fallback : args[i + 1];
-};
-const ROOT = resolve(args.find((a) => !a.startsWith('--')) || process.env.NETCAPTURE_DIR || './captures');
-const PORT = Number(flag('port', process.env.PORT || 8787));
+/**
+ * The command line, or an end here: a flag this server does not have, or one
+ * with no value, is not ignored. `--host` is what keeps a server to one
+ * address, and a server that started anyway would listen on every interface,
+ * or store captures where no one looks for them.
+ */
+function commandLine() {
+  const usage = 'usage: node server.mjs [<directory>] [--port <port>] [--host <address>]';
+  try {
+    const { values, positionals } = parseArgs({ options: { port: { type: 'string' }, host: { type: 'string' } }, allowPositionals: true });
+    if (values.port === '' || values.host === '') throw new Error(`--${values.port === '' ? 'port' : 'host'} needs a value`);
+    return { ...values, directory: positionals[0] };
+  } catch (err) {
+    console.error(`${err.message}\n${usage}`);
+    process.exit(2);
+  }
+}
+const args = commandLine();
+const ROOT = resolve(args.directory || process.env.NETCAPTURE_DIR || './captures');
+const PORT = Number(args.port ?? (process.env.PORT || 8787));
 /** The address to listen on: undefined, every interface, unless one is named. */
-const HOST = flag('host', process.env.NETCAPTURE_HOST) || undefined;
+const HOST = (args.host ?? process.env.NETCAPTURE_HOST) || undefined;
 const SECRET = process.env.NETCAPTURE_SECRET;
 
 if (!SECRET) {

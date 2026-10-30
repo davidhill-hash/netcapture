@@ -200,7 +200,11 @@ project uses [Semantic Versioning](https://semver.org/).
   listen on. It goes on listening on every interface unless it is told
   otherwise, and now says the port it got when it is given `--port 0`.
   Every server `npm test` starts names 127.0.0.1, so that none is reachable
-  from the network.
+  from the network. Its command line is parsed as one now: the value of
+  `--port` or `--host` is no longer taken for the data directory, in place of
+  `NETCAPTURE_DIR`, `--host=<address>` and `--port=<port>` work, and a flag
+  it does not have, or one with no value, stops it with a message, where it
+  used to be ignored and left the server listening on every interface.
 - `netcapture gc --project <name>` sweeps a project on a server with the
   `blobs` feature: it removes the blobs none of its captures refers to,
   uploaded more than a day ago, or `--grace 90m`, `--grace 7d` or

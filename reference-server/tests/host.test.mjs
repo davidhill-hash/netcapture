@@ -7,7 +7,11 @@
 //   node reference-server/tests/host.test.mjs
 //
 // The default is checked without binding every interface: a preload records
-// what the server asked listen() for, and binds 127.0.0.1 in its place.
+// what the server asked listen() for, and binds 127.0.0.1 in its place. The
+// command line is checked here too, since a server that takes `--host`
+// wrongly listens where its operator believes it does not, or stores captures
+// somewhere else: every way of writing it either does what it says, or stops
+// the server before it listens.
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -38,8 +42,11 @@ const check = (name, fn) => {
 const dir = await mkdtemp(join(tmpdir(), 'netcapture-host-'));
 
 /** Starts the server with `args` and `env`, and resolves once it has said where it listens, to { url, requested, stop }. */
-async function start(args, env = {}, preload = null) {
-  const child = spawn(process.execPath, [...(preload ? ['--import', preload] : []), SERVER, dir, '--port', '0', ...args], {
+const start = (args, env = {}, preload = null) => startWith([dir, '--port', '0', ...args], env, preload);
+
+/** The same with the whole command line given. */
+async function startWith(line, env = {}, preload = null) {
+  const child = spawn(process.execPath, [...(preload ? ['--import', preload] : []), SERVER, ...line], {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, NETCAPTURE_SECRET: SECRET, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -56,7 +63,8 @@ async function start(args, env = {}, preload = null) {
     child.stdout.on('data', (piece) => {
       stdout += piece;
       const said = /^netcapture reference server on (http:\/\/\S+:[1-9]\d*)$/m.exec(stdout);
-      if (!said) return;
+      // Its last line: what it says of where it stores captures comes before that.
+      if (!said || !/^conformance check: /m.test(stdout)) return;
       clearTimeout(timer);
       resolve(said[1]);
     });
@@ -67,12 +75,33 @@ async function start(args, env = {}, preload = null) {
   });
   return {
     url,
+    stdout: () => stdout,
     stderr: () => stderr,
     stop: async () => {
       child.kill('SIGTERM');
       await exited;
     },
   };
+}
+
+/**
+ * Runs the server with a command line it must refuse: whether it stopped by
+ * itself, with what code, and what it printed. A preload records any listen()
+ * and binds 127.0.0.1 in its place, so that a command line that is not
+ * refused never reaches every interface; it is stopped after 5 seconds.
+ */
+async function refused(line, env, preload) {
+  const child = spawn(process.execPath, ['--import', preload, SERVER, ...line], {
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, NETCAPTURE_SECRET: SECRET, ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '';
+  child.stdout.setEncoding('utf8').on('data', (piece) => (out += piece));
+  child.stderr.setEncoding('utf8').on('data', (piece) => (out += piece));
+  const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
+  const code = await new Promise((done) => child.once('close', done));
+  clearTimeout(timer);
+  return { code, out };
 }
 
 /** Whether something accepts a connection at this address and port. */
@@ -137,12 +166,46 @@ net.Server.prototype.listen = function (...args) {
 };
 `,
   );
-  const unset = await start([], {}, new URL(`file://${preload}`).href);
+  const recording = new URL(`file://${preload}`).href;
+  const unset = await start([], {}, recording);
   await unset.stop();
   check('with neither, the server names no host, which is every interface, and says localhost, as it always has', () => {
     assert.match(unset.stderr(), /listen host: null/);
     assert.equal(new URL(unset.url).hostname, 'localhost');
   });
+
+  // The command line, as an operator writes it.
+  const stored = join(dir, 'from-environment');
+  const bare = await startWith(['--host', '127.0.0.1', '--port', '0'], { NETCAPTURE_DIR: stored });
+  await bare.stop();
+  check('--host with no directory: the value is the address, and captures stay in NETCAPTURE_DIR', () => {
+    assert.equal(new URL(bare.url).hostname, '127.0.0.1');
+    assert.match(bare.stdout(), new RegExp(`^storing captures in ${stored}$`, 'm'));
+  });
+  const portFirst = await startWith(['--port', '0', stored, '--host', '127.0.0.1']);
+  await portFirst.stop();
+  check('--port before the directory: its value is the port, and the directory is the one named', () =>
+    assert.match(portFirst.stdout(), new RegExp(`^storing captures in ${stored}$`, 'm')));
+  const joined = await start(['--host=127.0.0.1'], {}, recording);
+  await joined.stop();
+  check('--host=127.0.0.1 is --host 127.0.0.1', () => assert.match(joined.stderr(), /listen host: "127\.0\.0\.1"/));
+  const joinedPort = await startWith([dir, '--port=0', '--host', '127.0.0.1']);
+  await joinedPort.stop();
+  check('--port=0 is --port 0', () => assert.notEqual(new URL(joinedPort.url).port, '8787'));
+
+  for (const [what, line, env, says] of [
+    ['--host as the last argument, with no value', [dir, '--port', '0', '--host'], { NETCAPTURE_HOST: '127.0.0.1' }, /--host/],
+    ['--host followed by another flag', [dir, '--host', '--port', '0'], {}, /--host/],
+    ['--host= with no value', [dir, '--port', '0', '--host='], {}, /--host/],
+    ['a flag this server does not have', [dir, '--port', '0', '--hots', '127.0.0.1'], {}, /--hots/],
+  ]) {
+    const { code, out } = await refused(line, env, recording);
+    check(`${what}: the server says so and exits, and listens nowhere`, () => {
+      assert.ok(code !== null && code !== 0, `exit ${code}: ${out}`);
+      assert.match(out, says);
+      assert.doesNotMatch(out, /listen host/);
+    });
+  }
 } catch (err) {
   results.push(`  FAIL the test ran to the end\n       ${err.stack || err}`);
   process.exitCode = 1;
