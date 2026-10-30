@@ -4,7 +4,7 @@
 // client to join, or without a project every project that has blobs, and no
 // page reads more than a bounded number of refs files. A sweep is a series of
 // requests a client drives: DELETE with view=blobs begins one, which stores a
-// mark that any operation of the project removes, the client walks, and
+// mark that whatever can add a reference removes, the client walks, and
 // DELETE with the sweep's id removes the blobs it names, while the mark is
 // there, and answers 409 when it is not.
 //
@@ -24,14 +24,15 @@
 // is a series of requests, so the test makes a write in each gap between
 // two of them, one write and one gap to a project, for each kind of write:
 // a chunk that refers to a blob the sweep is about to remove, in a new capture
-// and in one recording since before it, a start, a finish, a blob uploaded,
-// the same blob uploaded again, and a `have`. Each must stop the sweep with
-// 409 and lose no blob a chunk refers to. Those gaps are what test the mark:
-// each fails without it. Sweeps that run while clients upload, beside each
-// other, are checked too, for what load does: every sweep answers, with 200
-// or 409, every blob a stored chunk refers to is kept, and the old blobs go
-// once the clients stop. The blobs those clients send are kept by the grace,
-// so that check passes without the mark.
+// and in one recording since before it, a blob uploaded, the same blob
+// uploaded again, and a `have`. Each must stop the sweep with 409 and lose no
+// blob a chunk refers to. Those gaps are what test the mark: each fails
+// without it. A start, a finish and a chunk with no references add no
+// reference: the sweep goes on past them, and a test says so. Sweeps that run
+// while clients upload, beside each other, are checked too, for what load
+// does: every sweep answers, with 200 or 409, every blob a stored chunk refers
+// to is kept, and the old blobs go once the clients stop. The blobs those
+// clients send are kept by the grace, so that check passes without the mark.
 //
 // A sweep then removes the directories it left empty, which an upload to the
 // project may be making at that moment. The servers this test starts are
@@ -542,9 +543,6 @@ async function featureChecks(label, base, dir, { events }) {
           (f) => api.chunk(f.R, LIVE, 3, [entry(3, f.xDigest, f.x.length)]),
           LIVE,
         ],
-        ['a capture starts', (f) => api.start(f.R, '20261028T140000Z-started')],
-        ['a capture finishes', (f) => api.finish(f.R, LIVE)],
-        ['a chunk with no references is stored', (f) => api.chunk(f.R, LIVE, 4, [entry(4)])],
         ['another blob is uploaded', async (f) => ({ status: 200, body: { digest: await api.upload(f.R, content(`new in ${f.R}`)) } })],
         ['the blob the sweep is about to remove is uploaded again', async (f) => ({ status: 200, body: { digest: await api.upload(f.R, f.x) } })],
         ['have asks for the blob the sweep is about to remove', async (f) => ({ status: 200, body: { missing: await api.have(f.R, [f.xDigest]) } })],
@@ -574,12 +572,36 @@ async function featureChecks(label, base, dir, { events }) {
       check(`${label}: every kind of write, in every gap of a sweep, stops it with 409 (${made} sweeps)`, () => assert.deepEqual(notStopped, []));
       check(`${label}: ... and no blob a chunk refers to is removed, and every body reads back`, () => assert.deepEqual(lost, []));
 
+      // What cannot add a reference does not stop a sweep, in any gap.
+      const stoppedBy = [];
+      let passed = 0;
+      for (const [what, write] of [
+        ['a capture starts', (f) => api.start(f.R, '20261028T140000Z-started')],
+        ['a capture finishes', (f) => api.finish(f.R, LIVE)],
+        ['a chunk with no references is stored', (f) => api.chunk(f.R, LIVE, 4, [entry(4)])],
+      ]) {
+        for (let gap = 1; gap <= gaps; gap++) {
+          const f = await fixture(`n${passed}`);
+          let reached = 0;
+          let wrote = null;
+          const res = await stepped(f.R, async () => {
+            reached += 1;
+            if (reached === gap) wrote = await write(f);
+          });
+          passed += 1;
+          const present = await api.have(f.R, [f.kDigest]);
+          if (wrote?.status !== 200 || res.status !== 200 || res.body?.removed !== 2 || present.length) stoppedBy.push(`${what}, gap ${gap}: ${wrote?.status}, ${res.status} ${JSON.stringify(res.body)}, ${JSON.stringify(present)}`);
+          await api.call('DELETE', `id=${LIVE}&project=${f.R}`);
+        }
+      }
+      check(`${label}: a start, a finish and a chunk with no references, which add no reference, leave a sweep to go on, in any gap (${passed} sweeps)`, () => assert.deepEqual(stoppedBy, []));
+
       {
         const f = await fixture('refused');
         let refusal;
         await stepped(f.R, async () => {
           if (refusal) return;
-          await api.start(f.R, '20261028T150000Z-once');
+          await api.have(f.R, []);
           refusal = true;
         }).then((res) => (refusal = res));
         check(`${label}: a sweep stopped by a write answers 409 with when to retry`, () => {
@@ -672,7 +694,7 @@ async function featureChecks(label, base, dir, { events }) {
       const left = await stat(mark).then(() => true, () => false);
       const listed = await api.report(R, 0);
       const blobs = await api.totals();
-      await api.start(R, '20261028T151000Z-after');
+      await api.have(R, []);
       const gone = await stat(mark).then(() => false, () => true);
       check(`${label}: a mark left by a sweep that stopped is at no blob's address, and a write removes it`, () => {
         assert.ok(left);

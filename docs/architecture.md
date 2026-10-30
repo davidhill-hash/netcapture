@@ -152,7 +152,7 @@ references, in `lib/blobs.ts`, what its reads do with a blob's content,
 an entry's body put back as the blob is read and a blob's text searched, in
 `lib/rehydrate.ts`, and its report and sweep in `lib/sweep.ts`: a walk of
 bounded pages that a client joins, and removals of the blobs it names, each of
-which reads a mark that every operation of the project removes, so that
+which reads a mark that every operation that can add a reference removes, so that
 nothing is removed once the project has been written.
 
 **Security headers.** Every response carries

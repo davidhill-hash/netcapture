@@ -914,15 +914,18 @@ in three steps, each a bounded amount of work for the server:
   malformed, or with more than 1,000.
 - A sweep removes blobs of its project alone.
 - **A project that is written while a sweep runs is not swept.** Every
-  [`POST /api/ingest`](#post-apiingest-upload) operation of a project, whatever it
-  is, removes the project's mark: when it begins, and a `chunk` with
-  references and a `blob` again once the references or the blob are stored,
-  before the chunk is stored. A removal reads the mark immediately before it
+  [`POST /api/ingest`](#post-apiingest-upload) operation that can add a
+  reference, or lead a client to add one, removes the project's mark: a
+  `chunk` with references, a `blob` and a `have`, when it begins, and the two
+  that store something again once the references or the blob are stored,
+  before the chunk is stored. A `start`, a `finish` and a `chunk` with no
+  references add none, and need not: a server that removes the mark for those
+  too is within the protocol. A removal reads the mark immediately before it
   removes anything. When the mark is gone, or is another sweep's, it removes
   nothing and answers
   `409 { "error": "project written during sweep", "retryAfter": 600 }` with
-  `Retry-After`. A sweep of a project that is being recorded therefore
-  usually stops at once.
+  `Retry-After`. A sweep of a project that is being recorded with bodies stored
+  as blobs therefore usually stops at once.
 - **Why that keeps every blob a chunk refers to.** A server writes a chunk's
   references before the chunk, and never changes them
   ([Storage layout](#storage-layout)). The walk comes after the mark, so a
@@ -956,8 +959,8 @@ in three steps, each a bounded amount of work for the server:
   up.
 - A storage that caches reads can serve a removed blob for a short time
   after ([`view=blob`](#viewblob)). A client checks what a sweep removed
-  with `have`, which does not read the cache, and which, being an operation
-  of the project, ends any sweep of it.
+  with `have`, which does not read the cache, and which ends any sweep of the
+  project.
 
 A server without the feature does not know `view=blobs`: it answers this
 request as a delete without an `id`, with `400`, and the report as the

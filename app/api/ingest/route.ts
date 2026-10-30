@@ -135,11 +135,6 @@ export async function POST(req: Request): Promise<Response> {
   const op = payload.op === 'have' || payload.op === 'blob' ? (blobsAdvertised() ? payload.op : null) : payload.op;
 
   try {
-    // The blobs feature: any operation of a project ends a sweep of it, when
-    // it begins, so that a write in progress when a sweep checks has done so
-    // already, and a write that adds what a walk may have gone past does so
-    // again once it has stored that (lib/sweep.ts). One call, and no read.
-    if (blobsAdvertised()) await store.clearSweep(project);
     switch (op) {
       case 'start': {
         // Stored only while the feature is advertised; otherwise ignored, as
@@ -185,9 +180,16 @@ export async function POST(req: Request): Promise<Response> {
         // before the chunk, as an object for this set of references alone,
         // which nothing replaces or removes but the capture's deletion: one
         // put, and no read (writeRefs).
+        //
+        // References are what a sweep must not miss, so a chunk with any ends
+        // a sweep of the project: when it begins, so that a write in progress
+        // when a sweep checks has done so already, and once they are stored,
+        // for a sweep that began while it was under way and whose walk may
+        // have gone past them (lib/sweep.ts). One call each, and no read.
         const blobs = blobsAdvertised();
         const refs = blobs ? chunkReferences(entries, events ?? []) : [];
         if (refs.length) {
+          await store.clearSweep(project);
           await store.writeRefs(project, id, seq, refs);
           await store.clearSweep(project);
         }
@@ -238,6 +240,8 @@ export async function POST(req: Request): Promise<Response> {
       case 'have': {
         const digests = haveDigests(payload.digests);
         if (!digests) return refused(`digests must be a list of at most ${MAX_HAVE_DIGESTS} sha256 digests`);
+        // A client told a blob is there will not upload it, so a sweep ends here.
+        await store.clearSweep(project);
         const missing = digests.length ? await store.missingBlobs(project, digests) : [];
         return Response.json({ ok: true, missing }, { headers: RESPONSE_HEADERS });
       }
@@ -250,6 +254,9 @@ export async function POST(req: Request): Promise<Response> {
       case 'blob': {
         const upload = blobUpload(payload);
         if ('error' in upload) return refused(upload.error);
+        // As for a chunk's references: a sweep must not remove what was just
+        // stored, which a client has been told it has, and is about to refer to.
+        await store.clearSweep(project);
         await store.writeBlob(project, upload.digest, upload.bytes, { compress: upload.text });
         await store.clearSweep(project);
         return Response.json({ ok: true, digest: upload.digest, bytes: upload.bytes.length }, { headers: RESPONSE_HEADERS });

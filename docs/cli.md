@@ -722,7 +722,7 @@ swept blobs/blog: removed 88 (41.0M) · kept 1,124 (260.4M)
 ```
 
 A project that is written while the sweep runs, as one that is being
-recorded is, is not swept: `gc` stops, says when to ask again and exits 1,
+recorded with bodies stored as blobs is, is not swept: `gc` stops, says when to ask again and exits 1,
 as it does when the server stays too busy. When it had removed blobs by then,
 it says how many: those it removed stay removed, and the blobs a write
 refers to are kept.

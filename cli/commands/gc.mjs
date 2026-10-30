@@ -17,7 +17,7 @@
 // that fails stops gc, so that nothing is decided from a part of a project.
 //
 // A sweep is the same walk, between two steps of its own. First gc asks the
-// server to begin one, which leaves a mark that any write to the project
+// server to begin one, which leaves a mark that any write of a reference
 // removes; then it walks; then it names the blobs it found no capture refers
 // to, a batch at a time, and the server removes each batch only while the
 // mark is there. A project that is written meanwhile, as one that is being

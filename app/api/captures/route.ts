@@ -83,7 +83,7 @@ async function reportBlobs(params: URLSearchParams): Promise<Response> {
 
 /**
  * A sweep, one bounded request at a time (lib/sweep.ts). With no `sweep`, it
- * begins one: it stores the mark every operation of the project removes, and
+ * begins one: it stores the mark every operation that can add a reference removes, and
  * answers its id. With one, it removes the blobs the body names, which the
  * client found no capture refers to, if the mark is still there, or answers
  * 409 and removes nothing. The project is never a default: a sweep removes

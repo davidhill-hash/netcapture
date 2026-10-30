@@ -12,8 +12,9 @@
 // the walk's cursor, which refers to a blob the client is about to name, is
 // seen by no walk, and a second walk to look for one would take as long as the
 // first and leave as long again unseen. So a sweep begins by storing a mark,
-// one small object at a fixed key (beginSweep()), and every operation of the
-// project removes it (app/api/ingest, store.clearSweep()):
+// one small object at a fixed key (beginSweep()), and every operation that can
+// add a reference, or lead a client to add one, removes it: a chunk with
+// references, a blob and a have (app/api/ingest, store.clearSweep()):
 //
 //   - when the operation begins, so that a write in progress when a sweep
 //     checks has removed the mark already;
@@ -21,12 +22,14 @@
 //     that a sweep that began while the operation was under way, whose walk
 //     may have gone past those refs, loses its mark too.
 //
-// Before it removes anything, each removal reads the mark (removeSwept()). The
-// mark still there, and this sweep's, says that no operation of the project
-// has reached either point since the sweep began, so the walk, which came after
-// the mark, saw every refs file there is: refs are written once, and before
-// their chunk. The check is one read, however large the project is, and a
-// removal takes at most SWEEP_BATCH blobs, so that the time in which a write
+// Nothing else can add a reference, so a start, a finish and a chunk with no
+// references make no call for a sweep, and do not stop one. Before it removes
+// anything, each removal reads the mark (removeSwept()). The mark still there,
+// and this sweep's, says that no such operation has reached either point
+// since the sweep began, so the walk, which came after the mark, saw every
+// refs file there is: refs are written once, and before their chunk. The
+// check is one read, however large the project is, and a removal takes at
+// most SWEEP_BATCH blobs, so that the time in which a write
 // goes unseen, from the check to the last removal, stays that of one batch. A
 // second sweep's mark replaces the first's, and that sweep stops, as for a
 // write. Nothing but a sweep looks at a mark, and a client that stops part-way

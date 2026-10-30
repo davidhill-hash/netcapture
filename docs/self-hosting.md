@@ -87,9 +87,12 @@ every 1,000 blobs it removes. A project of 30,000 objects with 1,500 reference
 objects costs about 30 to 60 advanced operations a report, as much a sweep, and
 up to 1,500 simple operations when its references were not read before: on
 Hobby, a sweep a day spends most of the month's advanced operations, so do not
-sweep on a schedule there. While a server offers blobs, every operation of a
-project also makes a delete, which Vercel does not bill, and a chunk with
-references and a blob two: that is how a write stops a sweep.
+sweep on a schedule there. While a server offers blobs, a `have` also makes a
+delete, which Vercel does not bill, and a chunk with references and a blob two:
+that is how a write stops a sweep. A start, a finish and a chunk with no
+references make none. Whether those deletes count against the store's rate
+limit has not been measured; one that is refused fails its operation with
+`503`, which the client sends again.
 
 No request of a report or a sweep depends on the size of the project
 ([protocol](protocol.md#get-apicapturesviewblobs-report-blobs)): a page makes

@@ -218,9 +218,12 @@ it has more and gives no way to it fails the page too.
 
 A second walk cannot show that nothing was written during the first, as it
 takes as long, so a sweep keeps a mark: one small object at a fixed key, with
-the sweep's id. Beginning a sweep stores it. Every operation of the project
-removes it, unconditionally and with no read: when it begins, and a `chunk`
-with references and a `blob` again once they are stored, before the chunk is.
+the sweep's id. Beginning a sweep stores it. A `chunk` with references, a
+`blob` and a `have` remove it, unconditionally and with no read: when they
+begin, and the first two again once they have stored what they carry, before
+the chunk is. A `start`, a `finish` and a `chunk` with no references cannot
+add a reference, and need make no call for a sweep: on a store that limits how
+fast it is called, that is a call a recording does not spend.
 The second removal is what stops a sweep that began while the write was under
 way, whose walk may have gone past where its refs landed. Store the blob or
 the refs first, then remove the mark, in that order, and fail the operation
@@ -380,7 +383,7 @@ A sweep's mark is a number here. Count the project's writes, and take a lock
 that every write of the project takes too, such as
 `pg_advisory_xact_lock(hashtext(project))`, so that a write being made when
 the sweep checks is committed before it, its references with it, or made
-after. Every `start`, `chunk`, `finish`, `have` and `blob` of the project, in
+after. Every `chunk` with references, `have` and `blob` of the project, in
 its transaction:
 
 ```sql

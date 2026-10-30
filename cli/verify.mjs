@@ -1368,7 +1368,7 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     );
 
     // The sweeps, in the steps a client takes: begin, which leaves a mark that
-    // any operation of the project removes; the walk; and removals of the
+    // whatever can add a reference removes; the walk; and removals of the
     // digests it names. Those it names are the run's own.
     const removal = (id, digests, last) => sweeping(`&sweep=${encodeURIComponent(id)}`, { digests, ...(last ? { last } : {}) });
     const [begun, begunBody] = await sweeping('');
@@ -1381,7 +1381,7 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       log('  skip  the sweeps: the server gave no id to sweep with');
       return;
     }
-    await swept({ op: 'start', label: 'verify' });
+    await missingIn([]);
     const [stopped, stoppedBody] = await removal(begunBody.sweep, [DROP_DIGEST], true);
     const [stoppedWalk] = await api(`/api/captures?view=blobs&project=${SWEPT}&sweep=${encodeURIComponent(begunBody.sweep)}`);
     const afterStopped = await missingIn([KEEP_DIGEST, DROP_DIGEST]);

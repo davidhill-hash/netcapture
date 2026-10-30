@@ -339,7 +339,7 @@ try {
     let removals = 0;
     const midway = await proxy(server.base, async (method, url) => {
       if (method !== 'DELETE' || !url.searchParams.has('sweep') || removals++ !== 1) return null;
-      await ingest(server.base, { op: 'start', captureId: '20261028-120000-late', project: 'split-shop', label: 'late' });
+      await ingest(server.base, { op: 'have', captureId: '20261028-120000-late', project: 'split-shop', digests: [] });
       return null;
     });
     try {

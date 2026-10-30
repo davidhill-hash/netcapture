@@ -388,8 +388,8 @@ export const blobStore: CaptureStore = {
   },
 
   // A delete of an object that is not stored succeeds and is not billed, as
-  // for a seq sent without events, so every operation of a project can make
-  // this one, and no read that a write could land after.
+  // for a seq sent without events, so every operation that can add a
+  // reference can make this one, and no read that a write could land after.
   async clearSweep(project) {
     await remove(sweepKey(project));
   },

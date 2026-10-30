@@ -223,8 +223,8 @@ export interface CaptureStore {
   readSweepMark(project: string): Promise<string | null>;
   /**
    * Removes the project's sweep mark, if it has one, with one call and no
-   * read: every operation of the project makes it. Throws StorageBusy as
-   * writeBlob does.
+   * read: every operation that can add a reference makes it. Throws
+   * StorageBusy as writeBlob does.
    */
   clearSweep(project: string): Promise<void>;
   /**

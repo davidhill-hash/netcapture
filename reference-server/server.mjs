@@ -721,14 +721,15 @@ const blobHeaders = (hex) => ({
 //
 // A chunk stored behind the walk's cursor, which refers to a blob the client
 // is about to name, is seen by no walk. So a sweep begins by storing a mark,
-// blobs/<project>/sweep.json, and every op of the project removes it: when it
-// begins, so that a write in progress when a sweep checks has removed it
-// already, and once a chunk's refs, or a blob, are stored, before the chunk
-// is, so that a sweep that began while the op was under way loses its mark
-// too. Before it removes anything, a removal reads the mark. The mark still
-// there, and this sweep's, says that no op of the project has reached either
-// point since the sweep began, so the walk, which came after the mark, saw
-// every refs file there is: refs are written once, and before their chunk.
+// blobs/<project>/sweep.json, and every op that can add a reference or lead to
+// one removes it, a chunk with references, a blob and a have: when it begins,
+// so that a write in progress when a sweep checks has removed it already, and
+// a chunk's refs, or a blob, once they are stored, before the chunk is, so that
+// a sweep that began while the op was under way loses its mark too. Before it
+// removes anything, a removal reads the mark. The mark still there, and this
+// sweep's, says that no such op has reached either point since the sweep
+// began, so the walk, which came after the mark, saw every refs file there is:
+// refs are written once, and before their chunk.
 // The check is one read, however large the project is, and a removal takes at
 // most SWEEP_BATCH blobs, so that a write goes unseen for one batch of
 // removals at most. A second sweep's mark replaces the first's, and that
@@ -748,7 +749,7 @@ const SWEEP_ID = /^[0-9a-f]{32}$/;
 /** The file of a project's sweep mark. */
 const sweepMark = (project) => join(blobsOf(project), 'sweep.json');
 
-/** Removes a project's sweep mark, if it has one: every op of the project does. */
+/** Removes a project's sweep mark, if it has one: every op that can add a reference does. */
 const clearSweep = (project) => rm(sweepMark(project), { force: true });
 
 /** Begins a sweep of a project: stores its mark, in place of any other's, and returns its id. */
@@ -1098,12 +1099,6 @@ async function ingest(req, res, url) {
   const capture = dir(project, id);
   if (!capture) return json(res, 400, { error: 'bad captureId' });
 
-  // The blobs feature: any op of a project ends a sweep of it, when it begins,
-  // so that a write in progress when a sweep checks has done so already, and
-  // a write that adds what a walk may have gone past does so again once it
-  // has stored that (see Reports and sweeps).
-  if (BLOBS) await clearSweep(project);
-
   if (payload.op === 'start') {
     // The listed fields are stored, and no others: an unrecognised field is
     // ignored. The policy is one only while the feature is advertised.
@@ -1153,9 +1148,16 @@ async function ingest(req, res, url) {
     // lists, and only the capture's deletion removes one. A seq sent again
     // with other references, or none, keeps what it listed, which a sweep
     // may keep a blob longer for, and never shorter.
+    //
+    // References are what a sweep must not miss, so a chunk with any ends a
+    // sweep of the project: when it begins, so that a write in progress when
+    // a sweep checks has done so already, and once they are stored, for a
+    // sweep that began while it was under way and whose walk may have gone
+    // past them (see Reports and sweeps).
     const refs = BLOBS ? chunkReferences(entries, events ?? []) : [];
     if (refs.length) {
       const name = createHash('sha256').update(JSON.stringify(refs)).digest('hex');
+      await clearSweep(project);
       await writeJson(join(capture, 'refs', pad(seq), `${name}.json`), refs);
       await clearSweep(project);
     }
@@ -1202,6 +1204,8 @@ async function ingest(req, res, url) {
     if (!Array.isArray(digests) || digests.length > MAX_HAVE_DIGESTS || !digests.every((d) => typeof d === 'string' && DIGEST.test(d))) {
       return json(res, 400, { error: `digests must be a list of at most ${MAX_HAVE_DIGESTS} sha256 digests` });
     }
+    // A client told a blob is there will not upload it, so a sweep ends here.
+    await clearSweep(project);
     // Each once, in the order first given.
     const asked = [...new Set(digests)];
     const present = await Promise.all(asked.map((digest) => hasBlob(project, digest)));
@@ -1211,6 +1215,9 @@ async function ingest(req, res, url) {
   if (payload.op === 'blob' && BLOBS) {
     const upload = blobUpload(payload);
     if (upload.error) return json(res, 400, { error: upload.error });
+    // As for a chunk's references: a sweep must not remove what was just
+    // stored, which a client has been told it has, and is about to refer to.
+    await clearSweep(project);
     await writeBlob(project, payload.digest, upload.bytes);
     await clearSweep(project);
     return json(res, 200, { ok: true, digest: payload.digest, bytes: upload.bytes.length });

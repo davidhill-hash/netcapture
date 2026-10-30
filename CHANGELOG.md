@@ -146,12 +146,13 @@ project uses [Semantic Versioning](https://semver.org/).
   mark for the project; the client walks the project, and
   `DELETE /api/captures?view=blobs&project=<p>&sweep=<id>` with
   `{"digests": [...], "last": true}` removes up to 1,000 of the blobs it found
-  no capture refers to and says which are gone. Every operation of the
-  project removes the mark, when it begins and, for a chunk with references
-  and a blob, again once they are stored, before the chunk is; a removal reads
-  the mark immediately before it removes anything, and when the mark is gone
-  it removes nothing and answers `409` with `Retry-After`, as a page of the
-  sweep's walk does. So a blob any chunk stored before that check refers to
+  no capture refers to and says which are gone. A chunk with references, a
+  blob and a `have` remove the mark, when they begin and, for the first two,
+  again once they are stored, before the chunk is; a start, a finish and a
+  chunk with no references add no reference, and make no call for a sweep. A
+  removal reads the mark immediately before it removes anything, and when the
+  mark is gone it removes nothing and answers `409` with `Retry-After`, as a
+  page of the sweep's walk does. So a blob any chunk stored before that check refers to
   is never removed, including one written while the sweep is part-way
   through, a project being recorded is not swept, and the check is one read,
   whatever the project holds. A refs file that cannot be read fails its page,
