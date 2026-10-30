@@ -173,7 +173,7 @@ because the storage asks to be retried later, and a `409` of a
 | `405` | Method not supported by the route |
 | `409` | A [sweep](#delete-apicapturesviewblobs-sweep-blobs) found its project written since it began, and removed nothing in that request. The response carries `Retry-After`, in seconds, and the same number as `retryAfter` in its body. |
 | `413` | Chunk, or any other request body, larger than `maxChunkBytes` after decompression |
-| `503` | The storage asks to be retried later, as Vercel Blob does when it rate-limits a store. The response may carry `Retry-After`, in seconds, and the same number as `retryAfter` in its body; a client waits at least that long before it retries. |
+| `503` | The storage asks to be retried later, as Vercel Blob does when it rate-limits a store, or a removal of a [sweep](#delete-apicapturesviewblobs-sweep-blobs) waits for what was under way when it began. The response may carry `Retry-After`, in seconds, and the same number as `retryAfter` in its body; a client waits at least that long before it retries. |
 | `5xx` | Storage or server failure. Clients retry later. |
 
 ## Versioning
@@ -936,6 +936,17 @@ in three steps, each a bounded amount of work for the server:
   is seen by the next, and no sweep removes more than one batch of blobs
   past a write. Deleting a capture is no write: it only removes references,
   and a sweep goes on.
+- **An operation already under way when a sweep begins.** Its first removal of
+  the mark came before there was a mark, and what it stores can land behind the
+  walk. Its second removal stops the sweep only if it comes before the sweep's
+  last check, so a server removes nothing while an operation that began before
+  the mark can still be running. A server of one process counts its operations,
+  and answers a removal the `409` above while one of the project is under way.
+  A server that cannot see them all, as functions on a serverless platform
+  cannot one another, waits out the longest an operation can run: until then a
+  removal removes nothing and answers `503` with `Retry-After`, the seconds
+  left, and the same number as `retryAfter`. A client waits that long and sends
+  it again, as for any `503`. A walk that took as long has nothing to wait for.
 - A write that comes after the last check is not seen. A client that `have`
   told a blob was there, before the sweep began, and that sends a chunk
   referring to it after the removal, refers to a blob the project lacks,

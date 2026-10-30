@@ -19,6 +19,7 @@ import {
 import { blobUpload, chunkReferences, haveDigests } from '../../../lib/blobs';
 import { acceptEventCount, acceptPolicy, advertisedFeatures, blobsAdvertised, eventsAdvertised } from '../../../lib/features';
 import { authorized, DEFAULT_PROJECT, safeName, store, StorageBusy } from '../../../lib/store';
+import { operationBegins } from '../../../lib/sweep';
 import { configuredViewOrigin } from '../../../lib/view';
 
 export const dynamic = 'force-dynamic';
@@ -134,6 +135,8 @@ export async function POST(req: Request): Promise<Response> {
   // know: a client that finds `have` refused stops using blobs.
   const op = payload.op === 'have' || payload.op === 'blob' ? (blobsAdvertised() ? payload.op : null) : payload.op;
 
+  // A removal of a sweep of the project waits for it (lib/sweep.ts).
+  const ended = operationBegins(project);
   try {
     switch (op) {
       case 'start': {
@@ -279,5 +282,7 @@ export async function POST(req: Request): Promise<Response> {
     }
     console.error('[ingest]', err);
     return Response.json({ error: 'ingest failed' }, { status: 502, headers: RESPONSE_HEADERS });
+  } finally {
+    ended();
   }
 }

@@ -116,6 +116,18 @@ export interface RefsPage {
   cursor: string | null;
 }
 
+/** A sweep's mark, as a store reads it. */
+export interface SweepMark {
+  /** The id of the sweep. */
+  sweep: string;
+  /**
+   * How many seconds a removal of the sweep still waits, for an operation
+   * under way when the mark was stored to have ended, on a store where this
+   * process cannot count them (lib/sweep.ts). 0 on any other.
+   */
+  unsettled: number;
+}
+
 export interface CaptureStore {
   /** Reported in the capabilities response, so a client can name the backend. */
   readonly name: string;
@@ -215,12 +227,11 @@ export interface CaptureStore {
    */
   writeSweepMark(project: string, sweep: string): Promise<void>;
   /**
-   * The id of the sweep whose mark the project has, or null when it has
-   * none, read past any cache: it is what a sweep checks before it removes
-   * anything. Throws when it cannot be read, and StorageBusy as missingBlobs
-   * does.
+   * The sweep whose mark the project has, or null when it has none, read
+   * past any cache: it is what a sweep checks before it removes anything.
+   * Throws when it cannot be read, and StorageBusy as missingBlobs does.
    */
-  readSweepMark(project: string): Promise<string | null>;
+  readSweepMark(project: string): Promise<SweepMark | null>;
   /**
    * Removes the project's sweep mark, if it has one, with one call and no
    * read: every operation that can add a reference makes it. Throws

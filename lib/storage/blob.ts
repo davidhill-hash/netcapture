@@ -216,6 +216,20 @@ async function refsAt(key: string, useCache: boolean): Promise<string[] | null> 
   return refsList(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer())), key);
 }
 
+/**
+ * How long a removal of a sweep waits from the sweep's mark, in seconds. An
+ * operation under way when the mark was stored may still store references the
+ * walk went past, and on Vercel it runs in a function of its own, which no
+ * other can see or count. What bounds it is the time a function may run:
+ * app/api/ingest/route.ts's maxDuration, 60 seconds, which has to stay below
+ * this. The ten beyond it are for SWEEP_MARK_PUT_MS and the clocks of two
+ * functions, which NTP keeps within a second or so of each other.
+ */
+const SWEEP_SETTLE = 70;
+
+/** The longest the put of a mark may take for the time in it to count: part of what SWEEP_SETTLE has beyond maxDuration. */
+const SWEEP_MARK_PUT_MS = 5000;
+
 /** How many blobs one del() removes: as deleteCapture() removes a capture's objects. */
 const DELETE_BATCH = 500;
 
@@ -361,14 +375,20 @@ export const blobStore: CaptureStore = {
     return { keys, cursor: nextOf(page) };
   },
 
-  // One put, an advanced operation, for each sweep.
+  // One put, an advanced operation, for each sweep. The time in the mark is
+  // what readSweepMark() counts a wait from, and it was taken before the put,
+  // so a put that took long leaves it behind the moment the mark landed: an
+  // operation that began in between could outlast the wait. Such a mark is
+  // not used: a client begins again, which replaces it.
   async writeSweepMark(project, sweep) {
     const key = sweepKey(project);
+    const at = Date.now();
     try {
-      await put(key, JSON.stringify({ sweep }), { access: 'private', contentType: 'application/json', addRandomSuffix: false, allowOverwrite: true, cacheControlMaxAge: 0 });
+      await put(key, JSON.stringify({ sweep, at }), { access: 'private', contentType: 'application/json', addRandomSuffix: false, allowOverwrite: true, cacheControlMaxAge: 0 });
     } catch (err) {
       throw blobFailure(err);
     }
+    if (Date.now() - at > SWEEP_MARK_PUT_MS) throw new StorageBusy(1);
   },
 
   // Past the cache: the mark is what says that nothing was written, and a
@@ -384,7 +404,10 @@ export const blobStore: CaptureStore = {
     }
     if (!result) return null;
     if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${key}: status ${result.statusCode}`);
-    return sweepOfMark(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer())));
+    const mark = sweepOfMark(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer())));
+    if (!mark) return null;
+    const left = Math.ceil(SWEEP_SETTLE - (Date.now() - mark.at) / 1000);
+    return { sweep: mark.sweep, unsettled: Math.min(Math.max(left, 0), SWEEP_SETTLE) };
   },
 
   // A delete of an object that is not stored succeeds and is not billed, as

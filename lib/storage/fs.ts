@@ -516,9 +516,11 @@ export function createFsStore(rootDir: string): CaptureStore {
       await writeJson(pathOfSweep(project), { sweep });
     },
 
+    // Nothing to wait for: this process counts what is under way (lib/sweep.ts).
     async readSweepMark(project) {
       try {
-        return sweepOfMark(await readFile(pathOfSweep(project), 'utf8'));
+        const mark = sweepOfMark(await readFile(pathOfSweep(project), 'utf8'));
+        return mark && { sweep: mark.sweep, unsettled: 0 };
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw err;

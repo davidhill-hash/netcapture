@@ -123,11 +123,11 @@ export function sweepKey(project: string): string {
   return `${blobsPrefix(project)}sweep.json`;
 }
 
-/** The id a stored sweep mark holds, or null for anything else: a mark that cannot be read is no mark, and stops its sweep. */
-export function sweepOfMark(text: string | null): string | null {
+/** What a stored sweep mark holds, or null for anything else: a mark that cannot be read is no mark, and stops its sweep. */
+export function sweepOfMark(text: string | null): { sweep: string; at: number } | null {
   try {
-    const sweep = JSON.parse(text ?? 'null')?.sweep;
-    return typeof sweep === 'string' ? sweep : null;
+    const { sweep, at } = JSON.parse(text ?? 'null') ?? {};
+    return typeof sweep === 'string' ? { sweep, at: Number.isFinite(at) ? at : 0 } : null;
   } catch {
     return null;
   }

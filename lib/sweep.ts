@@ -35,6 +35,17 @@
 // write. Nothing but a sweep looks at a mark, and a client that stops part-way
 // leaves one that the next write removes: it needs no expiry.
 //
+// An operation already under way when the mark is stored has made its first
+// removal, of no mark, and what it stores can land behind the walk. Its second
+// removal then stops the sweep, as long as that comes before the sweep's last
+// check, so a sweep must not remove anything while such an operation can
+// still be running. Where this process runs every operation of the project, it
+// counts them (operationBegins()), and a removal with one under way is refused
+// as for a write. Where functions run on instances that cannot see each other,
+// the store says how long the longest of them can still run (SweepMark), and
+// a removal waits for that, as for a storage that is busy, which costs a sweep
+// that much time and no storage call.
+//
 // What no check sees is an operation that begins after the last check. A chunk
 // a client sends then, which refers to a blob a `have` found before the sweep
 // began, refers to a blob the project lacks once the removal lands; its reads
@@ -45,7 +56,7 @@
 import { randomBytes } from 'node:crypto';
 
 import { isDigest } from './blobs';
-import { readInOrder } from './storage/shared';
+import { readInOrder, StorageBusy } from './storage/shared';
 import type { CaptureStore } from './storage/types';
 
 /**
@@ -203,18 +214,42 @@ export async function beginSweep(store: CaptureStore, project: string): Promise<
 
 /** Whether a sweep's mark is still there: nothing has been written to the project since it began. */
 export const sweepIntact = async (store: CaptureStore, project: string, sweep: string): Promise<boolean> =>
-  (await store.readSweepMark(project)) === sweep;
+  (await store.readSweepMark(project))?.sweep === sweep;
+
+/**
+ * The ingest operations under way in this process, by project. On globalThis,
+ * as the two routes that share it can each have a copy of this module.
+ */
+const opsKey = Symbol.for('netcapture.opsUnderWay');
+const shared = globalThis as unknown as Record<symbol, Map<string, number> | undefined>;
+const opsUnderWay = (shared[opsKey] ??= new Map<string, number>());
+
+/** Counts an ingest operation of `project` as under way, until the function this returns is called. */
+export function operationBegins(project: string): () => void {
+  opsUnderWay.set(project, (opsUnderWay.get(project) ?? 0) + 1);
+  return () => {
+    const left = (opsUnderWay.get(project) ?? 1) - 1;
+    if (left) opsUnderWay.set(project, left);
+    else opsUnderWay.delete(project);
+  };
+}
 
 /**
  * One removal of a sweep: the blobs of `digests` that the project has, if the
- * sweep's mark is still there, or null, with nothing removed, if not. The
- * check comes immediately before the removal. The last removal then takes the
- * mark away, so that a failure before that leaves a request a client can
- * send again, and with the mark gone asks the store once more to remove what
- * it can, for the directories of a project with no blob left.
+ * sweep's mark is still there, or null, with nothing removed, if not, or if
+ * an operation of the project is under way in this process. Throws
+ * StorageBusy while one on another instance may be, which a client waits out
+ * as for a storage that is busy. The check comes immediately before the
+ * removal. The last removal then takes the mark away, so that a failure
+ * before that leaves a request a client can send again, and with the mark
+ * gone asks the store once more to remove what it can, for the directories
+ * of a project with no blob left.
  */
 export async function removeSwept(store: CaptureStore, project: string, sweep: string, digests: string[], last: boolean): Promise<string[] | null> {
-  if (!(await sweepIntact(store, project, sweep))) return null;
+  const mark = await store.readSweepMark(project);
+  if (mark?.sweep !== sweep) return null;
+  if (mark.unsettled > 0) throw new StorageBusy(mark.unsettled);
+  if (opsUnderWay.has(project)) return null;
   const removed = await store.removeBlobs(project, digests);
   if (last) {
     await store.clearSweep(project);

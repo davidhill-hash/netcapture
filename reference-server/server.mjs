@@ -729,7 +729,11 @@ const blobHeaders = (hex) => ({
 // removes anything, a removal reads the mark. The mark still there, and this
 // sweep's, says that no such op has reached either point since the sweep
 // began, so the walk, which came after the mark, saw every refs file there is:
-// refs are written once, and before their chunk.
+// refs are written once, and before their chunk. An op under way when the mark
+// was stored has made its first removal already, and what it stores can land
+// behind the walk: its second removal stops the sweep only if it comes before
+// the last check, so this process counts the ops under way, and a removal with
+// one under way is refused too.
 // The check is one read, however large the project is, and a removal takes at
 // most SWEEP_BATCH blobs, so that a write goes unseen for one batch of
 // removals at most. A second sweep's mark replaces the first's, and that
@@ -768,6 +772,19 @@ async function sweepIntact(project, sweep) {
     if (err.code === 'ENOENT' || err instanceof SyntaxError) return false;
     throw err;
   }
+}
+
+/** The upload ops under way, by project. */
+const opsUnderWay = new Map();
+
+/** Counts an upload op of `project` as under way, until the function this returns is called. */
+function operationBegins(project) {
+  opsUnderWay.set(project, (opsUnderWay.get(project) ?? 0) + 1);
+  return () => {
+    const left = opsUnderWay.get(project) - 1;
+    if (left) opsUnderWay.set(project, left);
+    else opsUnderWay.delete(project);
+  };
 }
 
 /** A removal's body: the blobs to remove, and whether it is the sweep's last, or null for anything else. */
@@ -988,13 +1005,14 @@ async function removeEmptied(project, digests) {
 
 /**
  * One removal of a sweep: the blobs of `digests` that the project has, or
- * null, with nothing removed, when the sweep's mark is gone. The check comes
- * immediately before the removal. The last removal then takes the mark away,
- * so that a failure before that leaves a request a client can send again,
- * and the directories of a project with no blob left go with it.
+ * null, with nothing removed, when the sweep's mark is gone or an upload op
+ * of the project is under way. The check comes immediately before the
+ * removal. The last removal then takes the mark away, so that a failure
+ * before that leaves a request a client can send again, and the directories
+ * of a project with no blob left go with it.
  */
 async function removeSwept(project, sweep, digests, last) {
-  if (!(await sweepIntact(project, sweep))) return null;
+  if (!(await sweepIntact(project, sweep)) || opsUnderWay.has(project)) return null;
   const removed = [];
   for (const digest of digests) {
     try {
@@ -1099,6 +1117,17 @@ async function ingest(req, res, url) {
   const capture = dir(project, id);
   if (!capture) return json(res, 400, { error: 'bad captureId' });
 
+  // A removal of a sweep of the project waits for it (see Reports and sweeps).
+  const ended = operationBegins(project);
+  try {
+    return await ingestOp(res, payload, project, id, capture);
+  } finally {
+    ended();
+  }
+}
+
+/** One upload op of a project, its request read and its names checked. */
+async function ingestOp(res, payload, project, id, capture) {
   if (payload.op === 'start') {
     // The listed fields are stored, and no others: an unrecognised field is
     // ignored. The policy is one only while the feature is advertised.

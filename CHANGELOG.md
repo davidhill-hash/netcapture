@@ -155,7 +155,13 @@ project uses [Semantic Versioning](https://semver.org/).
   page of the sweep's walk does. So a blob any chunk stored before that check refers to
   is never removed, including one written while the sweep is part-way
   through, a project being recorded is not swept, and the check is one read,
-  whatever the project holds. A refs file that cannot be read fails its page,
+  whatever the project holds. A write already under way when a sweep begins
+  made its first removal of no mark, so a removal also waits it out: on files,
+  where a server counts what it is doing, it answers `409` while an upload of
+  the project is under way, and on Vercel Blob, where functions cannot see each
+  other, it answers `503` with `Retry-After` until 70 seconds after the mark,
+  the 60 a function may run and ten more, which a sweep then takes at the least,
+  and which `gc` waits out. A refs file that cannot be read fails its page,
   and nothing is removed from part of a project. The one race left, a chunk
   whose operation begins after the last check and refers to a blob the sweep
   then removes, as one sent after a `have` that came before the sweep began,

@@ -34,6 +34,11 @@
 // to is kept, and the old blobs go once the clients stop. The blobs those
 // clients send are kept by the grace, so that check passes without the mark.
 //
+// What no gap between requests shows is a write already under way when a
+// sweep begins, whose first removal of the mark came before there was a mark.
+// The servers this test starts are given hold-rename-preload.mjs, which holds
+// such a write on demand, for a whole sweep to run beside it.
+//
 // A sweep then removes the directories it left empty, which an upload to the
 // project may be making at that moment. The servers this test starts are
 // given dir-race-preload.mjs, which makes that happen to an upload on
@@ -41,7 +46,8 @@
 
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
@@ -49,6 +55,8 @@ import { applicationBuilt, makeUnreadable, startApplication, startReferenceServe
 
 /** Makes the first mkdir() of each blob directory of a project named dir-race-* fail as a sweep's removal of it would. */
 const DIR_RACE = new URL('./dir-race-preload.mjs', import.meta.url).href;
+/** Holds the rename of a refs file or a blob of a project on demand, through files in NETCAPTURE_TEST_HOLD. */
+const HOLD = new URL('./hold-rename-preload.mjs', import.meta.url).href;
 
 const results = [];
 const check = (name, fn) => {
@@ -957,6 +965,79 @@ async function dirRaceChecks(label, base) {
   });
 }
 
+/** Holds the next rename of a refs file or a blob of `project` (`kind`, refs or blob): `reached()` resolves once it is held, and `release()` lets it go on. */
+async function holding(holds, project, kind) {
+  const file = join(holds, `${project}.${kind}`);
+  await writeFile(file, '');
+  return {
+    reached: async () => {
+      for (let tries = 0; tries < 6000; tries++) {
+        if (await exists(`${file}.held`)) return;
+        await new Promise((done) => setTimeout(done, 5));
+      }
+      throw new Error(`no rename of ${project}'s ${kind} was held within 30 s`);
+    },
+    release: () => rm(file, { force: true }),
+  };
+}
+
+/**
+ * On a server started with hold-rename-preload.mjs: a write that began before
+ * a sweep, and is still under way as the sweep walks and removes. Its first
+ * removal of the mark came before there was a mark, and what it stores has
+ * not landed, so no walk sees it. A server of one process knows it is there:
+ * the removal is refused, and nothing it refers to goes.
+ */
+async function heldChecks(label, base, dir, holds) {
+  const api = client(base);
+  const LIVE = '20261028T180000Z-held';
+  /** A project with one old blob no capture refers to. */
+  const chosenIn = async (name) => {
+    const project = `sweep-held-${name}-${RUN}`;
+    const bytes = content(`held ${name}`);
+    const digest = await api.upload(project, bytes);
+    await age(dir, project, digest, 2 * DAY);
+    return { project, bytes, digest };
+  };
+
+  {
+    const { project: R, bytes, digest } = await chosenIn('refs');
+    const hold = await holding(holds, R, 'refs');
+    await api.start(R, LIVE);
+    const stored = api.chunk(R, LIVE, 1, [entry(0, digest, bytes.length)]);
+    await hold.reached();
+    const res = await api.sweep(R);
+    await hold.release();
+    const reply = await stored;
+    const left = await api.have(R, [digest]);
+    const read = await api.download(R, LIVE);
+    check(`${label}: a chunk under way since before a sweep, whose refs land after its last removal, stops it: 409, and the blob stays`, () => {
+      assert.equal(res.status, 409, JSON.stringify(res.body));
+      assert.deepEqual(res.removed, []);
+      assert.deepEqual([reply.status, reply.body?.refs], [200, 1], JSON.stringify(reply.body));
+      assert.deepEqual(left, []);
+    });
+    check(`${label}: ... and its body reads back whole`, () => assert.deepEqual(bodiesOf(read), [{ text: bytes.toString('utf8'), missing: false }]));
+    await api.remove(R, LIVE);
+    await api.sweep(R, 0);
+  }
+  {
+    const { project: R, bytes, digest } = await chosenIn('blob');
+    const hold = await holding(holds, R, 'blob');
+    const uploaded = api.upload(R, bytes);
+    await hold.reached();
+    const res = await api.sweep(R);
+    await hold.release();
+    await uploaded;
+    const left = await api.have(R, [digest]);
+    check(`${label}: an upload under way since before a sweep, of the blob it chose, stops it: 409, and the blob stays`, () => {
+      assert.equal(res.status, 409, JSON.stringify(res.body));
+      assert.deepEqual(left, []);
+    });
+    await api.sweep(R, 0);
+  }
+}
+
 /** A server without the feature knows no view=blobs: GET is the listing, and DELETE a delete that names no capture. */
 async function offChecks(label, base) {
   const caps = await (await fetch(`${base}/api/ingest`)).json();
@@ -969,6 +1050,8 @@ async function offChecks(label, base) {
   check(`${label}: DELETE view=blobs is a delete without an id: 400`, () => assert.equal(del.status, 400));
 }
 
+/** The directory the servers this test starts look in for what to hold. */
+const holds = await mkdtemp(join(tmpdir(), 'netcapture-blob-sweep-holds-'));
 try {
   if (given) {
     const base = given.replace(/\/+$/, '');
@@ -981,10 +1064,11 @@ try {
       ['reference server', { NETCAPTURE_FEATURES: 'policy,events,blobs' }, true],
       ['reference server, blobs without events', { NETCAPTURE_FEATURES: 'blobs' }, false],
     ]) {
-      const server = await startReferenceServer({ secret: SECRET, env, imports: [DIR_RACE], name: 'netcapture-blob-sweep-' });
+      const server = await startReferenceServer({ secret: SECRET, env: { ...env, NETCAPTURE_TEST_HOLD: holds }, imports: [DIR_RACE, HOLD], name: 'netcapture-blob-sweep-' });
       try {
         await featureChecks(label, server.base, server.dir, { events });
         await dirRaceChecks(label, server.base);
+        await heldChecks(label, server.base, server.dir, holds);
       } finally {
         await server.stop();
       }
@@ -998,13 +1082,14 @@ try {
     if (applicationBuilt()) {
       const app = await startApplication({
         secret: SECRET,
-        env: { NETCAPTURE_FEATURES: 'policy,events,blobs' },
-        imports: [DIR_RACE],
+        env: { NETCAPTURE_FEATURES: 'policy,events,blobs', NETCAPTURE_TEST_HOLD: holds },
+        imports: [DIR_RACE, HOLD],
         name: 'netcapture-blob-sweep-app-',
       });
       try {
         await featureChecks('application', app.base, app.dir, { events: true });
         await dirRaceChecks('application', app.base);
+        await heldChecks('application', app.base, app.dir, holds);
       } finally {
         await app.stop();
       }
@@ -1021,6 +1106,8 @@ try {
 } catch (err) {
   results.push(`  FAIL the test ran to the end\n       ${err.stack || err}`);
   process.exitCode = 1;
+} finally {
+  await rm(holds, { recursive: true, force: true });
 }
 
 console.log(`blob sweep (${given ?? 'reference server'})`);

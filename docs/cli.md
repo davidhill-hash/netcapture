@@ -723,7 +723,10 @@ swept blobs/blog: removed 88 (41.0M) · kept 1,124 (260.4M)
 
 A project that is written while the sweep runs, as one that is being
 recorded with bodies stored as blobs is, is not swept: `gc` stops, says when to ask again and exits 1,
-as it does when the server stays too busy. When it had removed blobs by then,
+as it does when the server stays too busy. A server can ask a removal to wait
+for uploads already under way when the sweep began, as the application does on
+Vercel Blob for up to 70 seconds, and `gc` waits and goes on. When it had
+removed blobs by then,
 it says how many: those it removed stay removed, and the blobs a write
 refers to are kept.
 

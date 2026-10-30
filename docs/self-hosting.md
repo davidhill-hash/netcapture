@@ -83,9 +83,11 @@ reads every reference object the project's captures keep, one for each seq
 that refers to a blob, a simple operation unless the CDN still has it from an
 earlier read: they never change, and are cached for a year. A sweep adds one
 advanced operation to begin, one simple operation for every page, and one for
-every 1,000 blobs it removes. A project of 30,000 objects with 1,500 reference
-objects costs about 30 to 60 advanced operations a report, as much a sweep, and
-up to 1,500 simple operations when its references were not read before: on
+every 1,000 blobs it removes, and takes 70 seconds at the least: a function
+another instance runs cannot be seen, so a removal waits out the time an upload
+under way when the sweep began could still take, and `gc` waits with it. A
+project of 30,000 objects with 1,500 reference objects costs about 30 to 60
+advanced operations a report, as much a sweep, and up to 1,500 simple operations when its references were not read before: on
 Hobby, a sweep a day spends most of the month's advanced operations, so do not
 sweep on a schedule there. While a server offers blobs, a `have` also makes a
 delete, which Vercel does not bill, and a chunk with references and a blob two:

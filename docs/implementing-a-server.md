@@ -232,9 +232,24 @@ removal reads the mark, past any cache, immediately before it removes
 anything, and answers `409` with `Retry-After` when it is gone or another
 sweep's; reading it as there when it could not be read would remove blobs on
 no evidence, so fail the request instead. Remove at most 1,000 blobs a
-request. Test the races by making a write in each gap of a sweep, as
+request.
+
+That second removal has to come before the sweep's last check, and nothing
+makes a slow write hurry, so a sweep has to wait out every operation that began
+before its mark. With one process, count the operations of each project from
+when you have read the request to when you answer, and answer a removal `409`
+while the count is not zero: both servers here do, so run one of them per
+directory. Where processes cannot see each other, as on a serverless platform,
+wait out the longest one can run: keep the time in the mark, and answer `503`
+with `Retry-After` until that has passed, as the application does on Vercel
+Blob, where the wait is the 60 seconds a function may run and ten more. Then
+take that time before you store the mark and refuse a mark that took long to
+store, or a write that began in between outlasts the wait.
+
+Test the races by making a write in each gap of a sweep, as
 `reference-server/tests/blob-sweep.test.mjs` does over HTTP, and before each
-storage call, as `lib/tests/blob-sweep.test.mjs` does.
+storage call, as `lib/tests/blob-sweep.test.mjs` does, and hold a write at the
+store while a whole sweep runs beside it, as both of them do.
 
 **Replace chunks; never append.** Store each chunk at
 `(project, captureId, seq)` and overwrite on a repeated `seq`. In a relational

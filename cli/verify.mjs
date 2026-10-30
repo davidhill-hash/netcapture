@@ -254,14 +254,23 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
   const SWEPT = `zzzz-verify-sweep-${randomUUID().slice(0, 8)}`;
   /** The blobs the blobs section uploaded to SWEPT: all the cleanup may name. */
   const sweptDigests = [];
-  /** One request of a sweep of SWEPT: `query` after the project, and a removal's body, if it has one. */
+  /**
+   * One request of a sweep of SWEPT: `query` after the project, and a
+   * removal's body, if it has one. A 503 with Retry-After is waited out, as a
+   * client does: a server can ask a removal to wait for what was under way
+   * when the sweep began.
+   */
   const sweeping = async (query, body) => {
-    const res = await fetch(`${BASE}/api/captures?view=blobs&project=${SWEPT}${query}`, {
-      method: 'DELETE',
-      headers: { 'x-netcapture-secret': secret, ...(body ? { 'content-type': 'application/json' } : {}) },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
-    return [res, await res.json().catch(() => ({}))];
+    for (let tries = 1; ; tries++) {
+      const res = await fetch(`${BASE}/api/captures?view=blobs&project=${SWEPT}${query}`, {
+        method: 'DELETE',
+        headers: { 'x-netcapture-secret': secret, ...(body ? { 'content-type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      const wait = Number(res.headers.get('retry-after'));
+      if (res.status !== 503 || !Number.isSafeInteger(wait) || wait < 1 || tries === 4) return [res, await res.json().catch(() => ({}))];
+      await new Promise((done) => setTimeout(done, Math.min(wait, 90) * 1000));
+    }
   };
 
   // The entries of the main capture's first two chunks, as sent, for the

@@ -63,7 +63,7 @@ const script = (file, args, url) =>
 /**
  * A proxy in front of `target`. `hooks.caps(caps)` rewrites the handshake;
  * `hooks.answer(method, url, body)` may answer a request itself with
- * [status, json]; `hooks.upload(payload)` may rewrite an upload's decoded
+ * [status, json, headers]; `hooks.upload(payload)` may rewrite an upload's decoded
  * body, or refuse it by returning [status, json]; `hooks.reply(payload,
  * body)` may rewrite the JSON reply to an upload that succeeded. Everything
  * else is passed through unchanged.
@@ -96,8 +96,8 @@ async function proxy(target, hooks = {}) {
       }
       const own = await hooks.answer?.(req.method, url, raw, req.headers);
       if (own) {
-        const [status, body] = own;
-        res.writeHead(status, { 'content-type': 'application/json', 'x-netcapture-protocol': '1', 'cache-control': 'no-store' });
+        const [status, body, extra] = own;
+        res.writeHead(status, { 'content-type': 'application/json', 'x-netcapture-protocol': '1', 'cache-control': 'no-store', ...extra });
         return res.end(JSON.stringify(body));
       }
       const headers = {};
@@ -733,6 +733,23 @@ try {
           return res.ok ? [200, { ...(await res.json()), removed: JSON.parse(raw.toString()).digests }] : null;
         },
       },
+      [],
+    ],
+    [
+      // As the application on Vercel Blob answers, while what was under way
+      // when the sweep began can still be running.
+      'a server that asks the first removal of each sweep to wait',
+      (() => {
+        const waited = new Set();
+        return {
+          answer: async (method, url) => {
+            const sweep = url.searchParams.get('sweep');
+            if (method !== 'DELETE' || url.searchParams.get('view') !== 'blobs' || !sweep || waited.has(sweep)) return null;
+            waited.add(sweep);
+            return [503, { error: 'storage is busy', retryAfter: 1 }, { 'retry-after': '1' }];
+          },
+        };
+      })(),
       [],
     ],
     [
