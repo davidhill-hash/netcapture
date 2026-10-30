@@ -220,6 +220,10 @@ one larger). Put in the cursor only what you need to go on from: the last
 key you gave, not a position, which a capture deleted between two pages
 would move. A page that fails to read a refs object fails, with no rows
 from it: one read as listing nothing would free the blobs its chunk refers to.
+A store's rate limit is the exception, as it says nothing of what is stored: a
+page that has read some answers those with a cursor after the last it read,
+or a first walk of a large project would read one page again and again,
+spending the limit on what it has read already.
 A refs object that is gone when you read it belonged to a capture deleted
 since you listed it: leave it out, but only on the word of the store itself.
 A cache can keep a not-found for a key that has been written again, so read

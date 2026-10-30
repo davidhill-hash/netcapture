@@ -138,7 +138,10 @@ project uses [Semantic Versioning](https://semver.org/).
   stored size and its age in seconds, and then the digests the refs kept for
   each seq name, for the client to join. A page lists at most 1,000 blobs, or
   makes one listing of the project and reads at most 200 refs files and 2 MB
-  of them, or one larger; `limit` asks for less. Without a project it walks
+  of them, or one larger; `limit` asks for less. A store's rate limit ends a
+  page where it refuses a read, with what it read and a cursor from there, so
+  that a first walk of a large project goes forward in one run of `gc`, and a
+  page answers `503` only when it read nothing. Without a project it walks
   every project that has blobs, those whose captures are all deleted included,
   which no other listing shows. A sweep runs only when it is asked for:
   deleting a capture leaves its blobs, which other captures may refer to.

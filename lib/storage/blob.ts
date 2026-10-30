@@ -365,14 +365,15 @@ export const blobStore: CaptureStore = {
     const [at, after = ''] = (cursor ?? '').split('\n');
     const page = await listed({ prefix: `${projectKey(project)}/`, cursor: at || undefined, limit: 1000 });
     const refs = page.blobs.filter((blob) => isRefsKey(blob.pathname, project) && blob.pathname > after).sort((a, b) => (a.pathname < b.pathname ? -1 : 1));
+    const within = (key: string) => `${at ?? ''}\n${key}`;
     const keys: string[] = [];
     let bytes = 0;
     for (const { pathname, size } of refs) {
-      if (keys.length && (keys.length === limit || bytes + size > maxBytes)) return { keys, cursor: `${at ?? ''}\n${keys.at(-1)}` };
+      if (keys.length && (keys.length === limit || bytes + size > maxBytes)) return { keys, cursor: within(keys.at(-1)!), after: within };
       keys.push(pathname);
       bytes += size;
     }
-    return { keys, cursor: nextOf(page) };
+    return { keys, cursor: nextOf(page), after: within };
   },
 
   // One put, an advanced operation, for each sweep. The time in the mark is

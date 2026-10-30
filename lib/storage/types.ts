@@ -114,6 +114,8 @@ export interface BlobPage {
 export interface RefsPage {
   keys: string[];
   cursor: string | null;
+  /** The cursor that goes on after one of `keys`, for a page that gets no further. */
+  after(key: string): string;
 }
 
 /** A sweep's mark, as a store reads it. */

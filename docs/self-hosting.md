@@ -98,11 +98,15 @@ limit has not been measured; one that is refused fails its operation with
 
 No request of a report or a sweep depends on the size of the project
 ([protocol](protocol.md#get-apicapturesviewblobs-report-blobs)): a page makes
-one listing and reads at most 200 reference objects, eight at a time, so about
-ten seconds at Hobby's 20 reads a second, cold, and a removal reads one object
-and deletes at most 1,000. A project of any size is reported by `gc` in as many
-requests as it takes, each of which ends well inside the time a function
-may run; a store that is rate limited answers `503`, and `gc` waits and goes on.
+one listing and reads at most 200 reference objects, eight at a time, and a
+removal reads one object and deletes at most 1,000. A project of any size is
+reported by `gc` in as many requests as it takes, each of which ends well
+inside the time a function may run. A store that is rate limited ends a page
+where it refuses a read, and the walk goes on from there, so that a first walk
+of a project, at the 20 reads a second of Hobby, takes about a second for
+every 20 reference objects, in one run of `gc`. That is the store's limit as
+it is documented, and a walk of it was simulated: it has not been measured on
+the real service.
 
 Measured on filesystem storage, on an Apple A18 Pro with an SSD, with
 `node test/measure/blob-walk-cost.mjs`: on a project of 100,000 reference

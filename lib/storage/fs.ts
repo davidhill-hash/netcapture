@@ -494,6 +494,7 @@ export function createFsStore(rootDir: string): CaptureStore {
     async refsPage(project, cursor, limit, maxBytes) {
       const top = pathOf(projectKey(project));
       const budget: WalkBudget = { dirs: WALK_DIRS };
+      const after = (key: string) => key.slice(projectKey(project).length + 1);
       const keys: string[] = [];
       let bytes = 0;
       let last = '';
@@ -504,12 +505,12 @@ export function createFsStore(rootDir: string): CaptureStore {
           throw err;
         });
         if (!info) continue;
-        if (keys.length && (keys.length === limit || bytes + info.size > maxBytes)) return { keys, cursor: last };
+        if (keys.length && (keys.length === limit || bytes + info.size > maxBytes)) return { keys, cursor: last, after };
         keys.push(`${projectKey(project)}/${path.join('/')}`);
         bytes += info.size;
         last = path.join('/');
       }
-      return { keys, cursor: budget.stopped ? budget.stopped.join('/') : null };
+      return { keys, cursor: budget.stopped ? budget.stopped.join('/') : null, after };
     },
 
     async writeSweepMark(project, sweep) {

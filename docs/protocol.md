@@ -848,8 +848,10 @@ either. The time a page takes therefore does not depend on how many
 references the project keeps; docs/self-hosting.md says what was measured.
 A server keeps to bounds of its own, so that a page answers well within 20
 seconds, as every request must, however much the project holds. A store that
-limits how fast it can be read is met as a `503` with `Retry-After`, as any
-request meets it, after which a client asks for the same page again.
+limits how fast it can be read ends a page early, with what it read and a
+`cursor` from there, so that a walk goes forward whatever the limit. One that
+has read nothing is a `503` with `Retry-After`, as any request meets it, after
+which a client asks for the same page again.
 
 Without `project`, `GET /api/captures?view=blobs[&limit={n}][&cursor={cursor}]`
 walks every project that has at least one blob, by name, a project whose

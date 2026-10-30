@@ -91,9 +91,10 @@ export const BLOBS_PAGE = 1000;
 /**
  * How many refs objects one page of view=blobs reads at most, and how many
  * bytes of them, or one larger: what keeps a page well within 20 seconds
- * however large the project is (docs/protocol.md, view=blobs). 200 is
- * ten seconds of reads at the 20 a second Vercel Blob's Hobby plan allows,
- * eight at a time, and the bytes keep the answer under Vercel's 4.5 MB.
+ * however large the project is (docs/protocol.md, view=blobs). 200 is about
+ * two seconds of reads, eight at a time, and a store that allows fewer a
+ * second, as Vercel Blob's Hobby plan does 20, ends the page where it refuses
+ * one (blobsPage()). The bytes keep the answer under Vercel's 4.5 MB.
  */
 export const REFS_PAGE = 200;
 export const REFS_PAGE_BYTES = 2_000_000;
@@ -177,10 +178,22 @@ export async function blobsPage(store: CaptureStore, project: string, walk: Walk
   }
   const page = await store.refsPage(project, walk.at, Math.min(limit, REFS_PAGE), REFS_PAGE_BYTES);
   const refs = new Set<string>();
-  // A refs object gone when it is read belonged to a capture deleted since
-  // it was listed, whose references no longer count.
-  for await (const digests of readInOrder(page.keys, (key) => store.readRefs(key), REFS_READS)) {
-    for (const digest of digests ?? []) refs.add(digest);
+  let read = 0;
+  try {
+    // A refs object gone when it is read belonged to a capture deleted since
+    // it was listed, whose references no longer count.
+    for await (const digests of readInOrder(page.keys, (key) => store.readRefs(key), REFS_READS)) {
+      for (const digest of digests ?? []) refs.add(digest);
+      read += 1;
+    }
+  } catch (err) {
+    // A rate limit says nothing of what is stored, and only that a page should
+    // stop: what it read is answered, and the walk goes on after it, or a
+    // first read of a project, which the CDN has none of, would ask for one
+    // page again and again and spend the limit on what it had read already.
+    // Any other failure, and a limit met before anything was read, fail it.
+    if (!(err instanceof StorageBusy) || !read) throw err;
+    return { project, blobs: [], refs: [...refs], cursor: cursorFor(project, { walk: 'refs', at: page.after(page.keys[read - 1]!) }, sweep) };
   }
   const end = sweep === null ? {} : { walked: walkProof(project, sweep) };
   return { project, blobs: [], refs: [...refs], ...(page.cursor === null ? end : { cursor: cursorFor(project, { walk: 'refs', at: page.cursor }, sweep) }) };
