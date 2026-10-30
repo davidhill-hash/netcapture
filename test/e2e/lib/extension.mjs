@@ -23,6 +23,9 @@ import { lastOpenedPage, waitFor, withTimeout } from './util.mjs';
 const GONE =
   /Target closed|Session closed|detached|No target|Execution context was destroyed|context.*destroyed|Inspected target navigated or closed/i;
 
+/** A line of the worker's console as logTo() writes it. */
+const logLine = ({ at, worker, type, text }) => `${new Date(at).toISOString()} worker ${worker} ${type}: ${text}\n`;
+
 export class Extension {
   /** The extension `id` in `browser`, once its worker is up and the messenger open. */
   static async attach(browser, id) {
@@ -39,6 +42,8 @@ export class Extension {
     this.id = id;
     /** Console output of every worker instance: { at, worker, type, text }. background.js reports failures as console.warn('[har] ...'). */
     this.logs = [];
+    /** Where each line of it is written as it comes, once logTo() is called: a file of the run directory, kept with a failed run. */
+    this.logFile = null;
     this.worker = null; // { target, handle, generation }
     this.generation = 0;
     this.popup = null;
@@ -74,7 +79,12 @@ export class Extension {
     const handle = await target.worker();
     if (!handle) throw new Error('service worker target has no worker handle');
     const generation = ++this.generation;
-    handle.on('console', (msg) => this.logs.push({ at: Date.now(), worker: generation, type: msg.type(), text: msg.text() }));
+    handle.on('console', (msg) => {
+      const line = { at: Date.now(), worker: generation, type: msg.type(), text: msg.text() };
+      this.logs.push(line);
+      // Not after the browser closed it (see launchChrome()).
+      if (this.logFile && !this.logFile.writableEnded) this.logFile.write(logLine(line));
+    });
     this.worker = { target, handle, generation };
     return this.worker;
   }
@@ -116,6 +126,17 @@ export class Extension {
 
   async manifestVersion() {
     return this.evaluate(() => chrome.runtime.getManifest().version);
+  }
+
+  /**
+   * Write the worker's console to `stream` as well, what it said so far
+   * first: a failed run keeps it, where a failed write or event handler is
+   * logged ('[har] ...'). A file that cannot be written fails nothing.
+   */
+  logTo(stream) {
+    stream.on('error', () => {});
+    this.logFile = stream;
+    for (const line of this.logs) stream.write(logLine(line));
   }
 
   /** The worker's console warnings from background.js ('[har] ...'). */
@@ -291,6 +312,15 @@ export class Extension {
     return this.sendMessage({ type: 'status' });
   }
 
+  /**
+   * What the worker says of the recording capture's requests whose entries
+   * are not stored yet (see Capture.unfiled() in capture.js): each with what
+   * it waits for and for how long. None from a release without it.
+   */
+  async unfiled() {
+    return (await this.sendMessage({ type: 'unfiled' }))?.unfiled ?? [];
+  }
+
   /** Poll status() until `predicate` accepts it; resolves to that state. */
   async waitForState(predicate, { timeout = 15_000, what = 'recorder state' } = {}) {
     let last = null;
@@ -436,6 +466,13 @@ export class Extension {
       return {
         title: $('#title').textContent,
         recording: $('#dot').classList.contains('on'),
+        // The blobs waiting to upload, "4 (12.1 MB)", for a capture whose server takes blobs; null when not shown.
+        blobs: visible('#blobs') ? $('#blobs').textContent : null,
+        // What the extension keeps in this browser, "12.1 MB", shown for a
+        // capture that keeps every body with no limit, or past 2 GiB; null
+        // when not shown. And whether the warning past 2 GiB shows.
+        local: visible('#local') ? $('#local').textContent : null,
+        localWarning: visible('#localWarn'),
         toggle: $('#toggle').textContent,
         toggleDisabled: $('#toggle').disabled,
         project: $('#project').value,
@@ -820,7 +857,10 @@ export class Extension {
    * asked chrome.downloads for. Under setDownloadBehavior 'allow' Chrome
    * names the file itself and skips the Save As prompt, so the request
    * (filename, saveAs) is observed by wrapping chrome.downloads.download in
-   * the worker. Needs allowDownloads() first.
+   * the worker, which also reads what the URL it is given holds (an object
+   * URL the offscreen document made, which the worker can read as it is of
+   * the extension's origin), for `sameAsRequested`. Needs allowDownloads()
+   * first.
    */
   async saveHar({ captureId = null, timeout = 30_000 } = {}) {
     if (!this.downloadDir) throw new Error('saveHar: call allowDownloads(dir) first');
@@ -845,8 +885,14 @@ export class Extension {
       if (globalThis.__e2eDownloads) return;
       globalThis.__e2eDownloads = [];
       const original = chrome.downloads.download.bind(chrome.downloads);
-      chrome.downloads.download = (options, ...rest) => {
-        globalThis.__e2eDownloads.push({ filename: options?.filename, saveAs: options?.saveAs, url: String(options?.url ?? '') });
+      chrome.downloads.download = async (options, ...rest) => {
+        const url = String(options?.url ?? '');
+        const row = { filename: options?.filename, saveAs: options?.saveAs, url, text: null };
+        globalThis.__e2eDownloads.push(row);
+        // Read before Chrome is asked, which lets go of the URL once done.
+        row.text = await fetch(url)
+          .then((res) => res.text())
+          .catch((err) => `unreadable: ${err}`);
         return original(options, ...rest);
       };
     });
@@ -866,14 +912,12 @@ export class Extension {
       .map(([name]) => name);
     const requested = await this.evaluate(() => globalThis.__e2eDownloads.splice(0));
     const text = files.length === 1 ? await readFile(join(this.downloadDir, files[0]), 'utf8') : null;
-    const prefix = 'data:application/json;base64,';
-    const fromUrl = requested[0]?.url.startsWith(prefix) ? Buffer.from(requested[0].url.slice(prefix.length), 'base64').toString('utf8') : null;
     return {
       messages,
       items,
       files,
-      requested: requested.map(({ url, ...rest }) => ({ ...rest, urlChars: url.length })),
-      sameAsRequested: text != null && text === fromUrl,
+      requested: requested.map(({ url, text: _text, ...rest }) => ({ ...rest, scheme: url.slice(0, url.indexOf(':')), urlChars: url.length })),
+      sameAsRequested: text != null && text === requested[0]?.text,
       har: text ? JSON.parse(text) : null,
     };
   }
@@ -911,6 +955,16 @@ export class Extension {
         if (names.includes('entries')) out.entries = await wrap(t.objectStore('entries').count());
         if (names.includes('pages')) out.pages = await wrap(t.objectStore('pages').count());
         if (names.includes('events')) out.events = await wrap(t.objectStore('events').count());
+        if (names.includes('blobs')) {
+          out.blobs = await wrap(t.objectStore('blobs').count());
+          // Every blob record, and every payload, by the capture it belongs
+          // to, whether or not the capture still has a record: none should
+          // outlive its capture. Both are kept under [captureId, digest].
+          out.blobRows = {};
+          for (const name of ['blobs', 'payloads'].filter((n) => names.includes(n))) {
+            for (const [captureId] of await wrap(t.objectStore(name).getAllKeys())) out.blobRows[captureId] = (out.blobRows[captureId] ?? 0) + 1;
+          }
+        }
         if (names.includes('captures')) {
           for (const record of await wrap(t.objectStore('captures').getAll())) {
             const only = IDBKeyRange.only(record.captureId);
@@ -918,6 +972,11 @@ export class Extension {
               entries: await wrap(t.objectStore('entries').index('captureId').count(only)),
               pages: await wrap(t.objectStore('pages').index('captureId').count(only)),
               ...(names.includes('events') ? { events: await wrap(t.objectStore('events').index('captureId').count(only)) } : {}),
+              // The blobs whose payload this browser still holds, each in the
+              // payloads store beside its record.
+              ...(names.includes('blobs')
+                ? { blobs: names.includes('payloads') ? await wrap(t.objectStore('payloads').index('captureId').count(only)) : 0, blobsOff: record.blobsOff ?? null }
+                : {}),
               seq: record.seq,
               stopped: record.stopped,
               finished: Boolean(record.finished),
@@ -1029,11 +1088,16 @@ export class Extension {
       });
       try {
         for (const name of db.objectStoreNames) {
-          out.db[name] = await new Promise((res, rej) => {
+          const rows = await new Promise((res, rej) => {
             const r = db.transaction(name, 'readonly').objectStore(name).getAll();
             r.onsuccess = () => res(r.result);
             r.onerror = () => rej(r.error);
           });
+          // A blob's payload is a Blob, which JSON would write as {}: its text, as stored.
+          for (const row of rows) {
+            if (row && typeof row === 'object' && row.blob instanceof Blob) row.blob = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await row.blob.arrayBuffer());
+          }
+          out.db[name] = rows;
         }
       } finally {
         db.close();
@@ -1108,19 +1172,56 @@ export class Extension {
    * on `server`, and the counters agree with the queue; resolves to the
    * state. For a page whose request count is not fixed, such as one in a tab
    * opened while recording: requests that finished before those are filed
-   * by then too.
+   * by then too. A timeout says which parts are still missing, what the
+   * extension says each request it has not filed waits for (a body Chrome
+   * has not handed over, its room in the budget of bodies in flight, its
+   * entry being stored, or the request still in flight), or, for one it
+   * no longer lists, what it said last and how long before, and the
+   * worker's last warnings (a write or an event handler that failed is
+   * logged there). The worker's whole console is in the run directory.
    */
   async waitForAllRecorded(urlParts, { server = null, project = null, timeout = 15_000 } = {}) {
-    await waitFor(
-      async () => {
-        const urls = (await this.queuedEntries()).map((e) => e.url);
-        const state = await this.status();
-        if (server && state.captureId)
-          urls.push(...(await serverIndex({ url: server.url, captureId: state.captureId, project: project ?? state.project })).map((r) => r.url));
-        return urlParts.every((part) => urls.some((u) => u?.includes(part)));
-      },
-      { timeout, what: `requests matching ${urlParts.join(', ')} recorded` },
-    );
+    let missing = urlParts;
+    let unfiled = [];
+    // What the extension said last of each part's request, and when: one
+    // that left its report without being recorded failed on its way.
+    const lastSaid = new Map();
+    try {
+      await waitFor(
+        async () => {
+          const urls = (await this.queuedEntries()).map((e) => e.url);
+          const state = await this.status();
+          if (server && state.captureId)
+            urls.push(...(await serverIndex({ url: server.url, captureId: state.captureId, project: project ?? state.project })).map((r) => r.url));
+          missing = urlParts.filter((part) => !urls.some((u) => u?.includes(part)));
+          if (missing.length) {
+            unfiled = await this.unfiled();
+            for (const part of missing) {
+              const rows = unfiled.filter((r) => r.url?.includes(part));
+              if (rows.length) lastSaid.set(part, { at: Date.now(), rows });
+            }
+          }
+          return missing.length === 0;
+        },
+        { timeout, what: `requests matching ${urlParts.join(', ')} recorded` },
+      );
+    } catch (err) {
+      // For each part missing, what the extension says its request waits
+      // for, or that it knows of none: Chrome never reported it, or it
+      // failed on its way, which the warnings say, and what it said last.
+      const now = Date.now();
+      const strip = (rows) => rows.map(({ url, ...rest }) => rest);
+      const said = Object.fromEntries(
+        missing.map((part) => {
+          const rows = unfiled.filter((r) => r.url?.includes(part));
+          if (rows.length) return [part, strip(rows)];
+          const last = lastSaid.get(part);
+          return [part, last ? { now: 'no request of it waiting', before: strip(last.rows), msAgo: now - last.at } : 'no request of it waiting, nor ever listed'];
+        }),
+      );
+      err.message += `; missing, and what the extension says each waits for: ${JSON.stringify(said)}; the worker's last warnings: ${JSON.stringify(this.warnings().slice(-10).map((w) => w.slice(0, 300)))}`;
+      throw err;
+    }
     return this.waitForState((s) => s.pending === s.entries - s.uploaded, { timeout, what: 'the counters to agree with the queue' });
   }
 

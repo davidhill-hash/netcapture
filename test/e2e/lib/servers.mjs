@@ -167,6 +167,9 @@ export async function startFixtureSite(options = {}) {
 
 const HOP_BY_HOP = ['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer'];
 
+/** The digest a body refers to when it is a blob reference (a `_blob` and no `text`), or null. */
+const referenceOf = (holder) => (holder && typeof holder === 'object' && !('text' in holder) && typeof holder._blob?.digest === 'string' ? holder._blob.digest : null);
+
 /**
  * An HTTP proxy on a free port of 127.0.0.1 in front of `target` (a server
  * URL), which the extension is pointed at instead of the server itself.
@@ -175,17 +178,23 @@ const HOP_BY_HOP = ['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 
  * arrival and as a 'row' event once answered: { at, method, path, bytes,
  * phase, status, releasedAt, respondedAt }, plus, for an ingest POST whose
  * body it can read, { op, captureId, project, seq, entries, pages, urls, raw
- * (decoded bytes), redacted }. `phase` is whatever proxy.phase held when the
- * request arrived, so a scenario can tell which step sent it.
+ * (decoded bytes), redacted }, and of the blobs feature `digests` (a have's),
+ * `digest` (a blob's), `blobs` (the digest each of a chunk's entries' response
+ * bodies refers to, in order, null for a body inline), `references` (the
+ * distinct digests its entries refer to, request bodies' included) and
+ * `reply` (what the server answered, as JSON). `phase` is whatever proxy.phase held when the request arrived, so a
+ * scenario can tell which step sent it.
  *
  * hold(row) may return a number of milliseconds to keep a request before
  * forwarding it, or a promise to keep it until that settles, for a scenario
  * that releases it after a step of its own (releasedAt stays null until
  * then). refuse(row) may return {
  * status, headers, body } to answer without forwarding, as a proxy with its
- * own body-size limit does.
+ * own body-size limit does. rewrite(row, reply) may return another JSON
+ * reply for the client than the server's, as a server that answers without
+ * a member of the reply does.
  */
-export async function startIngestProxy({ target, hold = () => 0, refuse = () => null } = {}) {
+export async function startIngestProxy({ target, hold = () => 0, refuse = () => null, rewrite = null } = {}) {
   const upstream = new URL(target);
   const proxy = new EventEmitter();
   proxy.setMaxListeners(50);
@@ -223,6 +232,12 @@ export async function startIngestProxy({ target, hold = () => 0, refuse = () => 
           redacted: payload.redacted,
           // The payload's top-level fields, to tell what a client sent from what a server kept.
           fields: Object.keys(payload),
+          digests: Array.isArray(payload.digests) ? payload.digests : null,
+          digest: typeof payload.digest === 'string' ? payload.digest : null,
+          blobs: Array.isArray(payload.entries) ? payload.entries.map((e) => referenceOf(e?.response?.content)) : null,
+          references: Array.isArray(payload.entries)
+            ? [...new Set(payload.entries.flatMap((e) => [referenceOf(e?.response?.content), referenceOf(e?.request?.postData)]).filter(Boolean))]
+            : null,
         });
       } catch (err) {
         row.parseError = String(err);
@@ -263,7 +278,16 @@ export async function startIngestProxy({ target, hold = () => 0, refuse = () => 
       up.on('end', () => {
         const replyHeaders = { ...up.headers };
         for (const name of HOP_BY_HOP) delete replyHeaders[name];
-        const data = Buffer.concat(out);
+        let data = Buffer.concat(out);
+        if (row.op) {
+          try {
+            row.reply = JSON.parse(data.toString('utf8'));
+          } catch {
+            /* not JSON */
+          }
+          const rewritten = row.reply !== undefined && rewrite ? rewrite(row, row.reply) : null;
+          if (rewritten) data = Buffer.from(JSON.stringify(rewritten));
+        }
         replyHeaders['content-length'] = String(data.length);
         answer(up.statusCode, replyHeaders, data);
       });

@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 
-import { Capture, fitEntry } from '../capture.js';
+import { BODIES_IN_FLIGHT, BodyBudget, Capture, PROBE_REQUEST_ID, fitEntry } from '../capture.js';
 import { documentTitle, maskTitle } from '../title.js';
 import { DEFAULTS } from '../config.js';
 import { ValueLinker } from '../links.js';
@@ -3360,6 +3360,395 @@ const message = (capture, id, ts, i, data = JSON.stringify({ i })) =>
 
   const small = { request: { url: 'https://example.com/' }, response: { status: 200, content: { size: 2, text: 'ok' } } };
   check('an entry that fits is returned as it is', () => assert.equal(fitEntry(small, 64_000), small));
+}
+
+// --- the response bodies in flight -------------------------------------------
+{
+  const budget = new BodyBudget(100);
+  const order = [];
+  const a = await budget.acquire(60);
+  const b = await budget.acquire(40);
+  const c = budget.acquire(10).then((p) => (order.push('c'), p));
+  const d = budget.acquire(1).then((p) => (order.push('d'), p));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const waitedWhileFull = [...order];
+  a.release();
+  a.release(); // a second release frees nothing more
+  const [pc, pd] = await Promise.all([c, d]);
+  const usedAfter = budget.used;
+  b.release();
+  pc.release();
+  pd.release();
+  const huge = await budget.acquire(1_000);
+  const behindHuge = budget.acquire(1).then(() => 'granted');
+  const raced = await Promise.race([behindHuge, new Promise((resolve) => setTimeout(() => resolve('waiting'), 20))]);
+  huge.resize(50);
+  const afterResize = await Promise.race([behindHuge, new Promise((resolve) => setTimeout(() => resolve('waiting'), 20))]);
+  check('the bodies in flight: 128 MiB in all', () => assert.equal(BODIES_IN_FLIGHT, 134_217_728));
+  check('a permit is granted at once while it fits, and waits while it does not', () => {
+    assert.deepEqual(waitedWhileFull, []);
+    assert.deepEqual(order, ['c', 'd']);
+    assert.equal(usedAfter, 51);
+  });
+  check('a body larger than the whole budget goes alone, and resize() counts it again without waiting', () => {
+    assert.equal(raced, 'waiting');
+    assert.equal(afterResize, 'granted');
+  });
+}
+
+{
+  // Two bodies of 80 bytes against a budget of 100: the second is asked of
+  // Chrome only once the first one's entry is stored.
+  const budget = new BodyBudget(100);
+  const asked = [];
+  let storeFirst;
+  const stored = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    budget,
+    onPage: () => {},
+    onEntry: (entry) => {
+      stored.push(entry.request.url);
+      if (stored.length === 1) return new Promise((resolve) => (storeFirst = resolve));
+      return undefined;
+    },
+    send: async (_target, method, params) => {
+      if (method === 'Network.getResponseBody') {
+        asked.push(params.requestId);
+        return { body: 'x'.repeat(80), base64Encoded: false };
+      }
+      return {};
+    },
+  });
+  const get = async (id) => {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      request: { url: `https://example.com/${id}`, method: 'GET', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: id,
+      type: 'Fetch',
+      response: { status: 200, mimeType: 'application/json', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.dataReceived', { requestId: id, dataLength: 80, encodedDataLength: 80 });
+    return capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 80 });
+  };
+  await get('b1');
+  const second = get('b2');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const askedBefore = [...asked];
+  storeFirst();
+  await second;
+  check('a body that does not fit beside one in flight is asked for once that one is stored', () => {
+    assert.deepEqual(askedBefore, ['b1']);
+    assert.deepEqual(asked, ['b1', 'b2']);
+    assert.deepEqual(stored, ['https://example.com/b1', 'https://example.com/b2']);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check('every permit is released once its entry is stored', () => assert.equal(budget.used, 0));
+}
+
+{
+  // Bodies whose length Chrome did not report before they are read, as a
+  // response served from the cache: each is counted as large as a body the
+  // capture keeps can be until it is read, then as what it holds. Asked for
+  // as 0 bytes, any number of them were read at once, whatever was held.
+  const budget = new BodyBudget(100);
+  const asked = [];
+  let storeFirst;
+  const stored = [];
+  let usedWhileFirstHeld = null;
+  const capture = new Capture({
+    config: { ...DEFAULTS, maxBodyBytes: 100 },
+    matches: () => true,
+    budget,
+    onPage: () => {},
+    onEntry: (entry) => {
+      stored.push(entry.request.url);
+      if (stored.length === 1) {
+        usedWhileFirstHeld = budget.used;
+        return new Promise((resolve) => (storeFirst = resolve));
+      }
+      return undefined;
+    },
+    send: async (_target, method, params) => {
+      if (method === 'Network.getResponseBody') {
+        asked.push(params.requestId);
+        return { body: 'x'.repeat(80), base64Encoded: false };
+      }
+      return {};
+    },
+  });
+  const get = async (id) => {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      request: { url: `https://example.com/${id}`, method: 'GET', headers: {} },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', {
+      requestId: id,
+      type: 'Fetch',
+      response: { status: 200, mimeType: 'application/json', headers: {}, fromDiskCache: true },
+    });
+    // No dataReceived, and nothing transferred: no length before the body is read.
+    return capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 0 });
+  };
+  const first = get('u1');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const second = get('u2');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const askedBefore = [...asked];
+  storeFirst();
+  await Promise.all([first, second]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check('a body of no length reported is counted as large as one kept until it is read, then as what it holds', () => {
+    assert.deepEqual(askedBefore, ['u1']);
+    assert.equal(usedWhileFirstHeld, 80);
+    assert.deepEqual(asked, ['u1', 'u2']);
+    assert.equal(budget.used, 0);
+  });
+}
+
+{
+  // A tab whose body reads Chrome does not answer, as while its page shows
+  // a dialog: after a while their bytes are lent back to the budget, so
+  // that another tab's bodies are read and its entries stored meanwhile,
+  // and that tab reads no more bodies until those answer. Each still
+  // counts once it comes. The tab is asked whether it answers at all, and
+  // a page showing a dialog does not.
+  const budget = new BodyBudget(100);
+  const asked = [];
+  const probes = [];
+  const stuck = new Map(); // requestId -> answer
+  const stored = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    budget,
+    lendAfterMs: 20,
+    onPage: () => {},
+    onEntry: (entry) => void stored.push([entry.request.url, entry.response.content.text?.length ?? null]),
+    send: async (target, method, params) => {
+      if (method !== 'Network.getResponseBody') return {};
+      if (params.requestId === PROBE_REQUEST_ID) {
+        probes.push(target.tabId);
+        return new Promise(() => {});
+      }
+      asked.push(params.requestId);
+      const body = { body: 'x'.repeat(80), base64Encoded: false };
+      if (target.tabId !== 7) return body;
+      return new Promise((resolve) => stuck.set(params.requestId, () => resolve(body)));
+    },
+  });
+  const get = async (tab, id) => {
+    await capture.handleEvent(tab, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      request: { url: `https://example.com/${id}`, method: 'GET', headers: {} },
+    });
+    await capture.handleEvent(tab, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+    await capture.handleEvent(tab, 'Network.dataReceived', { requestId: id, dataLength: 80, encodedDataLength: 80 });
+    return capture.handleEvent(tab, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 80 });
+  };
+  const OTHER = { tabId: 9 };
+  const a1 = get(TAB, 'a1');
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const b1 = get(OTHER, 'b1');
+  const a2 = get(TAB, 'a2');
+  const settled = await Promise.race([b1.then(() => 'stored'), new Promise((resolve) => setTimeout(() => resolve('waiting'), 500))]);
+  const storedWhileStuck = [...stored];
+  const askedWhileStuck = [...asked];
+  const probesWhileStuck = [...probes];
+  stuck.get('a1')();
+  await a1;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  stuck.get('a2')?.();
+  await a2;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check("a tab whose body reads Chrome does not answer lends their room back after a while: another tab's bodies are read meanwhile", () => {
+    assert.equal(settled, 'stored');
+    assert.deepEqual(storedWhileStuck, [['https://example.com/b1', 80]]);
+  });
+  check('and that tab, asked once whether it answers, which a page showing a dialog does not, reads no more bodies until those answer, which are kept when they do', () => {
+    assert.deepEqual(askedWhileStuck, ['a1', 'b1']);
+    assert.deepEqual(probesWhileStuck, [7]);
+    assert.deepEqual(stored.slice(1), [['https://example.com/a1', 80], ['https://example.com/a2', 80]]);
+    assert.equal(budget.used, 0);
+    assert.equal(budget.held, 0);
+  });
+}
+
+{
+  // A body read whose answer Chrome never sends, on a page that answers
+  // everything else. Lent back, the read asks whether the tab answers,
+  // which it does: the body is asked for again, and the tab reads on.
+  // Before that, unfiled() says what each request waits for, its URL
+  // masked: the read lent back, the next of the tab waiting for its room,
+  // and one still in flight. Without the question, the tab read no more
+  // bodies until Stop failed the read.
+  const budget = new BodyBudget(100);
+  const asked = [];
+  const stored = [];
+  let answerProbe;
+  const probed = new Promise((resolve) => (answerProbe = resolve));
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    budget,
+    lendAfterMs: 20,
+    onPage: () => {},
+    onEntry: (entry) => void stored.push([entry.request.url, entry.response.content.text?.length ?? null]),
+    send: async (_target, method, params) => {
+      if (method !== 'Network.getResponseBody') return {};
+      asked.push(params.requestId);
+      if (params.requestId === PROBE_REQUEST_ID) {
+        await probed;
+        throw new Error('No resource with given identifier found');
+      }
+      // The first read of a1 is never answered.
+      if (params.requestId === 'a1' && asked.filter((id) => id === 'a1').length === 1) return new Promise(() => {});
+      return { body: 'x'.repeat(80), base64Encoded: false };
+    },
+  });
+  const start = (id, url) =>
+    capture.handleEvent(TAB, 'Network.requestWillBeSent', { requestId: id, wallTime: 1_756_000_000, timestamp: 1000, type: 'Fetch', request: { url, method: 'GET', headers: {} } });
+  const get = async (id, url = `https://example.com/${id}`) => {
+    await start(id, url);
+    await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+    await capture.handleEvent(TAB, 'Network.dataReceived', { requestId: id, dataLength: 80, encodedDataLength: 80 });
+    return capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 80 });
+  };
+  const a1 = get('a1', 'https://example.com/a1?password=hunter2');
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const a2 = get('a2');
+  await start('a3', 'https://example.com/a3');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const report = capture.unfiled();
+  const storedBefore = [...stored];
+  answerProbe();
+  const settled = await Promise.race([Promise.all([a1, a2]).then(() => 'stored'), new Promise((resolve) => setTimeout(() => resolve('waiting'), 500))]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const shape = (rows) => rows.map(({ ms, ...rest }) => rest);
+  check('unfiled() says what each request whose entry is not stored waits for, and for how long, its URL masked', () => {
+    assert.deepEqual(shape(report), [
+      { requestId: 'a1', tabId: 7, url: 'https://example.com/a1?password=%5Bmasked%3Apassword%5D', phase: 'body', lent: true, tabStalled: true },
+      { requestId: 'a2', tabId: 7, url: 'https://example.com/a2', phase: 'room', tabStalled: true },
+      { requestId: 'a3', tabId: 7, url: 'https://example.com/a3', phase: 'in-flight', tabStalled: true },
+    ]);
+    assert.ok(report[0].ms >= 40 && report[1].ms >= 0 && report[2].ms >= 0, JSON.stringify(report));
+    assert.ok(!JSON.stringify(report).includes('hunter2'));
+  });
+  check('a read whose answer Chrome lost, on a tab that answers, is asked again, and the tab reads on', () => {
+    assert.deepEqual(storedBefore, []);
+    assert.equal(settled, 'stored');
+    assert.deepEqual(asked, ['a1', PROBE_REQUEST_ID, 'a1', 'a2']);
+    assert.deepEqual(stored, [['https://example.com/a1?password=%5Bmasked%3Apassword%5D', 80], ['https://example.com/a2', 80]]);
+    assert.deepEqual(shape(capture.unfiled()), [{ requestId: 'a3', tabId: 7, url: 'https://example.com/a3', phase: 'in-flight' }]);
+    assert.equal(budget.used, 0);
+    assert.equal(budget.held, 0);
+  });
+}
+
+{
+  // Request bodies Chrome did not hand over with their requests, asked for
+  // once each is done: read under the same budget as response bodies, and
+  // held in it until their entries are stored. An upload page sending many
+  // files of megabytes at once could otherwise have them all in the worker.
+  const budget = new BodyBudget(100);
+  const asked = [];
+  let storeFirst;
+  const stored = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    budget,
+    onPage: () => {},
+    onEntry: (entry) => {
+      stored.push([entry.request.url, entry.request.postData?.text.length ?? null]);
+      if (stored.length === 1) return new Promise((resolve) => (storeFirst = resolve));
+      return undefined;
+    },
+    send: async (_target, method, params) => {
+      if (method === 'Network.getRequestPostData') {
+        asked.push(params.requestId);
+        return { postData: 'p'.repeat(80), base64Encoded: false };
+      }
+      return {};
+    },
+  });
+  const post = async (id, headers) => {
+    await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      // Larger than Chrome hands over with the request: no postData here.
+      request: { url: `https://example.com/${id}`, method: 'POST', headers, hasPostData: true },
+    });
+    await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 204, mimeType: 'text/plain', headers: {} } });
+    return capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1, encodedDataLength: 0 });
+  };
+  const first = post('p1', { 'Content-Type': 'text/plain' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const second = post('p2', { 'Content-Type': 'text/plain', 'Content-Length': '80' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const askedBefore = [...asked];
+  const usedBefore = budget.used;
+  storeFirst();
+  await Promise.all([first, second]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check('a request body asked for once its request is done is read under the budget, and held in it until its entry is stored', () => {
+    assert.deepEqual(askedBefore, ['p1']);
+    assert.equal(usedBefore, 80);
+    assert.deepEqual(stored, [['https://example.com/p1', 80], ['https://example.com/p2', 80]]);
+    assert.equal(budget.used, 0);
+    assert.equal(budget.held, 0);
+  });
+}
+
+{
+  // Stop's drain files a request still waiting for room in the budget
+  // without its body: what it was waiting for is not kept once it gets it.
+  const budget = new BodyBudget(100);
+  const held = await budget.acquire(100);
+  const entries = [];
+  const capture = new Capture({
+    config: { ...DEFAULTS },
+    matches: () => true,
+    budget,
+    onPage: () => {},
+    onEntry: (entry) => entries.push(entry),
+    send: async (_target, method) => (method === 'Network.getResponseBody' ? { body: 'late', base64Encoded: false } : {}),
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: 'w1',
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    type: 'Fetch',
+    request: { url: 'https://example.com/w1', method: 'GET', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: 'w1', type: 'Fetch', response: { status: 200, mimeType: 'text/plain', headers: {} } });
+  await capture.handleEvent(TAB, 'Network.dataReceived', { requestId: 'w1', dataLength: 10, encodedDataLength: 10 });
+  const finishing = capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'w1', timestamp: 1000.1, encodedDataLength: 10 });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await capture.drain();
+  held.release();
+  await finishing;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check('a request filed by Stop while its body waited is filed once, without it, and frees what it was given', () => {
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].response.content.text, undefined);
+    assert.equal(budget.used, 0);
+    assert.equal(budget.held, 0);
+  });
 }
 
 console.log(results.join('\n'));

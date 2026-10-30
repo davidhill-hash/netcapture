@@ -9,6 +9,7 @@
 // than duplicating entries.
 
 import { byteSize } from './batch.js';
+import { blobOp } from './blobs.js';
 
 async function gzip(text) {
   const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
@@ -194,7 +195,7 @@ export class Uploader {
         body,
       });
     } catch (err) {
-      if (err.timedOut && payload.op === 'chunk' && bytesPerSecond > TIMEOUTS.minBytesPerSecond) {
+      if (err.timedOut && (payload.op === 'chunk' || payload.op === 'blob') && bytesPerSecond > TIMEOUTS.minBytesPerSecond) {
         slowLinks.set(this.base, slower * 2);
       }
       throw err;
@@ -227,7 +228,9 @@ export class Uploader {
         if (said > 0) err.maxChunkBytes = said;
         throw err;
       }
-      throw new Error(`ingest ${res.status}: ${detail.slice(0, 200)}`);
+      const err = new Error(`ingest ${res.status}: ${detail.slice(0, 200)}`);
+      err.status = res.status;
+      throw err;
     }
     if (!replyNeeded) return res.json().catch(() => ({}));
     try {
@@ -252,10 +255,12 @@ export class Uploader {
    * Send a chunk. `events`, when given, goes in its `events` field: the
    * caller gives them only to a server that lists the events feature, and
    * reads the reply's count of them (see uploadQueued() in background.js),
-   * so a reply that cannot be read fails the chunk (see post()).
+   * as it reads its count of the blobs the chunk refers to, `refs` of them
+   * (docs/protocol.md, Feature `blobs`); for either, a reply that cannot be
+   * read fails the chunk (see post()).
    */
-  chunk(captureId, seq, entries, pages, events = undefined) {
-    return this.post(this.chunkPayload(captureId, seq, entries, pages, events), { replyNeeded: events !== undefined });
+  chunk(captureId, seq, entries, pages, events = undefined, { refs = 0 } = {}) {
+    return this.post(this.chunkPayload(captureId, seq, entries, pages, events), { replyNeeded: events !== undefined || refs > 0 });
   }
 
   chunkPayload(captureId, seq, entries, pages, events = undefined) {
@@ -270,6 +275,27 @@ export class Uploader {
    */
   chunkOverhead(captureId, seq, pages = [], events = undefined) {
     return byteSize(this.chunkPayload(captureId, seq, [], pages, events));
+  }
+
+  /**
+   * Ask which of `digests`, at most HAVE_MAX of them (see blobs.js), the
+   * project lacks, with the blobs feature: resolves to the reply, whose
+   * `missing` lists them. A reply that cannot be read fails, as for a chunk
+   * that needs its reply: it says nothing of what the server has.
+   */
+  have(captureId, digests) {
+    return this.post({ op: 'have', captureId, project: this.project, digests }, { replyNeeded: true });
+  }
+
+  /**
+   * Upload one blob to the project, with the blobs feature: `blob` is {
+   * digest, bytes, encoding, payload }, its text or, for 'base64', its
+   * base64 (see blobOp() in blobs.js). A blob the server refuses fails with
+   * the status of its refusal, 400 for one that does not match its digest,
+   * and as too large (`tooBig`) for a 413.
+   */
+  blob(captureId, blob) {
+    return this.post(blobOp({ captureId, project: this.project, ...blob }));
   }
 
   finish(captureId, summary) {

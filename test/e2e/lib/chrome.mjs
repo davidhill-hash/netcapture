@@ -3,7 +3,7 @@
 // protocol and the fixture site's hostnames resolving to 127.0.0.1.
 
 import { createWriteStream } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { readFile, readdir, rm } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { join, resolve } from 'node:path';
 import puppeteer from 'puppeteer-core';
@@ -31,7 +31,8 @@ let launches = 0;
  * args are added to the command line; the harness owns --headless,
  * --user-data-dir and how extensions are loaded. Every launch gets
  * --host-resolver-rules for the fixture site. Chrome's own output goes to
- * chrome-<n>.log in the run directory.
+ * chrome-<n>.log in the run directory, and the extension's service worker
+ * console to worker-<n>.log.
  *
  * Resolves to { browser, pid, profileDir, extensionId, ext, logFile, close }.
  */
@@ -59,7 +60,9 @@ export async function launchChrome({ extension = EXTENSION, profileDir = null, k
   });
   const proc = browser.process();
   const pid = proc?.pid ?? null;
-  const logFile = join(await runDir(), `chrome-${++launches}.log`);
+  // Numbered here, for the worker's log too: another launch may start meanwhile.
+  const n = ++launches;
+  const logFile = join(await runDir(), `chrome-${n}.log`);
   const log = createWriteStream(logFile, { flags: 'a' });
   proc?.stdout?.pipe(log, { end: false });
   proc?.stderr?.pipe(log, { end: false });
@@ -79,6 +82,7 @@ export async function launchChrome({ extension = EXTENSION, profileDir = null, k
     // process it started; they must not keep this process alive.
     for (const stream of proc?.stdio ?? []) stream?.destroy?.();
     log.end();
+    ext?.logFile?.end();
     if (made && !keepProfile) {
       await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
     }
@@ -91,6 +95,8 @@ export async function launchChrome({ extension = EXTENSION, profileDir = null, k
     if (extension) {
       extensionId = await browser.installExtension(resolve(extension));
       ext = await Extension.attach(browser, extensionId);
+      // The worker's console, beside Chrome's own output: kept with a failed run.
+      ext.logTo(createWriteStream(join(await runDir(), `worker-${n}.log`), { flags: 'a' }));
     }
   } catch (err) {
     await close();
@@ -118,6 +124,20 @@ export async function pageDone(page, { timeout = 15_000 } = {}) {
   const title = await page.title();
   if (title !== 'done') throw new Error(`${page.url()}: ${title}`);
   return title;
+}
+
+/**
+ * Where the extension's IndexedDB is in `profileDir`, which has the backend
+ * in its name: { names, sqlite }. A directory of SQLite databases is named
+ * for the origin alone, and LevelDB's ends in .leveldb. `sqlite` is true only
+ * when there is such a directory and it is not LevelDB's: a scenario that
+ * asked for that backend has to know it got it, for Chrome ignores a feature
+ * it does not know.
+ */
+export async function extensionIndexedDb(profileDir, extensionId) {
+  const names = await readdir(join(profileDir, 'Default', 'IndexedDB')).catch(() => []);
+  const ours = names.filter((name) => name.startsWith(`chrome-extension_${extensionId}_`));
+  return { names: ours, sqlite: ours.length > 0 && !ours.some((name) => name.endsWith('.leveldb')) };
 }
 
 /**

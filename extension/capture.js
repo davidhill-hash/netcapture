@@ -53,6 +53,132 @@ const PINNED_MAX = 100;
  */
 export const SEGMENTS = Object.freeze({ ms: 10_000, bytes: 262_144, frames: 500, frameBytes: 65_536 });
 
+/**
+ * The most response body bytes the worker holds at once: from when a body is
+ * asked of Chrome, through masking, until its entry is stored, which with
+ * the blobs feature includes hashing the body (see fileBlobs() in
+ * background.js). A body that would take more waits for those ahead of it,
+ * and one Chrome discards meanwhile is kept as unavailable. Under No limit a
+ * page can load many bodies of up to 32 MiB at once, which the worker would
+ * otherwise hold together. See BodyBudget.
+ */
+export const BODIES_IN_FLIGHT = 128 * 1024 * 1024;
+
+/**
+ * A semaphore counted in bytes: acquire(n) resolves to a permit once n bytes
+ * fit beside those of the permits not yet released, or no other permit is
+ * held, so that a body larger than the whole budget still goes, alone.
+ * Waiters are served in turn, so a large body is not passed over for ever by
+ * small ones. A permit's resize() counts it again, as the size a body turns
+ * out to have once read, without waiting; release() frees it, once.
+ */
+export class BodyBudget {
+  constructor(limit = BODIES_IN_FLIGHT) {
+    this.limit = limit;
+    this.used = 0;
+    this.held = 0;
+    this.queue = [];
+    /** The most bytes held at once, and the most permits waiting at once, for the tests. */
+    this.peak = 0;
+    this.peakWaiting = 0;
+  }
+
+  acquire(bytes) {
+    const want = Math.max(0, Number(bytes) || 0);
+    return new Promise((resolve) => {
+      this.queue.push({ want, resolve });
+      this.peakWaiting = Math.max(this.peakWaiting, this.queue.length - 1);
+      this.pump();
+    });
+  }
+
+  pump() {
+    while (this.queue.length) {
+      const { want, resolve } = this.queue[0];
+      if (this.held && this.used + want > this.limit) return;
+      this.queue.shift();
+      this.grant(want, resolve);
+    }
+  }
+
+  grant(want, resolve) {
+    let size = want;
+    let released = false;
+    this.used += size;
+    this.held += 1;
+    this.peak = Math.max(this.peak, this.used);
+    resolve({
+      get size() {
+        return size;
+      },
+      resize: (bytes) => {
+        if (released) return;
+        const next = Math.max(0, Number(bytes) || 0);
+        this.used += next - size;
+        size = next;
+        this.peak = Math.max(this.peak, this.used);
+        this.pump();
+      },
+      release: () => {
+        if (released) return;
+        released = true;
+        this.used -= size;
+        this.held -= 1;
+        this.pump();
+      },
+    });
+  }
+}
+
+/**
+ * How long a body read Chrome has not answered holds its room in the
+ * budget, in milliseconds. Chrome does not answer a read of a tab whose page
+ * shows a dialog, or is stuck in a script, until it is free again, and the
+ * budget is the worker's, every tab's together: a stuck tab's reads would
+ * otherwise hold up every other tab's bodies, and their entries, for as long.
+ * After this their room is lent back, and the tab reads no more bodies until
+ * they answer; a body that comes late counts again once it is read. So a
+ * stuck tab holds back at most what it was granted before, which can come
+ * in beside what other tabs hold, at most twice the budget at once.
+ *
+ * A read lent back also asks whether the tab answers at all (see
+ * PROBE_REQUEST_ID). One that does, while the read has not answered, lost
+ * that answer: rather than holding the tab's bodies up until Stop, the tab
+ * reads on, and the body is asked for once more.
+ */
+export const BODY_LEND_MS = 5_000;
+
+/**
+ * The request id of the question a lent read asks of its tab: a body read of
+ * a request no page has, which Chrome answers at once, with an error, on a
+ * page that is free, and not while the page shows a dialog or runs a
+ * script, as it does a body read. Measured in Chrome 156: no answer within 3
+ * s while alert() was open or a script ran for 4 s, the error at once
+ * otherwise, and a body read asked before it answered first once the dialog
+ * closed or the script ended. So an answer to it that comes first means the
+ * tab is free and the read's answer was lost; a read that was only slow is
+ * asked once more for nothing, the first of its two answers kept.
+ */
+export const PROBE_REQUEST_ID = 'netcapture.probe';
+
+/**
+ * The most a request body asked of Chrome once its request is done can hold
+ * (see fetchPostData()), in bytes, which one of unknown length is counted as
+ * until it is read: Chrome 156 hands over none of 32 MiB or more, at any
+ * maxPostDataSize (measured in headless Chrome, design 2.5).
+ */
+const POST_READ_MAX = 33_554_432;
+
+/** A request's Content-Length, as its headers on the wire or as the page set them say, or 0. */
+function postLength(record) {
+  for (const headers of [record.extraRequestHeaders, record.requestHeaders]) {
+    const value = headers?.find((h) => h.name.toLowerCase() === 'content-length')?.value;
+    const n = Number(value);
+    if (value != null && Number.isSafeInteger(n) && n > 0) return Math.min(n, POST_READ_MAX);
+  }
+  return 0;
+}
+
 /** A page's title is clipped to this many characters, as a navigate event's is (page.js). */
 const PAGE_TITLE_MAX_CHARS = 300;
 /**
@@ -620,8 +746,13 @@ export class Capture {
    *        chrome.tabs.get, which gives a page its document's title
    * @param {number} [opts.tabReadMs]  see TAB_READ_MS
    * @param {{ms: number, bytes: number, frames: number, frameBytes: number}} [opts.segments]  see SEGMENTS
+   * @param {BodyBudget|null} [opts.budget]  the response bodies the worker
+   *        holds at once (see BODIES_IN_FLIGHT); a body's permit is released
+   *        once what onEntry() returned for its entry has settled. None
+   *        counts nothing.
+   * @param {number} [opts.lendAfterMs]  see BODY_LEND_MS
    */
-  constructor({ config, matches, excluded = () => false, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS, segments = SEGMENTS }) {
+  constructor({ config, matches, excluded = () => false, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS, segments = SEGMENTS, budget = null, lendAfterMs = BODY_LEND_MS }) {
     this.config = config;
     this.matches = matches;
     this.excluded = excluded;
@@ -634,6 +765,19 @@ export class Capture {
     this.tabInfo = tabInfo;
     this.tabReadMs = tabReadMs;
     this.segments = segments;
+    this.budget = budget;
+    this.lendAfterMs = lendAfterMs;
+    /**
+     * By tab, its body reads Chrome has not answered for lendAfterMs, whose
+     * room was lent back to the budget: { count, done }, `done` settling
+     * once they all have. The tab's next reads wait for it (see readBody()).
+     */
+    this.stalled = new Map();
+    /**
+     * The hops that ended and whose entries are not stored yet, each with
+     * what it waits for (`phase`, since `phaseAt`), for unfiled().
+     */
+    this.filing = new Set();
     /**
      * The URL each page was opened at, as the tab reported it, unmasked: a
      * title is taken only while the tab still shows it. Kept apart from the
@@ -1245,6 +1389,8 @@ export class Capture {
         encodedLength: 0,
         decodedLength: 0,
         ended: false,
+        // When this worker saw it start, for unfiled().
+        seenAt: Date.now(),
       });
     }
     // After the new hop is in place, so that the events after this one find it.
@@ -1375,12 +1521,70 @@ export class Capture {
    * before it ended, which it may carry (see agentsSynced()).
    */
   async finish(req, hop, { skipBody = false } = {}) {
-    await this.fetchPostData(hop);
-    if (!skipBody) hop.body = await this.readBody(hop);
-    const synced = this.agentsSynced();
-    if (synced) await synced;
-    hop.ready = true;
-    this.release(req, hop);
+    this.filing.add(hop);
+    try {
+      this.at(hop, 'room');
+      await this.makeRoom(hop, { body: !skipBody && this.shouldFetchBody(hop) });
+      this.at(hop, 'post');
+      await this.fetchPostData(hop);
+      if (!skipBody) {
+        this.at(hop, 'body');
+        hop.body = await this.readBody(hop);
+      }
+      const synced = this.agentsSynced();
+      if (synced) {
+        this.at(hop, 'agents');
+        await synced;
+      }
+      hop.ready = true;
+      this.at(hop, 'extra-info');
+      this.release(req, hop);
+    } finally {
+      // A hop emitted meanwhile, as Stop's drain emits one still waiting for
+      // its body, went without it: the body's permit is not passed on.
+      if (hop.permit && (hop.emitted || !hop.ready)) {
+        hop.permit.release();
+        hop.permit = null;
+      }
+      // One that failed, which the worker logs, is waited for no more.
+      if (hop.phase !== 'storing' && (hop.emitted || !hop.ready)) this.filing.delete(hop);
+    }
+  }
+
+  /** Note what a hop waits for now, until its entry is being stored. */
+  at(hop, phase) {
+    if (hop.phase === 'storing') return;
+    hop.phase = phase;
+    hop.phaseAt = Date.now();
+  }
+
+  /**
+   * The requests whose entries are not stored yet, for finding why one is
+   * missing (the worker's `unfiled` message): each hop that ended and is
+   * on its way, with what it waits for, `phase`, and for how long, `ms`,
+   * and each still in flight ('in-flight', since this worker saw it
+   * start). A hop waits for its room in the budget of bodies in flight
+   * ('room'), its request body ('post'), its response body ('body'), the
+   * page agents ('agents'), its ExtraInfo ('extra-info'), and its entry to
+   * be stored ('storing'). `lent` marks a body read whose room was lent
+   * back (see BODY_LEND_MS), `askedAgain` one asked for again since its tab
+   * answered, and `tabStalled` a hop of a tab that reads no bodies now. Its
+   * URL is masked as its entry's is.
+   */
+  unfiled(now = Date.now()) {
+    const row = (hop, phase, since) => ({
+      requestId: hop.requestId,
+      tabId: hop.tabId,
+      url: this.maskUrl(hop.url),
+      phase,
+      ms: now - since,
+      ...(hop.lent && { lent: true }),
+      ...(hop.askedAgain && { askedAgain: true }),
+      ...(this.stalled.has(hop.tabId) && { tabStalled: true }),
+    });
+    const rows = [...this.filing].map((hop) => row(hop, hop.phase, hop.phaseAt));
+    for (const req of this.requests.values()) for (const hop of req.hops) if (!hop.skipped && !hop.ended) rows.push(row(hop, 'in-flight', hop.seenAt));
+    return rows;
   }
 
   /**
@@ -2011,10 +2215,22 @@ export class Capture {
     }
   }
 
-  /** The response body as emit() files it: its text, or why there is none. */
+  /**
+   * The response body as emit() files it: its text, or why there is none.
+   * Read once the body fits the budget of bodies in flight, whose permit the
+   * hop keeps until its entry is stored (see emit()).
+   */
   async readBody(record) {
     if (this.shouldFetchBody(record)) {
-      const body = await this.fetchBody(record);
+      const body = await this.lending(record, () => this.fetchBody(record));
+      // Then counted as what it holds: when that is more than Chrome said,
+      // and whatever it is when Chrome said nothing (see makeRoom()).
+      if (record.permit) {
+        const held = body?.text == null ? 0 : body.base64 ? base64Bytes(body.text) : body.text.length;
+        const reported = record.decodedLength || record.encodedLength || 0;
+        record.room.body = held > reported || !reported ? held : reported;
+        record.permit.resize(record.room.post + record.room.body);
+      }
       // Chrome hands over as base64 a body of no type, whatever it holds, and
       // one of some types of text, such as application/x-ndjson: it is kept
       // as text when its bytes are text, UTF-8 with no NUL in it. One of no
@@ -2031,18 +2247,123 @@ export class Capture {
     return { skipped: record.decodedLength > this.config.maxBodyBytes ? 'too-large' : 'binary' };
   }
 
+  /**
+   * Take the room in the budget of bodies in flight that a hop's reads need,
+   * at once, as one permit, which the hop holds until its entry is stored:
+   * for its request body, when Chrome did not hand it over with the request
+   * (see fetchPostData()), and for its response body, when `body` is to be
+   * read. Each counts as large as it is said to be, its Content-Length or
+   * the length Chrome reported, or else as large as such a body can be: a
+   * request body POST_READ_MAX, a response body the largest kept (asked
+   * for as 0 bytes, any number of bodies of no reported length, as those
+   * served from the cache, were read at once, whatever the budget held).
+   * Each read counts its body again as what it holds. Asked for as two
+   * permits, hops holding the first could each wait for the second, for
+   * ever.
+   */
+  async makeRoom(hop, { body }) {
+    if (!this.budget) return;
+    const post = hop.postData == null && hop.hasPostData ? postLength(hop) || POST_READ_MAX : 0;
+    const ceiling = Number.isFinite(this.config.maxBodyBytes) ? this.config.maxBodyBytes : BODIES_IN_FLIGHT;
+    const response = body ? hop.decodedLength || hop.encodedLength || ceiling : 0;
+    if (!post && !response) return;
+    hop.room = { post, body: response };
+    hop.permit = await this.roomToRead(hop.tabId, post + response);
+  }
+
+  /**
+   * A permit of the budget for a body of `bytes` of tab `tabId`, once none
+   * of that tab's reads is stalled (see BODY_LEND_MS): a permit granted
+   * while one was is given back, and asked for again once they answer.
+   */
+  async roomToRead(tabId, bytes) {
+    for (;;) {
+      while (this.stalled.has(tabId)) await this.stalled.get(tabId).done;
+      const permit = await this.budget.acquire(bytes);
+      if (!this.stalled.has(tabId)) return permit;
+      permit.release();
+    }
+  }
+
+  /**
+   * `read()`, a read of a body of hop `hop`'s tab from Chrome, with the
+   * room of the hop's permit lent back to the budget when Chrome has not
+   * answered within lendAfterMs, and the tab marked stalled until it does
+   * (see BODY_LEND_MS). The caller counts the body again once read.
+   *
+   * Lent back, the read asks the tab whether it answers at all (see
+   * PROBE_REQUEST_ID). An answer to that, whatever it says, while the read
+   * has none, is a read whose answer was lost: the tab is stalled by it no
+   * more, and `read()` is asked once more, the first answer of the two
+   * taken. A page showing a dialog answers neither until it is closed, and
+   * then the read first.
+   */
+  async lending(hop, read) {
+    const { tabId, permit } = hop;
+    if (!permit) return read();
+    let stall = null;
+    let settled = false;
+    let askAgain;
+    const again = new Promise((resolve, reject) => (askAgain = () => Promise.resolve().then(read).then(resolve, reject)));
+    const unstall = () => {
+      if (stall && --stall.count === 0) {
+        if (this.stalled.get(tabId) === stall) this.stalled.delete(tabId);
+        stall.resolve();
+      }
+      stall = null;
+    };
+    const timer = setTimeout(() => {
+      stall = this.stalled.get(tabId);
+      if (!stall) {
+        let resolve;
+        stall = { count: 0, done: new Promise((r) => (resolve = r)), resolve: () => resolve() };
+        this.stalled.set(tabId, stall);
+      }
+      stall.count += 1;
+      permit.resize(0);
+      hop.lent = true;
+      const tabAnswered = () => {
+        if (settled) return;
+        unstall();
+        hop.askedAgain = true;
+        askAgain();
+      };
+      Promise.resolve()
+        .then(() => this.send(hop.target, 'Network.getResponseBody', { requestId: PROBE_REQUEST_ID }))
+        .then(tabAnswered, tabAnswered);
+    }, this.lendAfterMs);
+    try {
+      return await Promise.race([read(), again]);
+    } finally {
+      settled = true;
+      clearTimeout(timer);
+      unstall();
+    }
+  }
+
+  /**
+   * A request body Chrome did not hand over with its request, asked for now
+   * that the request is done: one larger than the maxPostDataSize Chrome was
+   * told (POST_LIMIT in policy.js), or sent as a Blob. Chrome 156 hands over
+   * one of up to just under 32 MiB so, at any maxPostDataSize; a larger one,
+   * or one the request no longer has, is not kept. Read under the budget of
+   * bodies in flight, as a response body is (see makeRoom()), and counted
+   * as what it holds until its entry is stored.
+   */
   async fetchPostData(record) {
     if (record.postData != null || !record.hasPostData) return;
     try {
-      const result = await this.send(record.target, 'Network.getRequestPostData', {
-        requestId: record.requestId,
-      });
+      const result = await this.lending(record, () => this.send(record.target, 'Network.getRequestPostData', { requestId: record.requestId }));
       if (result?.postData != null) {
         record.postData = result.postData;
         record.postBase64 = result.base64Encoded === true;
       }
     } catch {
       /* the request is gone; emit the entry without post data */
+    }
+    if (record.permit) {
+      record.room.post = record.postData == null ? 0 : record.postBase64 ? base64Bytes(record.postData) : record.postData.length;
+      record.permit.resize(record.room.post + record.room.body);
     }
   }
 
@@ -2143,7 +2464,18 @@ export class Capture {
 
     this.stats.entries += 1;
     this.stats.bytes += record.encodedLength || 0;
-    this.onEntry(entry);
+    // The body's bytes are free once its entry is stored, or failed to be,
+    // and the hop is filed.
+    this.at(record, 'storing');
+    this.filing.add(record);
+    const stored = this.onEntry(entry);
+    const { permit } = record;
+    record.permit = null;
+    const filed = () => {
+      this.filing.delete(record);
+      permit?.release();
+    };
+    Promise.resolve(stored).then(filed, filed);
     const { live } = record;
     if (live) {
       // Its URL as it was masked, which its segments repeat (see
@@ -2241,6 +2573,9 @@ export function fitEntry(entry, maxBytes, reason = 'too-large') {
     post.text = '';
     delete post.params;
     delete post._encoding;
+    // A request body that is a blob, with params beside its reference: the
+    // reference goes with the rest of it.
+    delete post._blob;
     post._bodySkipped = reason;
     if (byteSize(out) <= maxBytes) return out;
   }

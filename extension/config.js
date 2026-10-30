@@ -4,7 +4,7 @@
 // opt-in.
 
 import { BAKED_SERVER_BASE } from './baked.js';
-import { bodyCeiling, legacyMirror, normalizePages, normalizeRecord, recordFromLegacy } from './policy.js';
+import { FRAME_LIMIT, POST_LIMIT, bodyCeiling, frameCeiling, legacyMirror, normalizePages, normalizeRecord, recordFromLegacy } from './policy.js';
 
 export const DEFAULTS = {
   /**
@@ -49,8 +49,6 @@ export const DEFAULTS = {
    */
   bodies: 'text',
   maxBodyBytes: 2_000_000,
-  /** Chrome inlines request post bodies up to this size, in bytes. */
-  maxPostBytes: 1_000_000,
 
   /** Only record URLs matching one of these (substring or /regex/). Empty = everything. */
   includeUrls: [],
@@ -129,8 +127,12 @@ export async function loadRecord() {
 
 /**
  * The settings, with the body settings a capture applies derived from the
- * record: `bodies`, and `maxBodyBytes` as the largest body kept, a number
- * also under No limit (see bodyCeiling() in policy.js).
+ * record: `bodies`; `maxBodyBytes` as the largest body kept, a number also
+ * under No limit (see bodyCeiling() in policy.js); `maxPostBytes`, the
+ * largest request body Chrome is told to hand over with its request, a
+ * larger one being asked for once the request is done (see POST_LIMIT);
+ * and `wsFrameBytes`, the most of a WebSocket frame or an event stream's
+ * message kept (see frameCeiling()).
  */
 export async function loadConfig() {
   const stored = await chrome.storage.local.get(DEFAULTS);
@@ -140,6 +142,8 @@ export async function loadConfig() {
     record,
     bodies: record.bodies,
     maxBodyBytes: bodyCeiling(record.maxBodyBytes),
+    maxPostBytes: POST_LIMIT,
+    wsFrameBytes: frameCeiling(record),
     serverBase: String(stored.serverBase || '').trim().replace(/\/+$/, ''),
     ingestSecret: String(stored.ingestSecret || '').trim(),
     project: normalizeProject(stored.project),
@@ -168,6 +172,7 @@ export const PINNED_SETTINGS = [
   'bodies',
   'maxBodyBytes',
   'maxPostBytes',
+  'wsFrameBytes',
   'includeUrls',
   'excludeUrls',
   'maskCredentials',
@@ -230,6 +235,10 @@ export function captureConfig(stored, { project = null, resume = null, pages = '
     // One begun by 1.0.1 pinned its body settings without a record: the
     // record they make is what it records with.
     ...(pinned && !pinned.record ? { record: recordFromLegacy(pinned) } : {}),
+    // One begun before a setting was pinned applied what releases 1.0 did,
+    // whatever the record gives now.
+    ...(pinned && pinned.maxPostBytes === undefined ? { maxPostBytes: POST_LIMIT } : {}),
+    ...(pinned && pinned.wsFrameBytes === undefined ? { wsFrameBytes: FRAME_LIMIT } : {}),
     project: resume ? normalizeProject(resume.project) : normalizeProject(project ?? stored.project),
     pages: normalizePages(resume ? (pinned?.pages ?? 'all') : pages),
   };

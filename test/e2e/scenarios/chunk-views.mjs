@@ -21,11 +21,13 @@
 //
 // Each is tried as it starts, which does not offer the blobs feature, and
 // with it listed in NETCAPTURE_FEATURES. With it, chunk replies count the
-// blobs a chunk references, and the application stores chunks gzipped; this
-// extension uses no blobs yet either. It must upload as before: no blob is
-// stored, no chunk references one, and every read is the same, whether the
-// chunks are stored gzipped, as by the application with blobs, or as they
-// are, as by the reference server and by either server without them.
+// blobs a chunk references, and the application stores chunks gzipped; the
+// pages' bodies are all smaller than the 64 KiB from which the extension
+// stores a body as a blob (blobs-upload.mjs checks those it does). It must
+// upload as before: no blob is stored, no chunk references one, and every
+// read is the same, whether the chunks are stored gzipped, as by the
+// application with blobs, or as they are, as by the reference server and by
+// either server without them.
 
 import { existsSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
@@ -191,7 +193,7 @@ await h.scenario('chunk-views', async (t) => {
       forms.add(bytes[0] === 0x1f && bytes[1] === 0x8b ? 'gzip' : 'plain');
     }
     t.check(
-      'the extension stores no blob and references none: nothing under blobs/, no refs file',
+      'the extension stores no blob of bodies under 64 KiB and references none: nothing under blobs/, no refs file',
       !files.some((path) => path.startsWith('blobs') || /[\\/]refs[\\/]/.test(path)),
       files.filter((path) => path.startsWith('blobs') || /refs/.test(path)).join(', ') || `${files.length} files, none of either`,
     );

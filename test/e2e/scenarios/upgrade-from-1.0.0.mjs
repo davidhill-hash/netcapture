@@ -45,7 +45,7 @@ import { createHash } from 'node:crypto';
 import { cp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { DEFAULTS, PINNED_SETTINGS, recordOf } from '../../../extension/config.js';
-import { legacyMirror, presetRecord } from '../../../extension/policy.js';
+import { POST_LIMIT, frameCeiling, legacyMirror, presetRecord } from '../../../extension/policy.js';
 import * as h from '../lib/index.mjs';
 
 const P = 'acme-shop';
@@ -271,8 +271,9 @@ async function prepareCaseA(t, tag, site, { pickProjectAfterStop = null } = {}) 
     popup.title === 'Not recording' &&
       sameFiles(filesBefore, await snapshot(serverDir)) &&
       queueUpgraded.entries === waiting &&
-      // The database store.js opens: version 3, which keeps page activity too.
-      queueUpgraded.version === 3 &&
+      // The database store.js opens: version 4, which keeps page activity
+      // and blobs too.
+      queueUpgraded.version === 4 &&
       queueUpgraded.byCapture[cap]?.entries === waiting,
     `popup ${popup.entries} / ${popup.uploaded} / ${popup.pending}, error ${json(popup.error)}; queue ${json(queueUpgraded)}; ` +
       `server files unchanged ${sameFiles(filesBefore, await snapshot(serverDir))}`,
@@ -520,6 +521,9 @@ async function caseB(t, site) {
   const expected = {
     ...Object.fromEntries(PINNED_SETTINGS.map((k) => [k, settingsAtClose[k] ?? DEFAULTS[k]])),
     record: recordOf(settingsAtClose),
+    // What Chrome hands over of request bodies, and the record keeps of frames, as loadConfig() derives them.
+    maxPostBytes: POST_LIMIT,
+    wsFrameBytes: frameCeiling(recordOf(settingsAtClose)),
     // Begun before page sites could be chosen: every site, as it recorded.
     pages: 'all',
   };

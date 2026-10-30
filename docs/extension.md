@@ -44,9 +44,11 @@ stay in the browser. They can still be exported with **Save .har**.
 To update the extension, download it again, replace the folder and click the
 reload icon in `chrome://extensions`. Settings are kept, and so are entries
 still waiting to upload. A version cannot read the queue of a later one,
-which keeps it in a newer version of its database (this one, the third, adds
-page activity), so going back to an earlier version, for example to the
-extension a server of release 1.0.1 hands out, needs the extension removed
+which keeps it in a newer version of its database (this one, the fourth,
+adds the bodies it keeps as blobs for a server that stores them once, see
+[Bodies stored once](#bodies-stored-once)), so going back to an earlier
+version, for example to the extension a server of release 1.0.1 hands out,
+needs the extension removed
 first, which deletes whatever is still waiting: upload it, or **Save .har**,
 before.
 
@@ -123,7 +125,7 @@ codebases or clients apart on a shared server.
 | Upload while recording | on | When off, nothing is sent to the server. |
 | Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Light** is Network only with **Actions**: what happens on the page as well (see [Page activity](#page-activity)), which `netcapture timeline` reads with the requests ([docs/cli.md](cli.md#reading-a-capture)). **Standard** is Light with **Outlines**: what the page showed as well, which `netcapture outline` reads. **Custom** is any other choice of the four settings below; changing one makes the choice Custom, unless the change makes a preset's choice, and picking a preset sets them back. The preset that records more of the page, Full site, comes in a later version. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
 | Response bodies | Text only | Text only, everything (including images and binaries), or none (headers and timings only). Text is every `text/` type; JSON and JavaScript under each of their names (`application/javascript`, `application/x-javascript`, `application/ecmascript`); XML, urlencoded forms and GraphQL; newline-delimited JSON (`application/x-ndjson`); and every type with a `+json` or `+xml` suffix, such as `application/problem+json`, `application/manifest+json`, `application/atom+xml` and `image/svg+xml`. A body of no type at all, up to 64 KB, is kept when its bytes are text: UTF-8, with no NUL character. Chrome hands such a body over as base64, as it does some bodies of text, such as newline-delimited JSON; those are kept as text too, when their bytes are UTF-8. |
-| Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
+| Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. With **Response bodies** set to everything and No limit, as for a capture of a whole site, a WebSocket frame or an event stream's message is kept up to 1 MiB (1,048,576 bytes), where otherwise up to 65,536 bytes. A request body is kept whatever the setting, up to what Chrome hands over (see [Limitations](#limitations)). A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
 | Actions | off | Record page activity: navigations, with the page's title, tabs opened, brought to the front and closed, dialogs and marks, as Chrome's debugger reports them, and clicks, form submits, keys, scrolls, what is typed or chosen, files and drags, each with a description of what it was on, from the page agent; on the page sites chosen at Start (see [Page activity](#page-activity)). What is typed is recorded as values, never keystrokes, a credential's masked with Mask credentials on. |
 | Outlines | off | Record what the page shows, as outlines: its landmarks, headings, forms, the controls it shows with what each holds, its dialogs and status messages, and the first rows of its tables and items of its lists, once the page has settled after it loaded, after a click, a submit or Enter, a route change, a change the page made to answer what was typed, when the popup's **Snapshot now** is clicked, and at Stop; on the page sites chosen at Start (see [Page activity](#page-activity)). A credential's value is masked with Mask credentials on. |
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
@@ -173,6 +175,7 @@ has answered (see [Reliability](#reliability)).
   "v": 1,
   "preset": "network",
   "bodies": "text", "maxBodyBytes": 2000000, "bodyCeiling": 2000000,
+  "maxPostBytes": 1000000, "wsFrameBytes": 65536,
   "actions": false, "outlines": false, "snapshots": false, "screenshots": false,
   "console": "off", "storage": "off", "reloadAtStart": false,
   "maskCredentials": true, "maskRules": 1, "redactSecrets": false,
@@ -189,6 +192,8 @@ has answered (see [Reliability](#reliability)).
 | `bodies` | Which response bodies were kept: `text`, `all` or `none` |
 | `maxBodyBytes` | The largest body chosen, in bytes, or `null` for no limit |
 | `bodyCeiling` | The largest body kept: `maxBodyBytes`, but at most Chrome's 33,554,432 bytes (32 MiB), the most it keeps of one response body |
+| `maxPostBytes` | The largest request body Chrome hands over with its request, 1,000,000 bytes, as releases 1.0 had it. It is no limit on what is kept: Chrome hands a larger one over once the request is done, up to just under 32 MiB, and a form submission's whatever its size (see [Limitations](#limitations)) |
+| `wsFrameBytes` | The most kept of a WebSocket frame or an event stream's message: 1,048,576 bytes with every body kept with no limit, and otherwise 65,536 |
 | `actions` | Whether what happened on the page was recorded (**Actions**; see [Page activity](#page-activity)) |
 | `outlines` | Whether outlines of what the page showed were recorded (**Outlines**; see [Page activity](#page-activity)) |
 | `snapshots`, `screenshots`, `console`, `storage`, `reloadAtStart` | Page activity that later versions record. This version records none of it: each is `false`, or `"off"` |
@@ -229,15 +234,16 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_fromCache` | The response was served from cache |
 | `_error` | Failure reason for requests that did not complete |
 | `_segment` | The place of an entry among those of a [live channel](#live-channels): `0` for its handshake entry, then `1`, `2`, ... for its segments |
-| `_webSocketMessages` | A segment's frames, sent and received on a WebSocket since the segment before, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports. A frame larger than 65,536 bytes is clipped to them and marked `_truncated: true`, with `_bytes` its length before: the bytes of its text in UTF-8, cut between characters, or for a binary frame (`opcode` 2, whose `data` is base64) the bytes it decodes to, cut at whole bytes, so that it still decodes |
+| `_webSocketMessages` | A segment's frames, sent and received on a WebSocket since the segment before, as `{type, time, opcode, data}`. `time` is in seconds since the epoch, as in DevTools HAR exports. A frame larger than 65,536 bytes (1,048,576 with every body kept with no limit, as the policy's `wsFrameBytes` says) is clipped to them and marked `_truncated: true`, with `_bytes` its length before: the bytes of its text in UTF-8, cut between characters, or for a binary frame (`opcode` 2, whose `data` is base64) the bytes it decodes to, cut at whole bytes, so that it still decodes |
 | `_webSocketMessagesDropped` | Number of frames left out of `_webSocketMessages` because the entry was too large to upload |
-| `_eventSourceMessages` | A segment's messages of an `EventSource` stream since the segment before, as `{time, eventName, eventId, data}`, `time` in seconds since the epoch. A message larger than 65,536 bytes is clipped as a text frame is, and marked `_truncated` and `_bytes` |
+| `_eventSourceMessages` | A segment's messages of an `EventSource` stream since the segment before, as `{time, eventName, eventId, data}`, `time` in seconds since the epoch. A message larger than the policy's `wsFrameBytes` is clipped as a text frame is, and marked `_truncated` and `_bytes` |
 | `_eventSourceMessagesDropped` | Number of messages left out of `_eventSourceMessages` because the entry was too large to upload |
 | `_masked` | Where [credential masking](#credential-masking) replaced a value in the entry, and why: `[{at, reason}]`, at most 50 items. Absent when nothing was masked |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
-| `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it) or `binary` (a type that is not text, under Text only) |
+| `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it, or, as a blob, refused by the server as too large), `binary` (a type that is not text, under Text only), `blob-rejected` (refused by the server as a blob), `queue-full` (the blobs waiting in this browser were at their limit) or `write-failed` (this browser could not write its blob to the extension's storage, even after trying again: the request is kept without it); see [Bodies stored once](#bodies-stored-once) |
+| `response.content._blob`, `request.postData._blob` | The body is stored once in the project, as a blob: `{digest, bytes}`, its SHA-256 and its length, in place of its `text`, which reads of the server put back (see [Bodies stored once](#bodies-stored-once)) |
 | `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. So is a `text/plain` or multipart form that a page in a legacy charset such as windows-1252 submits with letters outside ASCII, whose text Chrome hands over without those bytes; a urlencoded form percent-encodes them, and stays text. A text body has no `_encoding` |
-| `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it |
+| `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it; or, kept as a blob, `blob-rejected`, `too-large-for-server`, `queue-full` or `write-failed`, as for a response body |
 
 ### Live channels
 
@@ -276,6 +282,104 @@ A channel open for an hour is therefore uploaded as it goes, never as one
 entry too large for the server. Read whole, its entries are joined by
 `_requestId` (and `_tabId`), in the order of `_segment`, as the CLI's shared
 reader joins them (see [Reading entries](cli.md#reading-entries)).
+
+### Bodies stored once
+
+A server whose operator lists the [`blobs`
+feature](protocol.md#blobs) stores large bodies once per project, by
+their SHA-256: a script that every page of a site loads is then stored
+once however many captures of the project load it. A capture that keeps
+every body with no limit (**Response bodies** All, **Largest body to
+keep** No limit, the bodies of a whole site), and whose server offered the
+feature when recording started (its policy's `server.blobs`), keeps each
+response body and request body of 64 KiB or more, in UTF-8 or, for a
+binary body, decoded, as a blob. Every other record, Network only, Light
+and Standard among them, keeps its bodies in its entries on such a server
+too, as on any other: what it stores, and the storage operations it costs
+the server, do not change when the operator lists the feature.
+
+- **In the entry**, such a body is a reference: `content` (or `postData`)
+  keeps its members but `text`, and gains `_blob: {digest, bytes}`. The
+  server's HAR download, `view=entry`, and `netcapture get` and `entry`
+  give the body whole, as its `text` beside the `_blob`, so that a client
+  of release 1.0 reads it as it reads any body (see
+  [Reads](protocol.md#reads)).
+- **What is hashed** is what is kept: credentials are masked first (see
+  [Credential masking](#credential-masking)). A text that is not
+  well-formed Unicode, which has no UTF-8, and base64 that the server would
+  not write back the same, stay inline.
+- **Before a chunk goes,** the extension asks the server with `have` which
+  of the blobs its entries refer to the project lacks, uploads those, at
+  most 2 at a time, each checked by the server against its digest, and only
+  then sends the chunk, whose reply counts the blobs it refers to (`refs`).
+  A blob found on the server, from an earlier capture of the project or
+  from this one, is not uploaded again. Blobs belong to a project: another
+  project of the same server uploads its own. A chunk refers to at most
+  64 MiB of blobs the server may lack (at least one entry's, whatever its
+  size), so that what goes before it is bounded as the chunk is, and blobs
+  waiting call for an upload once they come to as much. Each blob is kept
+  as uploaded as soon as it is, and a run of the upload after Stop starts
+  no blob upload once its time is up, leaving the rest to the next.
+- **A body is left out** of its entry, as one too large is, when the server
+  refuses its blob (`_bodySkipped: "blob-rejected"`) or refuses it as too
+  large (`"too-large-for-server"`), and so is every later body of the
+  capture with the same digest, which is neither asked about nor uploaded
+  again, when its blob would not fit the
+  server's request limit, less 64 KiB (`"too-large-for-server"`, decided
+  when the entry is filed, since it would not fit inline either), and when
+  the blobs waiting in this browser, every capture's together, would pass
+  1 GiB (`"queue-full"`). Neither is left out when the capture has its
+  blob already: a body that recurs, as a script every page loads, is
+  referred to again at no cost, and so is one of the same bytes in another
+  encoding whose own upload would be too large, as a JSON file of 3 MB
+  downloaded as `application/octet-stream` after it was fetched as
+  `application/json`, which in base64 passes the 4,000,000 bytes a server
+  on Vercel takes, while the capture holds the blob or its server has it.
+  A blob only the server has still takes its room here, its payload kept
+  again for Save .har.
+- **A server that stops taking blobs,** as one whose operator turned the
+  feature off since recording started, or one rolled back to a release
+  without it, answers a `have` as an operation it does not know, or a
+  chunk without counting its references. The extension then sends the
+  capture's bodies inline from that chunk on, that chunk again under its
+  sequence number with its bodies inline, and files no more blobs for the
+  capture; so it does when a handshake, as after a service worker restart,
+  no longer lists the feature. Until the restarted worker's handshake
+  answers, its bodies are filed against the request limit the policy
+  pinned (`server.maxChunkBytes`).
+- **A server that did not answer when recording started** is pinned as
+  `"unknown"`. The capture files its large bodies as blobs all the same,
+  and holds them in this browser, as it holds everything, until a
+  handshake answers: then it uploads them to a server that takes blobs, and
+  sends them inline to one that does not, filing no more. A body too large
+  for the request limit the extension assumes meanwhile, 20,000,000 bytes,
+  stays in its entry. A capture whose server did not offer the feature
+  keeps its bodies in its entries throughout, as against a server of
+  release 1.0.
+- **In this browser**, a blob waits in the extension's queue, beside the
+  entries that refer to it, until the server has it and no entry waiting
+  to upload refers to it; the popup counts those waiting (**blobs
+  waiting**), with their size. **Save .har** puts each body back into its
+  entry, as the server's download does, its `_blob` kept beside it. A
+  digest is of the bytes, so a body of text and one in base64 with the same
+  bytes, as a JSON file served as `application/json` and as a download,
+  refer to one blob, kept as the body that stored it gave it, the first of
+  them or one that gave it back after the blob was uploaded: each is put
+  back as it is encoded, by Save .har and when bodies go inline alike. A
+  blob's bytes are written once, when it is first kept, apart from what
+  counts the entries that refer to it, which changes without them. A body
+  whose blob this browser could not write, even after trying again (see
+  [Reliability](#reliability)), is left out of its entry
+  (`_bodySkipped: "write-failed"`), and its request kept; the popup counts
+  it.
+- **What this browser keeps**: for a capture that keeps every body with no
+  limit, the popup shows how much the extension keeps in this browser
+  (**in this browser**, as Chrome counts the extension's storage, every
+  capture's together), since with uploading off, or a server out of
+  reach, all of it stays here, and the `unlimitedStorage` permission lets
+  Chrome's quota refuse none of it. Past 2 GiB, whatever the capture
+  records, the popup warns that Save .har may fail to save so much, and
+  that uploading to the server does not.
 
 ## What is never recorded
 
@@ -964,7 +1068,9 @@ masked.
 
 - **Store before send.** Each completed entry, and each event, is written to
   IndexedDB and is deleted only after the server acknowledges the chunk that
-  contains it. A
+  contains it, and a body kept as a blob is written with the first entry
+  that refers to it, and uploaded before the first chunk that does (see
+  [Bodies stored once](#bodies-stored-once)). A
   failed upload is retried with the same sequence number and the same
   entries, which are fixed before the chunk is first sent, also across a
   service worker restart, and the server replaces the chunk, so retries do not
@@ -972,6 +1078,16 @@ masked.
   the server stored none of it, so the retry under its sequence number takes
   a smaller batch, or the entry cut down to fit and what fits after it (see
   below).
+- **A write that fails.** A write to IndexedDB that Chrome fails, as when
+  the disk is full, wrote nothing, and is tried again, up to three tries in
+  all, a moment apart; while the failure lasts, the writes after it get one
+  try each, so that they do not queue up behind the waits. One that fails on
+  every try loses only what it was for, and recording goes on: an entry
+  whose blob could not be written is kept without that body (`_bodySkipped:
+  "write-failed"`); any other request, and a page or an event, is not kept.
+  The popup says how many of the capture's requests, bodies, pages and
+  events this browser could not keep, and what failed them, and the service
+  worker's console logs each.
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
   recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first;
   with page activity going to the server, also every 200 events, or 10 seconds
@@ -1030,6 +1146,17 @@ masked.
   the capture's `finish`, run afterwards, so that no single event of the
   service worker runs long: Chrome ends a worker whose event runs for more
   than five minutes, which a long queue against a slow server could take.
+- **Save .har from parts.** The file is put together in the extension's
+  offscreen document, an entry at a time from the queue, its bodies kept as
+  blobs put back as they are stored, as a Blob that
+  Chrome's downloads read through an object URL, so that what a capture
+  holds in this browser is never held as one string: Chrome holds a string
+  of at most about 512 MiB, and a capture with bodies of up to 32 MiB can
+  hold more. Release 1.0.1 made the file one string, and handed it over as a
+  data URL in base64. The document stays open until the download is done,
+  also across a restart of the service worker while the Save As dialog is
+  open: the downloads under way are kept in the extension's session
+  storage, and the next worker holds each that Chrome is still reading.
 
 ## Permissions
 
@@ -1040,8 +1167,9 @@ masked.
 | `tabs` | Discover tabs to attach to |
 | `storage` | Settings and capture state |
 | `alarms` | Periodic upload of pending entries |
-| `offscreen` | Keep the service worker alive while recording, and while uploading after Stop |
+| `offscreen` | Keep the service worker alive while recording, and while uploading after Stop; make the file **Save .har** downloads |
 | `downloads` | **Save .har** |
+| `unlimitedStorage` | Keep what waits to upload, and what a capture recorded with uploading off holds, in the extension's IndexedDB without Chrome's quota refusing it or evicting it when the disk fills: the bodies of a capture kept as blobs, up to 1 GiB, a capture's entries with bodies of up to 32 MiB inline. Chrome shows no warning for it when the extension is installed |
 | Host access to all URLs | Upload to the configured server and record any site |
 
 ## Limitations
@@ -1072,7 +1200,29 @@ masked.
 - Chrome may discard a response body under memory pressure before it can be
   read. The entry is kept and marked `_bodyUnavailable`. So is one whose body
   was still being read five seconds after **Stop recording** was clicked.
-- Request POST data larger than 1,000,000 bytes is not kept.
+- The extension holds at most 128 MiB of response bodies at once, from when
+  it asks Chrome for a body until the entry is stored, so that a page that
+  loads many large bodies together, as under No limit, cannot exhaust the
+  service worker's memory. A body that does not fit beside those being read
+  waits for them, and is marked `_bodyUnavailable` when Chrome has
+  discarded it by then. A body whose length Chrome did not report before it
+  is read, as one served from the cache, is counted as large as the largest
+  body kept until it is read. Chrome does not answer a tab's body reads
+  while its page shows a dialog or is stuck in a script: after 5 seconds
+  their room is given back, so that other tabs' bodies are read meanwhile,
+  and that tab reads no more until they answer; its late bodies are still
+  kept, and counted once they come. Such a read also asks the tab a
+  question no page has an answer for, which Chrome answers at once unless
+  the page is stuck: a tab that answers it while the read does not has had
+  that read's answer lost, and reads on, the body asked for once more. A
+  body larger than 128 MiB is not kept anyway: Chrome keeps at most 32 MiB
+  of one.
+- A request body of 32 MiB or more is not kept, whatever the settings. Chrome
+  hands a request body over with its request up to 1,000,000 bytes (the
+  policy's `maxPostBytes`, as in release 1.0), and a larger one once the
+  request is done, which Chrome 156 does up to just under 32 MiB. A form
+  submission's body comes with its request whatever its size, and is kept
+  whole.
 - The request body of a form submission is recorded without the contents of
   the files it uploads: Chrome reports the body with each file's part empty.
   A file a page uploads with `fetch()` is recorded.
@@ -1088,8 +1238,8 @@ masked.
   (seen in Chrome 155). Should the extension's service worker restart before
   Stop, such a request is not recorded at all. What the frame or the worker
   requests afterwards is recorded as usual.
-- A WebSocket frame larger than 65,536 bytes is clipped to them, and marked
-  `_truncated`.
+- A WebSocket frame larger than 65,536 bytes, or 1 MiB with every body kept
+  with no limit, is clipped to them, and marked `_truncated`.
 - An event stream a page reads with `fetch()` rather than `EventSource` is a
   request as any other, filed when it ends, with its body: Chrome reports
   messages one by one only for an `EventSource`.
@@ -1174,12 +1324,14 @@ masked.
 | `mask.js` | Credential masking: the rules, the live-value rule, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, the page agent loads it first, and the tests load it through `node:vm` |
 | `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time, as every command the page recorder sends |
 | `batch.js` | What goes into one chunk, measured as the server measures it |
-| `store.js` | IndexedDB queue of entries, pages and events awaiting upload, kept per capture |
-| `upload.js` | Protocol client: handshake, compression, upload |
+| `blobs.js` | Bodies stored once: which bodies become blobs, their digests, a blob op measured as the server measures it, references, and what to ask with `have` and what to upload. Pure |
+| `store.js` | IndexedDB queue of entries, pages, events and blobs awaiting upload, kept per capture |
+| `upload.js` | Protocol client: handshake, compression, upload, `have` and `blob` |
 | `config.js` | Settings, defaults and project list |
 | `policy.js` | What a capture records: the presets, the recording choice kept in Settings and its migration, and the policy pinned at Start. Pure, so the popup, Settings, the service worker and the CLI share it |
 | `record-controls.js` | The Record, Bodies, Cap, Actions and Outlines controls the popup and Settings share |
 | `baked.js` | Default server address. Empty in source; set in a server download |
 | `popup.*`, `options.*` | User interface |
-| `offscreen.*` | Keeps the service worker alive while recording, and while uploading after Stop |
+| `offscreen.*` | Keeps the service worker alive while recording, and while uploading after Stop; answers **Save .har** with the file `har-export.js` makes |
+| `har-export.js` | **Save .har**: the HAR of what a capture holds in this browser, made as a Blob from parts, in the offscreen document |
 | `tests/` | Unit tests (`npm test`) |

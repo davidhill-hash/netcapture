@@ -130,7 +130,7 @@ await h.scenario('recording-settings', async (t) => {
     'changing Bodies and Cap makes the choice Custom, saved at once, No limit as null',
     noLimit?.preset === 'custom' && noLimit.bodies === 'all' && noLimit.maxBodyBytes === null &&
       noLimitPopup.record.preset === 'custom' &&
-      noLimitPopup.record.summary === 'Requests and responses, all bodies with no size limit',
+      noLimitPopup.record.summary === 'Requests and responses, all bodies with no size limit, WebSocket frames up to 1 MiB',
     JSON.stringify({ noLimit, popup: noLimitPopup.record }),
   );
   t.check(
@@ -210,6 +210,13 @@ await h.scenario('recording-settings', async (t) => {
   const afterStop = await ext.waitForPopup((p) => !p.recording && p.record?.preset === 'network' && !p.record.disabled, { what: 'the stored choice after Stop' });
   t.check('after Stop the popup shows what Settings say again, enabled', Boolean(afterStop), JSON.stringify(afterStop.record));
   const net = await recordMix(page, 'network');
+  const netPopup = await ext.readPopup();
+  await ext.closePopup();
+  t.check(
+    'after a Network only capture the popup shows no size of what is kept in this browser, as before',
+    netPopup.local === null && netPopup.localWarning === false,
+    JSON.stringify([netPopup.local, netPopup.localWarning]),
+  );
   t.check(
     'Network only leaves out the JSON over 2,000,000 bytes, and the binary bodies',
     net.text?._bodySkipped === 'too-large' && net.binary?._bodySkipped === 'binary' && net.image?._bodySkipped === 'binary' &&
@@ -226,6 +233,48 @@ await h.scenario('recording-settings', async (t) => {
       netMeta.policy.bodyCeiling === 2_000_000 &&
       netLine === 'policy: Network only · bodies text ≤2M · credentials masked · cookies kept',
     `${netLine}; ${JSON.stringify(netMeta.policy)}`,
+  );
+
+  // Request bodies over the 1,000,000 bytes Chrome is told to hand over with
+  // a request (maxPostBytes), under Network only: a fetch's, which Chrome
+  // hands over once the request is done, and a form submission's, which it
+  // hands over with the request whatever its size. Both are kept whole, as
+  // release 1.0 kept them.
+  const postToken = h.token('posts');
+  const POST_BYTES = 2_000_000;
+  const posts = await ext.startCapture({ label: 'network-posts', project: PROJECT });
+  await page.goto(site.url('/blank'));
+  await page.evaluate(
+    async (token, bytes) => {
+      await (await fetch(`/api/sink?kind=fetch-${token}`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'q'.repeat(bytes) })).text();
+      const frame = document.createElement('iframe');
+      frame.name = 'sink';
+      document.body.append(frame);
+      const form = Object.assign(document.createElement('form'), { method: 'post', action: `/api/sink?kind=form-${token}`, target: 'sink' });
+      form.append(Object.assign(document.createElement('input'), { type: 'hidden', name: 'v', value: 'f'.repeat(bytes) }));
+      document.body.append(form);
+      await new Promise((resolve) => {
+        frame.onload = resolve;
+        form.submit();
+      });
+    },
+    postToken,
+    POST_BYTES,
+  );
+  await ext.waitForAllRecorded([`kind=fetch-${postToken}`, `kind=form-${postToken}`], { server: ref, project: PROJECT, timeout: 30_000 });
+  await ext.stopCapture();
+  const postsHar = await h.cliGetHar(posts.state.captureId, { url: ref.url, project: PROJECT });
+  const postOf = (part) => postsHar.log.entries.find((e) => e.request.url.includes(part))?.request.postData ?? null;
+  const fetched = postOf(`kind=fetch-${postToken}`);
+  const formed = postOf(`kind=form-${postToken}`);
+  t.check(
+    'Network only keeps a request body of 2,000,000 bytes whole, a fetch\'s and a form submission\'s, though Chrome is told to hand over 1,000,000 with a request',
+    posts.state.policy?.maxPostBytes === 1_000_000 &&
+      fetched?.text === 'q'.repeat(POST_BYTES) &&
+      formed?.text === `v=${'f'.repeat(POST_BYTES)}` &&
+      !fetched._bodySkipped &&
+      !formed._bodySkipped,
+    JSON.stringify({ maxPostBytes: posts.state.policy?.maxPostBytes, fetch: [fetched?.text?.length, fetched?._bodySkipped], form: [formed?.text?.length, formed?._bodySkipped] }),
   );
 
   // --- a server that keeps no policy ----------------------------------------------

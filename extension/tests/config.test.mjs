@@ -256,7 +256,31 @@ check('recordOf takes the stored record, or builds one from the legacy keys', ()
     assert.deepEqual([legacy.bodies, legacy.maxBodyBytes], ['none', 750_000]);
     assert.equal(legacy.record.preset, 'custom');
   });
+  check('every body with no limit keeps frames up to 1 MiB, anything else what 1.0 kept; request bodies are handed over as 1.0 had them', () => {
+    assert.deepEqual([noLimit.maxPostBytes, noLimit.wsFrameBytes], [1_000_000, 1_048_576]);
+    assert.deepEqual([tenMb.maxPostBytes, tenMb.wsFrameBytes], [1_000_000, 65_536]);
+    assert.deepEqual([legacy.maxPostBytes, legacy.wsFrameBytes], [1_000_000, 65_536]);
+    // No setting of its own: the record decides, so a stored value of an
+    // earlier version, which never had one in Settings, is no setting either.
+    assert.equal('maxPostBytes' in DEFAULTS, false);
+    assert.equal('wsFrameBytes' in DEFAULTS, false);
+  });
 }
+
+check('the request body and frame limits are pinned, and a capture pinned without them resumes with those of 1.0', () => {
+  const full = { ...presetRecord('network'), preset: 'custom', bodies: 'all', maxBodyBytes: null };
+  const now = { ...DEFAULTS, record: full, maxPostBytes: CHROME_BODY_CEILING, wsFrameBytes: 1_048_576 };
+  const settings = pinSettings(now);
+  assert.deepEqual([settings.maxPostBytes, settings.wsFrameBytes], [CHROME_BODY_CEILING, 1_048_576]);
+  const resumed = captureConfig({ ...now, record: presetRecord('network'), maxPostBytes: 1_000_000, wsFrameBytes: 65_536 }, { resume: { project: 'blog', settings } });
+  assert.deepEqual([resumed.maxPostBytes, resumed.wsFrameBytes], [CHROME_BODY_CEILING, 1_048_576]);
+  // Release 1.0.1 pinned maxPostBytes, 1,000,000, and no frame limit.
+  const { wsFrameBytes, ...before } = settings;
+  const older = captureConfig(now, { resume: { project: 'blog', settings: { ...before, maxPostBytes: 1_000_000 } } });
+  assert.deepEqual([older.maxPostBytes, older.wsFrameBytes], [1_000_000, 65_536]);
+  const { maxPostBytes, ...neither } = before;
+  assert.deepEqual(captureConfig(now, { resume: { project: 'blog', settings: neither } }).maxPostBytes, 1_000_000);
+});
 check('Mask credentials is on by default, and pinned with a capture, so a resume keeps it', () => {
   assert.equal(DEFAULTS.maskCredentials, true);
   const state = { project: 'blog', settings: pinSettings({ ...DEFAULTS, maskCredentials: false }) };

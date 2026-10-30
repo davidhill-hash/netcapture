@@ -19,8 +19,9 @@
 // of it than it shows: a capture uploaded with its JSON response and its
 // document stored as blobs shows both in the entry panel of its Requests tab,
 // as text, the document's script and image never run or loaded, and of a
-// body of megabytes its start, with its size. The extension uploads no blob yet, so the capture is
-// uploaded through the protocol, as a later client will upload one.
+// body of megabytes its start, with its size. The capture is uploaded
+// through the protocol, as a client uploads one, so that its blobs are the
+// documents chosen here (blobs-upload.mjs checks the extension's uploads).
 
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';

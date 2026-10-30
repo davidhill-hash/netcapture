@@ -20,10 +20,11 @@
 // and the live values of the fields being edited, with which the capture
 // masks credentials wherever a request sends them.
 
-import { DEFAULTS, captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
-import { normalizePages, pageIgnoreList, recordsPageActivity, resolvePolicy, siteOf } from './policy.js';
+import { captureConfig, loadConfig, compileMatchers, maskNoticeAfterInstall, mergeProjects, pinSettings, selectProject } from './config.js';
+import { POST_LIMIT, normalizePages, pageIgnoreList, recordsPageActivity, resolvePolicy, siteOf, usesBlobs } from './policy.js';
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
-import { Capture, MASK_RULES, fitEntry } from './capture.js';
+import { BATCH_BLOB_BYTES, BLOB_OP_MARGIN, BLOB_UPLOADS, HAVE_MAX, LOCAL_BLOBS_MAX, blobPlan, inlined, referenceDigest, referencesOf, toReferences, withoutBlobs } from './blobs.js';
+import { BodyBudget, Capture, MASK_RULES, SEGMENTS, fitEntry } from './capture.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { ValueLinker } from './links.js';
 import { PAGE_EVENTS, PageRecorder, fitEvent, newBoot } from './page.js';
@@ -61,6 +62,12 @@ const BOOT = newBoot();
  */
 export const EVENTS_FLUSH = { count: 200, ms: 10_000 };
 /**
+ * The bytes of blobs one batch may refer to that the server may lack, and
+ * that call for an upload while waiting (see BATCH_BLOB_BYTES in blobs.js).
+ * Exported for the tests.
+ */
+export const BLOB_BATCH = { bytes: BATCH_BLOB_BYTES };
+/**
  * The chrome.storage.session key naming the capture being recorded. Session
  * storage outlives a restart of the service worker, and Chrome clears it
  * when the extension is reloaded or updated, or the browser restarts: a
@@ -68,6 +75,12 @@ export const EVENTS_FLUSH = { count: 200, ms: 10_000 };
  * restart, and one that does not by a reload (see the gap in start()).
  */
 const LIVE_KEY = 'netcaptureRecording';
+/**
+ * The response bodies this worker holds at once, whichever capture asked for
+ * them: from when Chrome is asked for one until its entry is stored (see
+ * BODIES_IN_FLIGHT in capture.js).
+ */
+const bodyBudget = new BodyBudget();
 
 /**
  * Schemes and pages Chrome refuses to let an extension debug. about:blank is
@@ -147,6 +160,13 @@ const EMPTY_STATE = {
    * lastError, which the drain's uploads set and clear.
    */
   detachError: null,
+  /**
+   * What the capture could not keep in this browser, even after its writes
+   * were tried again: { entries, bodies, pages, events, error }, how many of
+   * each, a body counted when its entry was kept without it, and the last
+   * failure, for the popup. See notKept().
+   */
+  notKept: null,
   /** When the drain tries this capture's upload again, after one that failed. See noteFailure(). */
   retryAt: null,
   attachErrors: [],
@@ -232,13 +252,14 @@ async function paintBadge(state) {
 // ---------------------------------------------------------------------------
 
 /**
- * Whether the worker is to be kept alive: while a capture is recording or
- * stopping, and while a run of the drain is under way or queued (see
- * drainOnce()). A request still waiting for its answer does not keep it
- * alive by itself.
+ * Whether the worker is to be kept alive, and the offscreen document open:
+ * while a capture is recording or stopping, while a run of the drain is
+ * under way or queued (see drainOnce()), and while a Save .har is being made
+ * or downloaded, whose file the document holds (see downloadLocal()). A
+ * request still waiting for its answer does not keep it alive by itself.
  */
 function keepaliveWanted() {
-  return Boolean(live) || drainRunning || drainQueued;
+  return Boolean(live) || drainRunning || drainQueued || savesUnderWay > 0;
 }
 
 let keepaliveChain = Promise.resolve();
@@ -257,13 +278,15 @@ let keepaliveChain = Promise.resolve();
 function syncKeepalive() {
   keepaliveChain = keepaliveChain.then(async () => {
     try {
+      // A Save .har an earlier worker left downloading is counted first.
+      await savesRestored;
       const open = await chrome.offscreen.hasDocument?.();
       if (keepaliveWanted()) {
         if (open) return;
         await chrome.offscreen.createDocument({
           url: 'offscreen.html',
-          reasons: ['WORKERS'],
-          justification: 'Holds a port open so the recorder is not evicted while a capture is running.',
+          reasons: ['WORKERS', 'BLOBS'],
+          justification: 'Holds a port open so the recorder is not evicted while a capture is running, and makes the file Save .har downloads.',
         });
       } else if (open) {
         await chrome.offscreen.closeDocument();
@@ -304,7 +327,7 @@ async function enableDomains(target) {
   await sendCommand(target, 'Network.enable', {
     maxTotalBufferSize: 200 * 1024 * 1024,
     maxResourceBufferSize: 32 * 1024 * 1024,
-    maxPostDataSize: live?.config.maxPostBytes ?? DEFAULTS.maxPostBytes,
+    maxPostDataSize: live?.config.maxPostBytes ?? POST_LIMIT,
   });
   await sendCommand(target, 'Page.enable').catch(() => {});
   // Flat auto-attach pulls in out-of-process iframes and dedicated/service
@@ -1298,11 +1321,15 @@ async function start({ label, project = null, windowId = null, resume = null, st
     maxBatchBytes: config.flushBytes,
     /** Estimated bytes queued since the last upload, which call for the next one. */
     pendingBytes: 0,
+    /** Bytes of blobs filed and not yet known to be on the server, which call for an upload too (see BLOB_BATCH). */
+    pendingBlobBytes: 0,
     /** Events queued since the last upload, and the timer that uploads them. See queueEvent(). */
     pendingEvents: 0,
     eventTimer: null,
     /** The record's eventsRefused, for sendsEvents(). */
     eventsRefused: Boolean(prior?.eventsRefused),
+    /** The record's blobsOff, for takesBlobs(). */
+    blobsOff: prior?.blobsOff ?? null,
   };
   contexts.set(captureId, ctx);
 
@@ -1332,6 +1359,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
     inflight: new Set(),
     /** Serialises IndexedDB writes, which must stay ordered. */
     writes: Promise.resolve(),
+    /** What it could not keep, as the state counts it (see notKept()), from before a restart for a resume. */
+    notKept: resume?.notKept ?? null,
     stopping: false,
     capture: null,
     /** Page activity, with Actions on (see page.js). */
@@ -1354,6 +1383,18 @@ async function start({ label, project = null, windowId = null, resume = null, st
     eventsBefore: resume?.events || 0,
     /** Whether its session event has been recorded. See sendSession(). */
     sessionSent: false,
+    /**
+     * Whether its large bodies are filed as blobs (see fileBlobs()): its
+     * policy says the server offered them at Start. Set once the policy is
+     * pinned; until then, and when the server turns out not to take them
+     * (ctx.blobsOff), bodies stay in their entries.
+     */
+    blobs: filesBlobs(prior),
+    /**
+     * The request limit its policy pinned, which its bodies are filed
+     * against until this worker's handshake answers (see fileBlobs()).
+     */
+    serverLimit: pinnedLimit(prior),
   };
   run.adopting = new Promise((resolve) => {
     run.adopted = () => {
@@ -1397,25 +1438,36 @@ async function start({ label, project = null, windowId = null, resume = null, st
     links: run.links,
     // A page's title is its document's, as the tab shows it.
     tabInfo: (tabId) => chrome.tabs.get(tabId),
+    // A live channel's frames are clipped to what the capture keeps of one.
+    segments: { ...SEGMENTS, frameBytes: config.wsFrameBytes ?? SEGMENTS.frameBytes },
+    budget: bodyBudget,
+    // Resolves once the entry is stored, which frees its body's place in the
+    // budget.
     onEntry: (entry) => {
       // Estimated from the body sizes plus a fixed allowance for headers. This
       // runs once per request, and serialising a large entry only to measure it
       // is more expensive than the write itself.
-      ctx.pendingBytes +=
-        (entry.response?.content?.size || 0) + (entry.request?.postData?.text?.length || 0) + 2048;
-      run.writes = run.writes.then(async () => {
-        await store.appendEntry(captureId, entry);
+      // An entry whose bodies may be filed as blobs is counted once it is:
+      // such a body goes in no chunk, so it calls for no upload by its size,
+      // its chunk carrying a reference of a few dozen bytes.
+      const filing = run.blobs && !ctx.blobsOff;
+      if (!filing) ctx.pendingBytes += pendingBytesOf(entry);
+      return queueWrite(run, async () => {
+        const filed = await keepEntry(run, filing ? await fileBlobs(run, entry) : { entry, blobs: [] });
+        if (!filed) return;
+        if (filing) ctx.pendingBytes += pendingBytesOf(filed.entry);
+        for (const blob of filed.blobs) ctx.pendingBlobBytes += blob.payload.length;
         const state = await writeState({
           entries: run.capture.stats.entries,
           bytes: run.capture.stats.bytes,
         });
-        if (state.entries % config.flushEntries === 0 || ctx.pendingBytes >= config.flushBytes) {
+        if (state.entries % config.flushEntries === 0 || ctx.pendingBytes >= config.flushBytes || ctx.pendingBlobBytes >= BLOB_BATCH.bytes) {
           flushSoon(captureId);
         }
       });
     },
     onPage: (page) => {
-      run.writes = run.writes.then(() => store.appendPage(captureId, page));
+      queueWrite(run, () => store.appendPage(captureId, page).catch((err) => notKept(run, 'pages', err)));
     },
   });
 
@@ -1548,7 +1600,11 @@ async function start({ label, project = null, windowId = null, resume = null, st
   ctx.pinning = handshake(ctx)
     .then(() => (pinsPolicy ? pinPolicy(captureId, ctx) : pinnedPolicy(captureId)))
     // Recording starts, or resumes, with the policy pinned (see sendSession()).
-    .then((record) => sendSession(run, record?.policy ?? null, { t: startedAt }))
+    .then((record) => {
+      run.blobs = filesBlobs(record);
+      run.serverLimit = pinnedLimit(record);
+      sendSession(run, record?.policy ?? null, { t: startedAt });
+    })
     .catch((err) => console.warn('[har] policy', String(err)))
     .finally(() => {
       ctx.pinning = null;
@@ -1594,6 +1650,79 @@ async function start({ label, project = null, windowId = null, resume = null, st
 }
 
 /**
+ * Whether a capture whose record is `record` files its large bodies as blobs:
+ * its policy uses them (see usesBlobs() in policy.js: it keeps every body
+ * with no limit, and its server offered the blobs feature at Start, or did
+ * not answer then), and none of its uploads or handshakes has found the
+ * server not to take them since (blobsOff). The blobs of a capture whose
+ * server did not answer at Start are held here until one does (design
+ * 4.10): uploaded to a server that takes them, put back inline otherwise
+ * (see blobsWithdrawn() and inlineBatch()).
+ */
+function filesBlobs(record) {
+  return Boolean(record?.uploadEnabled && usesBlobs(record.policy) && !record.blobsOff);
+}
+
+/** The request limit a capture's policy pinned from its server's handshake, or null. */
+function pinnedLimit(record) {
+  const limit = Number(record?.policy?.server?.maxChunkBytes);
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : null;
+}
+
+/**
+ * An entry as a capture whose server takes blobs stores it: its large bodies
+ * hashed and made references, with the blobs to store beside it (see
+ * toReferences() in blobs.js), within what one blob op may take of the
+ * server's limit, and what the local queue has room for. A failure keeps the
+ * entry as it is, its bodies inline, as for a server without the feature.
+ *
+ * The server's limit is what this worker's handshake said, or until it
+ * answers, what the capture's policy pinned from the handshake at Start: a
+ * worker restarted while the server is out of reach has only the uploader's
+ * conservative default, 20,000,000 bytes, and a body the server takes would
+ * be left out as too large for it, for good. A capture whose server never
+ * answered has no limit pinned: a body too large for the default stays in
+ * its entry.
+ */
+async function fileBlobs(run, entry) {
+  const { ctx } = run;
+  const limit = !ctx.handshaken && run.serverLimit ? run.serverLimit : ctx.uploader.maxChunkBytes;
+  try {
+    return await toReferences(entry, {
+      captureId: run.captureId,
+      project: run.config.project,
+      maxOpBytes: limit - BLOB_OP_MARGIN,
+      // Unknown, before any handshake of the server has answered: a body too
+      // large for the default stays inline, for the upload to cut when the
+      // server's limit turns out smaller (see fitBeforeSend()).
+      limitKnown: ctx.handshaken || Boolean(run.serverLimit),
+      room: LOCAL_BLOBS_MAX - (await store.localBlobBytes()),
+      // A body whose blob the capture holds already, as a script every page
+      // loads, is referred to again at no cost, however full the queue is,
+      // and one whose blob the server has however large its own op would be.
+      kept: async (digest) => {
+        const [row] = await store.blobRows(run.captureId, [digest]);
+        return row?.size ? 'payload' : row?.state === 'present' ? 'server' : null;
+      },
+    });
+  } catch (err) {
+    console.warn('[har] blobs', String(err));
+    return { entry, blobs: [] };
+  }
+}
+
+/**
+ * What an entry adds to the bytes waiting for an upload, as onEntry
+ * estimates them: its bodies' sizes plus a fixed allowance for headers. A
+ * response body that is a reference counts nothing: its chunk carries a few
+ * dozen bytes of it.
+ */
+function pendingBytesOf(entry) {
+  const content = entry.response?.content;
+  return (referenceDigest(content) ? 0 : content?.size || 0) + (entry.request?.postData?.text?.length || 0) + 2048;
+}
+
+/**
  * Record a capture's session event, once: when it starts, once its policy is
  * pinned, which the event carries, and when it resumes. A capture stopped
  * before its server answered records it at Stop, with whatever policy is
@@ -1615,8 +1744,12 @@ function sendSession(run, policy, { t } = {}) {
  */
 function queueEvent(run, event) {
   const { captureId, ctx } = run;
-  run.writes = run.writes.then(async () => {
-    await store.appendEvent(captureId, event);
+  queueWrite(run, async () => {
+    try {
+      await store.appendEvent(captureId, event);
+    } catch (err) {
+      return notKept(run, 'events', err);
+    }
     await writeState({ events: run.eventsBefore + run.page.stats.events, links: run.links?.stats.links ?? 0, outlines: run.page.outlineCount }, { captureId });
     if (!sendsEvents(ctx)) return;
     // Counted once stored, so that the upload it calls for finds it queued.
@@ -1630,6 +1763,64 @@ function queueEvent(run, event) {
       }, EVENTS_FLUSH.ms);
     }
   });
+}
+
+/**
+ * Queue an entry, and the blobs it made, as fileBlobs() filed it, and
+ * resolve to what was queued, { entry, blobs }. A store write that fails is
+ * tried again (see WRITE_ATTEMPTS in store.js); one that still fails with
+ * blobs to write, as when Chrome cannot write them, has the entry queued
+ * with the bodies that refer to them left out, `_bodySkipped:
+ * 'write-failed'`, so that its request is recorded, and each such body
+ * counted as not kept. Resolves to null when not even that could be, or the
+ * entry made no blob, the entry counted as not kept.
+ */
+async function keepEntry(run, filed) {
+  try {
+    await store.appendEntry(run.captureId, filed.entry, filed.blobs);
+    return filed;
+  } catch (err) {
+    const entry = withoutBlobs(filed.entry, new Map(filed.blobs.map((blob) => [blob.digest, 'write-failed'])));
+    if (entry !== filed.entry) {
+      try {
+        await store.appendEntry(run.captureId, entry, []);
+        const left = ['response', 'request'].filter((part) => entry[part] !== filed.entry[part]).length;
+        notKept(run, 'bodies', err, left);
+        return { entry, blobs: [] };
+      } catch (again) {
+        notKept(run, 'entries', again);
+        return null;
+      }
+    }
+    notKept(run, 'entries', err);
+    return null;
+  }
+}
+
+/**
+ * Count what a capture could not keep in this browser, even after its
+ * write was tried again: `n` more of `kind` ('entries', 'bodies', 'pages'
+ * or 'events') in its state, with `err`, which the popup shows, and in the
+ * worker's log. Nothing is lost without a trace.
+ */
+function notKept(run, kind, err, n = 1) {
+  console.warn(`[har] not kept (${kind}):`, String(err));
+  // Counted on the run, at once, so that two failures together both count.
+  const counted = { entries: 0, bodies: 0, pages: 0, events: 0, ...run.notKept };
+  run.notKept = { ...counted, [kind]: counted[kind] + n, error: String(err) };
+  writeState({ notKept: run.notKept }, { captureId: run.captureId }).catch(() => {});
+}
+
+/**
+ * Run `work`, a write of what a capture recorded, after the writes before
+ * it, which must stay in order, and resolve once it has, whether it failed
+ * or not: one that fails loses only what it was for, which the work counts
+ * (see notKept()), and the writes after it go on. Chained as they were, one
+ * failure failed every write after it, unseen, for the rest of the capture.
+ */
+function queueWrite(run, work) {
+  run.writes = run.writes.then(work).catch((err) => console.warn('[har] write', String(err)));
+  return run.writes;
 }
 
 /**
@@ -1829,6 +2020,16 @@ function sendsEvents(ctx) {
 const eventsOf = (batch) => (batch.eventKeys?.length ? batch.events : undefined);
 
 /**
+ * Whether a capture's uploads send its large bodies as blobs: its server's
+ * handshake lists the blobs feature, and none of its uploads has found the
+ * server not to take them since (see blobsRefused()). Otherwise an entry
+ * that refers to blobs is sent with its bodies inline (see inlineBatch()).
+ */
+function takesBlobs(ctx) {
+  return Boolean(ctx.handshaken && ctx.uploader.features.includes('blobs') && !ctx.blobsOff);
+}
+
+/**
  * What uploading a capture needs: its uploader, and the batch size learnt
  * from the server. The live capture's is made by start(). A stopped one's is
  * made from its record, the first time it is needed by this worker: its own
@@ -1853,6 +2054,7 @@ async function contextFor(record) {
       pendingEvents: 0,
       eventTimer: null,
       eventsRefused: Boolean(record.eventsRefused),
+      blobsOff: record.blobsOff ?? null,
     };
     contexts.set(record.captureId, ctx);
   } else if (ctx.uploader.secret !== config.ingestSecret) {
@@ -1888,15 +2090,37 @@ function handshake(ctx) {
   if (!ctx.uploader.enabled || ctx.handshaken) return Promise.resolve();
   ctx.handshaking ??= ctx.uploader
     .handshake()
-    .then((caps) => {
+    .then(async (caps) => {
       ctx.handshaken = Boolean(caps);
       ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, ctx.uploader.maxChunkBytes);
       if (caps) rememberFeatures(ctx.config.serverBase, ctx.uploader.features);
+      if (caps && !ctx.uploader.features.includes('blobs')) await blobsWithdrawn(ctx);
     })
     .finally(() => {
       ctx.handshaking = null;
     });
   return ctx.handshaking;
+}
+
+/**
+ * Stop filing blobs for a capture whose policy uses them, when its server's
+ * handshake does not list the feature: one that did not answer at Start,
+ * or that no longer lists it, as after a worker restart once its operator
+ * turned it off. Its bodies would otherwise still be hashed into this
+ * browser's queue, against its 1 GiB, only to go inline at upload (see
+ * inlineBatch()). Best-effort: an upload finds the same, as a have it does
+ * not know.
+ */
+async function blobsWithdrawn(ctx) {
+  if (ctx.blobsOff) return;
+  try {
+    const record = await store.getCapture(ctx.captureId);
+    if (usesBlobs(record?.policy) && !record.blobsOff) {
+      await blobsRefused(ctx.captureId, ctx, 'handshake', 'the server does not list the blobs feature');
+    }
+  } catch (err) {
+    console.warn('[har] blobs', String(err));
+  }
 }
 
 /** How long the features a server last listed are taken to hold, for the popup's notes. */
@@ -2088,6 +2312,7 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
         maxEntries: ctx.config.flushEntries,
         maxBytes: ctx.maxBatchBytes - ctx.uploader.chunkOverhead(captureId, record.seq + 1, [], withEvents ? [] : undefined),
         events: withEvents,
+        maxBlobBytes: BLOB_BATCH.bytes,
       });
       // Discarded meanwhile.
       if (!batch) return null;
@@ -2095,9 +2320,27 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
         return record.stopped ? await finishCapture(record, ctx) : null;
       }
       if (await fitBeforeSend(captureId, ctx, batch)) continue;
+      // Every blob the batch refers to on the server first, or its bodies
+      // inline, as the server takes them; or, with its time up, the rest of
+      // its blobs left to the next run.
+      const provided = await provideBlobs(captureId, ctx, batch, deadline);
+      if (provided === 'later') return null;
+      if (provided) continue;
 
       sent = { seq: batch.seq };
-      const reply = await ctx.uploader.chunk(captureId, batch.seq, batch.entries, batch.pages, eventsOf(batch));
+      const refs = referencesOf(batch.entries, eventsOf(batch) ?? []).size;
+      const reply = await ctx.uploader.chunk(captureId, batch.seq, batch.entries, batch.pages, eventsOf(batch), { refs });
+      // A server with the blobs feature counts the blobs a chunk refers to.
+      // One that does not, as one rolled back to a version without it, or
+      // whose operator turned it off since the handshake, stored the
+      // references as members it does not know: the seq is sent again, with
+      // its bodies inline, the one seq sent again with other content than it
+      // was pinned with, and no blob is used for the capture again.
+      if (refs && reply?.refs !== refs) {
+        await blobsRefused(captureId, ctx, 'refs', `the server did not count the blobs chunk ${batch.seq} refers to (${typeof reply?.refs === 'number' ? `${reply.refs} of ${refs}` : 'no count'})`);
+        await inlineBatch(captureId, ctx, batch);
+        continue;
+      }
       // A server with the events feature counts the events it stored. One
       // that does not, as one rolled back to a version without it, did not
       // keep them: they stay here, and none is sent to it again.
@@ -2107,6 +2350,7 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
       record = await store.commitBatch(captureId, batch, { keepEvents: refused });
       ctx.pendingBytes = Math.max(0, ctx.pendingBytes - batch.bytes);
       ctx.pendingEvents = Math.max(0, ctx.pendingEvents - batch.events.length);
+      if (refs) ctx.pendingBlobBytes = (await store.blobsWaiting(captureId)).bytes;
       // Discarded meanwhile.
       if (!record) return null;
       ctx.eventsRefused = Boolean(record.eventsRefused);
@@ -2242,6 +2486,137 @@ async function fitEventBeforeSend(captureId, ctx, batch) {
   await store.replaceEvent(captureId, batch.eventKeys[0], cut);
   await store.unpin(captureId);
   return true;
+}
+
+/**
+ * Make sure the capture's server has every blob a batch's entries refer to,
+ * before the chunk goes: `have` for those not known to be there, then the
+ * upload of those it lacks, BLOB_UPLOADS at a time (see blobPlan() in
+ * blobs.js), each kept as present as soon as it is uploaded. Resolves to
+ * true when the batch changed and is to be pinned again: when the server
+ * does not take blobs, its entries go inline (see inlineBatch()); and a body
+ * whose blob the server refused, now or for an earlier batch of the
+ * capture, is left out of its entry, marked 'blob-rejected', or
+ * 'too-large-for-server' when it refused it as too large (413), before the
+ * chunk is first sent, and the blob is asked about and uploaded no more. A
+ * failure of any other kind, as a server too busy (503) or one that does not
+ * answer, fails the upload, nothing changed, and it is tried again. Resolves
+ * to 'later' when `deadline` passed before every blob was uploaded: no
+ * upload starts after it, and the next run uploads the rest.
+ */
+async function provideBlobs(captureId, ctx, batch, deadline = Infinity) {
+  const digests = [...referencesOf(batch.entries)];
+  if (!digests.length) return false;
+  if (!takesBlobs(ctx)) return inlineBatch(captureId, ctx, batch);
+  const rows = await store.blobRows(captureId, digests);
+  const { ask, upload, refused: before } = blobPlan(rows);
+  const missing = new Set(upload);
+  for (let i = 0; i < ask.length; i += HAVE_MAX) {
+    const part = ask.slice(i, i + HAVE_MAX);
+    let reply;
+    try {
+      reply = await ctx.uploader.have(captureId, part);
+    } catch (err) {
+      if (err.status !== 400) throw err;
+      reply = null;
+    }
+    // An op the server does not know, as from one whose operator turned
+    // blobs off since the handshake, or an answer that is not one.
+    if (!Array.isArray(reply?.missing)) {
+      await blobsRefused(captureId, ctx, 'have', 'the server did not answer which blobs it lacks');
+      return inlineBatch(captureId, ctx, batch);
+    }
+    const lacks = new Set(reply.missing);
+    for (const digest of part) if (lacks.has(digest)) missing.add(digest);
+    await store.markPresent(captureId, part.filter((digest) => !lacks.has(digest)));
+  }
+  const queue = [...missing];
+  const refused = new Map(before);
+  const fresh = new Map();
+  let failure = null;
+  let late = false;
+  const uploader = async () => {
+    while (queue.length && !failure) {
+      if (Date.now() > deadline) {
+        late = true;
+        return;
+      }
+      const digest = queue.shift();
+      const row = rows[digests.indexOf(digest)];
+      const payload = await store.blobText(captureId, digest);
+      if (payload == null) {
+        refused.set(digest, 'blob-rejected');
+        continue;
+      }
+      try {
+        await ctx.uploader.blob(captureId, { digest, bytes: row.bytes, encoding: row.encoding, payload });
+        // Kept as it goes, whatever fails beside it or after: a worker
+        // stopped meanwhile does not ask about or upload it again.
+        await store.markPresent(captureId, [digest]);
+      } catch (err) {
+        if (err.tooBig) fresh.set(digest, 'too-large-for-server');
+        else if (err.status === 400) fresh.set(digest, 'blob-rejected');
+        else failure ??= err;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(BLOB_UPLOADS, queue.length) }, uploader));
+  // Refused for the capture, for the entries of later batches too.
+  await store.markRejected(captureId, fresh);
+  for (const [digest, reason] of fresh) refused.set(digest, reason);
+  if (failure) throw failure;
+  if (!refused.size) return late ? 'later' : false;
+  for (let i = 0; i < batch.entries.length; i++) {
+    const next = withoutBlobs(batch.entries[i], refused);
+    if (next !== batch.entries[i]) await store.replaceEntry(captureId, batch.keys[i], next);
+  }
+  await store.unpin(captureId);
+  return true;
+}
+
+/**
+ * Put a batch's entries' bodies back inline, from the blobs this browser
+ * holds, for a server that does not take blobs, and let go of its pin:
+ * resolves to true, the batch to be pinned again. An entry that is then too
+ * large for the server is cut down as fitBeforeSend() cuts one, its bodies
+ * marked 'too-large-for-server'.
+ *
+ * The seq may have been stored already, references and all, when this
+ * follows a chunk whose reply did not count them: the next chunk sent under
+ * it replaces that, as a chunk always replaces its seq.
+ */
+async function inlineBatch(captureId, ctx, batch) {
+  const room = ctx.uploader.maxChunkBytes - ctx.uploader.chunkOverhead(captureId, batch.seq);
+  for (let i = 0; i < batch.entries.length; i++) {
+    const entry = batch.entries[i];
+    const digests = [...referencesOf([entry])];
+    if (!digests.length) continue;
+    // A body whose blob the server refused stays left out, for that reason.
+    const rows = await store.blobRows(captureId, digests);
+    const { refused } = blobPlan(rows);
+    // Each with the encoding it is stored in, which the body that refers to
+    // it may not share (see payloadFor() in blobs.js).
+    const stored = new Map();
+    for (const [at, digest] of digests.entries()) {
+      if (!refused.has(digest)) stored.set(digest, { text: await store.blobText(captureId, digest), encoding: rows[at]?.encoding });
+    }
+    let next = inlined(withoutBlobs(entry, refused), stored);
+    if (byteSize(next) > room) next = fitEntry(next, room, 'too-large-for-server');
+    await store.replaceEntry(captureId, batch.keys[i], next);
+  }
+  await store.unpin(captureId);
+  return true;
+}
+
+/**
+ * Stop using blobs for a capture, whose server was found not to take them:
+ * kept in its record, so that a restarted worker sends its bodies inline
+ * too, and its recording files no more of them (see filesBlobs()).
+ */
+async function blobsRefused(captureId, ctx, why, detail) {
+  ctx.blobsOff = why;
+  console.warn('[har] blobs off:', detail);
+  await store.updateCapture(captureId, { blobsOff: why });
 }
 
 /** Gap events a server's refusal made, numbered apart from the page recorder's. */
@@ -2513,65 +2888,143 @@ async function status() {
   // its record says, rather than what the state last mirrored.
   const shown = await store.getCapture(state.captureId);
   const draining = Boolean(!state.recording && shown?.stopped && uploadable(shown));
-  return { ...state, draining, eventsHeld: eventsHeld(shown), pending: (await store.counts(state.captureId)).entries, waiting };
+  // The blobs the shown capture has waiting to upload, for one that stores
+  // its large bodies as blobs: how many, and their bytes.
+  const blobs = usesBlobs(shown?.policy) ? await store.blobsWaiting(state.captureId) : null;
+  return { ...state, draining, eventsHeld: eventsHeld(shown), blobs, pending: (await store.counts(state.captureId)).entries, waiting };
 }
 
 // ---------------------------------------------------------------------------
 // Local HAR, for when no server is configured or the server is unreachable
 // ---------------------------------------------------------------------------
 
-async function buildLocalHar(captureId) {
-  const state = await readState();
-  const record = await store.getCapture(captureId);
-  // Filed under the capture's own project, whatever was picked since.
-  const about = record ?? (state.captureId === captureId ? state : {});
-  const { entries, pages, events } = await store.readAll(captureId);
-  const byId = new Map();
-  for (const page of pages) byId.set(page.id, page);
-  return {
-    log: {
-      version: '1.2',
-      creator: { name: 'netcapture', version: chrome.runtime.getManifest().version },
-      browser: { name: 'Chrome', version: navigator.userAgent },
-      pages: [...byId.values()].map(({ _tabId, _startTs, ...page }) => page),
-      entries: entries.sort((a, b) => String(a.startedDateTime).localeCompare(String(b.startedDateTime))),
-      _capture: {
-        id: captureId,
-        project: about.project,
-        label: about.label,
-        startedAt: about.startedAt,
-        // What it was recorded with, as a server keeps it (see pinPolicy()).
-        ...(about.policy ? { policy: about.policy } : {}),
-      },
-      // Page activity kept here, in the order recorded, as a server's
-      // download carries the events it keeps.
-      ...(events.length ? { _events: events } : {}),
-    },
-  };
+/** Save .har files being made or downloaded, which the offscreen document holds. See keepaliveWanted(). */
+let savesUnderWay = 0;
+/** Downloads of Save .har under way, by id: the object URL each reads, let go once it is done. */
+const saveUrls = new Map();
+/** How long a Save .har's file is held at most, should Chrome never say its download ended. */
+const SAVE_HELD_MS = 60 * 60_000;
+/**
+ * The chrome.storage.session key of the Save .har downloads under way, by
+ * id, with the object URL each reads: what a worker restarted meanwhile
+ * needs to keep the offscreen document, which holds the file, open until
+ * Chrome is done reading it, as while the person keeps the Save As dialog
+ * open. Chrome clears session storage, and closes the document, when the
+ * extension is reloaded.
+ */
+const SAVES_KEY = 'netcaptureSaves';
+
+/**
+ * Hold a Save .har's file for download `id` until it is done (see
+ * letGoOfSave()), or SAVE_HELD_MS at most, and keep the offscreen document
+ * open meanwhile.
+ */
+function holdSave(id, url) {
+  if (saveUrls.has(id)) return;
+  savesUnderWay += 1;
+  const timer = setTimeout(() => letGoOfSave(id), SAVE_HELD_MS);
+  saveUrls.set(id, { url, timer });
 }
 
-async function downloadLocal(captureId) {
-  const har = await buildLocalHar(captureId);
-  // A data URL is the only route to chrome.downloads from an MV3 service
-  // worker: URL.createObjectURL is not available there.
-  const json = JSON.stringify(har);
-  const url = `data:application/json;base64,${bytesToBase64(new TextEncoder().encode(json))}`;
-  await chrome.downloads.download({
-    url,
-    filename: `${captureId || 'capture'}.har`,
-    saveAs: true,
-  });
-  return { entries: har.log.entries.length };
+/** Write the downloads under way to session storage, for a restarted worker. Best-effort. */
+function noteSaves() {
+  const saves = Object.fromEntries([...saveUrls].map(([id, { url }]) => [id, url]));
+  return chrome.storage.session.set({ [SAVES_KEY]: saves }).catch(() => {});
 }
 
-function bytesToBase64(bytes) {
-  let binary = '';
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+/**
+ * Take over the Save .har downloads an earlier worker left under way: each
+ * Chrome still reads is held as this worker's own, and the file of each it
+ * is done with let go. Before this worker first opens or closes the
+ * offscreen document (see syncKeepalive()), which would otherwise close it
+ * under a download whose Save As dialog is still open, and take the file
+ * with it, and with nothing to say so.
+ */
+async function restoreSaves() {
+  try {
+    const { [SAVES_KEY]: saves = {} } = await chrome.storage.session.get(SAVES_KEY);
+    const ids = Object.keys(saves ?? {});
+    if (!ids.length) return;
+    for (const key of ids) {
+      const id = Number(key);
+      const [item] = (await chrome.downloads.search({ id }).catch(() => [])) ?? [];
+      if (item?.state === 'in_progress') holdSave(id, saves[key]);
+      else revokeSave(saves[key]);
+    }
+    await noteSaves();
+  } catch (err) {
+    console.warn('[har] saves', String(err));
   }
-  return btoa(binary);
 }
+const savesRestored = restoreSaves();
+
+/**
+ * Save what a capture holds in this browser as a HAR file. The offscreen
+ * document makes it, as a Blob from the queue, its large bodies put back
+ * from their blobs (see har-export.js), and an object URL of it, which
+ * chrome.downloads reads: a service worker has no object URLs, and the data
+ * URL release 1.0.1 made held the whole HAR as one string, in base64, which
+ * a capture of a whole site can be too large for. The URL is let go once
+ * the download is done, and the document closes when nothing else needs it.
+ */
+async function downloadLocal(captureId) {
+  const state = await readState();
+  const record = captureId == null ? null : await store.getCapture(captureId);
+  // Filed under the capture's own project, whatever was picked since.
+  const known = record ?? (state.captureId === captureId ? state : {});
+  const about = { project: known.project, label: known.label, startedAt: known.startedAt, policy: known.policy ?? null };
+  savesUnderWay += 1;
+  let url = null;
+  let downloading = false;
+  try {
+    await syncKeepalive();
+    const made = await chrome.runtime.sendMessage({
+      target: 'offscreen',
+      type: 'export-har',
+      captureId,
+      about,
+      version: chrome.runtime.getManifest().version,
+      userAgent: navigator.userAgent,
+    });
+    if (!made?.url) throw new Error(`Save .har: ${made?.error ?? 'the file could not be made'}`);
+    url = made.url;
+    const id = await chrome.downloads.download({ url, filename: `${captureId || 'capture'}.har`, saveAs: true });
+    downloading = true;
+    // Counted as the download's from now on, rather than the making's.
+    savesUnderWay -= 1;
+    holdSave(id, url);
+    await noteSaves();
+    return { entries: made.entries };
+  } finally {
+    // Not downloaded: nothing reads it.
+    if (!downloading) {
+      savesUnderWay -= 1;
+      if (url) revokeSave(url);
+      await syncKeepalive();
+    }
+  }
+}
+
+/** Let go of a Save .har's file once its download is done. */
+function letGoOfSave(id) {
+  const held = saveUrls.get(id);
+  if (!held) return;
+  saveUrls.delete(id);
+  clearTimeout(held.timer);
+  savesUnderWay = Math.max(0, savesUnderWay - 1);
+  revokeSave(held.url);
+  noteSaves();
+  syncKeepalive();
+}
+
+function revokeSave(url) {
+  chrome.runtime.sendMessage({ target: 'offscreen', type: 'revoke-har', url }).catch(() => {});
+}
+
+chrome.downloads.onChanged?.addListener((delta) => {
+  const state = delta?.state?.current;
+  if (state === 'complete' || state === 'interrupted') letGoOfSave(delta.id);
+});
 
 /** Drop what a stopped capture has queued, as the popup's Discard asks. */
 async function discard(captureId) {
@@ -2599,6 +3052,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     switch (msg?.type) {
       case 'status':
         return status();
+      case 'unfiled':
+        // The recording capture's requests whose entries are not stored
+        // yet, with what each waits for, for finding why one is missing:
+        // the browser tests ask when a request they expected did not come.
+        return { unfiled: live && !live.stopping ? live.capture.unfiled() : [] };
       case 'start': {
         const stopSignal = stopAsked.signal;
         return serially(() => start({ label: msg.label, project: msg.project, windowId: msg.windowId, pages: msg.pages, stopSignal }));

@@ -117,7 +117,7 @@ project uses [Semantic Versioning](https://semver.org/).
   upload, a chunk's included, and on `view=blob` and `view=entry`, which
   open their blobs before they answer; the download and a search with
   `blobs=on`, which have sent their 200 by then, are broken off, as when
-  any read fails part way. The extension uploads no blobs yet. Both servers offer
+  any read fails part way. The extension uploads blobs (see below). Both servers offer
   the feature, on any storage, only when `NETCAPTURE_FEATURES` lists it,
   since a deployment that has offered it cannot be rolled back to a release
   without it; on Vercel Blob it is to stay so whatever clients come to do,
@@ -237,6 +237,76 @@ project uses [Semantic Versioning](https://semver.org/).
   kept in `log._capture.policy` of **Save .har**, and kept by a capture
   resumed after a service worker restart whatever Settings say by then.
   docs/extension.md describes its members.
+- With **Response bodies** set to everything and **Largest body to keep**
+  set to No limit, the bodies a capture of a whole site keeps, a WebSocket
+  frame or an event stream's message is kept up to 1 MiB, where otherwise
+  65,536 bytes. The policy pins it as `wsFrameBytes`, and as `maxPostBytes`
+  the size up to which Chrome hands a request body over with its request,
+  1,000,000 bytes under every setting, as in release 1.0: Chrome hands a
+  larger one over once its request is done, up to just under 32 MiB. A
+  capture resumed after a service worker restart keeps the limits it
+  started with.
+- The extension stores large bodies once per project on a server that offers
+  the `blobs` feature, for a capture that keeps every body with no limit
+  (**Response bodies** set to everything and **Largest body to keep** set to
+  No limit): a response or request body of 64 KiB or more, masked first, is
+  kept in the browser as a blob of SHA-256, and its entry refers to it
+  (`_blob: {digest, bytes}` in place of its `text`). Before a chunk goes,
+  `have` asks which of its blobs the project lacks, those are uploaded, at
+  most 2 at a time, and the chunk follows once the server has them all; a
+  body the project has already, from this capture or another, is not
+  uploaded again. A chunk refers to at most 64 MiB of blobs the server may
+  lack, and blobs waiting call for an upload once they come to as much; each
+  is kept as uploaded as it goes, and a run of the upload after Stop starts
+  none once its time is up. A blob the server refuses leaves its body out of
+  the entry, and every later one of the capture with the same digest,
+  without asking or uploading it again (`_bodySkipped: "blob-rejected"`, or
+  `"too-large-for-server"` for a `413`), as does one that would not fit the
+  server's limit and one the 1 GiB of blobs waiting in the browser has no
+  room for (`"queue-full"`), unless the capture has its blob already, which
+  one more body refers to at no cost, however large that body's own upload,
+  as in base64 for the same bytes, would be. A blob's bytes are written to
+  the browser's storage once, when it is first kept, and a body whose blob
+  the browser could not write, even after trying again, is left out of its
+  entry (`"write-failed"`), its request kept and counted in the popup. A
+  chunk reply that does not count the chunk's references, or a `have` the
+  server does not know, as from a server whose operator turned the feature
+  off since recording started, has that chunk sent again under its `seq`
+  with its bodies inline,
+  and the capture's bodies inline from then on, as does a handshake that no
+  longer lists the feature. A capture resumed after a service worker restart
+  files its bodies against the request limit its policy pinned until its
+  server answers.
+  Every other capture, Network only, Light and Standard among them, keeps
+  its bodies in its entries on such a server, so what it stores and what it
+  costs the server do not change when the server lists the feature. Against
+  a server without the feature, bodies stay in their entries as before. A
+  capture whose server did not answer when recording started holds its large
+  bodies as blobs until a handshake answers, then uploads them to a server
+  that takes them or sends them inline. The popup counts the blobs waiting
+  to upload, and **Save .har** puts their bodies back, each as it is
+  encoded, as bodies sent inline are: a body of text and one in base64 of
+  the same bytes refer to one blob. The extension holds
+  the `unlimitedStorage` permission, which Chrome shows no warning for, so
+  that what waits to upload is neither refused nor evicted for Chrome's
+  quota; for a capture that keeps every body with no limit the popup shows
+  how much the extension keeps in this browser, and past 2 GiB, whatever is
+  recorded, warns that Save .har may fail and that uploading does not.
+- The extension holds at most 128 MiB of response bodies at once, from when
+  it asks Chrome for a body until the entry is stored: a body that does not
+  fit beside those being read waits for them, and is kept as unavailable
+  when Chrome has discarded it meanwhile; one whose length Chrome did not
+  report beforehand, as from the cache, counts as large as the largest body
+  kept until it is read. A request body Chrome hands over once its request
+  is done, as it does one of more than 1,000,000 bytes, is read under the
+  same budget, counted as large as its Content-Length says, or 32 MiB. Body
+  reads Chrome has not answered for 5 seconds, as of a tab showing a dialog,
+  give their room back, and their tab reads no more until they answer, so
+  that one stuck tab does not hold up every other tab's bodies; a tab that
+  answers other commands meanwhile, whose read's answer Chrome lost, reads
+  on, and that body is asked for again. A page that loads many bodies of up
+  to 32 MiB at once, as under No limit, could otherwise hold them all in the
+  service worker's memory together.
 - **Actions**, a switch under **Streams** in the popup and in Settings, off
   by default: the extension also records page activity, as events, from the
   debugger connection it holds for the network, so that no script runs in
@@ -833,8 +903,17 @@ project uses [Semantic Versioning](https://semver.org/).
 - A chunk sent again, after a timeout or a service worker restart, carries
   the same entries and pages as the first time. It used to take whatever was
   queued by then.
-- The extension's IndexedDB queue is version 3, keyed by capture, with page
-  activity queued beside the entries. What 1.0.0 and 1.0.1 left queued is
+- **Save .har** puts its file together from parts, an entry at a time, in the
+  extension's offscreen document, and hands Chrome's downloads an object URL
+  of it, where it made the whole HAR one string, and a data URL of that in
+  base64: what a capture holds in this browser is no longer bounded by the
+  longest string Chrome holds, about 512 MiB, nor held three times over in
+  the service worker's memory while it is saved. The document, and the
+  file, stay until Chrome is done reading it, also when the service worker
+  restarts while the Save As dialog is open.
+- The extension's IndexedDB queue is version 4, keyed by capture, with page
+  activity queued beside the entries, and the bodies kept as blobs for a
+  server with the `blobs` feature. What 1.0.0 and 1.0.1 left queued is
   kept, and assigned to its capture, when the extension is updated. Going
   back to 1.0.1 afterwards is not supported: it cannot open the new version.
 - A binary request body (one that is not valid UTF-8), such as a file
@@ -931,6 +1010,16 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A write of a recorded entry, page or event to the extension's IndexedDB
+  that failed, as when the disk was full, made every write after it fail
+  too, unseen, for the rest of the capture: the writes go one after another,
+  and each waited for the one before to succeed. Now a failed write is
+  tried again, up to three tries in all, and the writes after one that
+  failed on every try get one try each until a write lands, so that a
+  failure that lasts does not hold the queue up. One that fails loses only
+  what it was for, and recording goes on: the popup says how many of the
+  capture's requests, pages and events this browser could not keep, and
+  what failed them, and the service worker's console logs each.
 - Both servers, with filesystem storage, flush a file to disk before they
   rename it into place, and its directory after. A capture's files were
   renamed into place unflushed, so a crash or a power cut shortly after an

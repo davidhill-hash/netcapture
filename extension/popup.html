@@ -148,7 +148,13 @@
       <dt>waiting</dt><dd id="pending">0</dd>
       <dt>transferred</dt><dd id="bytes">0</dd>
       <dt class="events hidden">events</dt><dd class="events hidden" id="events">0</dd>
+      <dt class="blobs hidden">blobs waiting</dt><dd class="blobs hidden" id="blobs">0</dd>
+      <dt class="local hidden">in this browser</dt><dd class="local hidden" id="local">0</dd>
     </dl>
+    <div class="err hidden" id="localWarn">
+      More than 2 GiB is kept in this browser, which Save .har may fail to save. Upload it to the server
+      instead: Push now, once uploading is on and the server answers.
+    </div>
 
     <div class="waiting hidden" id="waiting"></div>
     <div class="muted hidden" id="link"></div>

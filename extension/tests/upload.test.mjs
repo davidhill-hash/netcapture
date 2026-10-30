@@ -189,5 +189,47 @@ for (const [label, answer, expected] of [
   }
 }
 
+// --- the blobs feature's ops ------------------------------------------------------
+{
+  const uploader = new Uploader(config);
+  server.caps = { protocol: 1, maxChunkBytes: 20_000_000, features: ['blobs'] };
+  await uploader.handshake();
+  server.posts.length = 0;
+  const digest = `sha256:${'a'.repeat(64)}`;
+  server.reply = (body) => (body.op === 'have' ? Response.json({ ok: true, missing: body.digests }) : Response.json({ ok: true, digest: body.digest, bytes: body.bytes }));
+  const have = await uploader.have(capture.captureId, [digest]);
+  await uploader.blob(capture.captureId, { digest, bytes: 3, encoding: 'base64', payload: 'AAAA' });
+  await uploader.blob(capture.captureId, { digest, bytes: 3, encoding: 'text', payload: 'abc' });
+  const [askedHave, asData, asText] = server.posts;
+  const outcome = async (promise) => promise.then((reply) => ({ reply }), (err) => ({ err }));
+  server.reply = () => Response.json({ error: 'digest mismatch' }, { status: 400 });
+  const refused = await outcome(uploader.blob(capture.captureId, { digest, bytes: 3, encoding: 'text', payload: 'abd' }));
+  server.reply = () => Response.json({ error: 'too large', maxChunkBytes: 1_000 }, { status: 413 });
+  const tooLarge = await outcome(uploader.blob(capture.captureId, { digest, bytes: 3, encoding: 'text', payload: 'abc' }));
+  server.reply = () => new Response('<p>ok</p>', { status: 200 });
+  const unread = await outcome(uploader.have(capture.captureId, [digest]));
+  const unreadRefs = await outcome(uploader.chunk(capture.captureId, 1, [], [], undefined, { refs: 1 }));
+  const unreadNone = await outcome(uploader.chunk(capture.captureId, 1, [], [], undefined, { refs: 0 }));
+  server.reply = null;
+  check('have asks about digests for the capture and project, and gives the reply', () => {
+    assert.deepEqual(askedHave, { op: 'have', captureId: capture.captureId, project: 'acme-shop', digests: [digest] });
+    assert.deepEqual(have.missing, [digest]);
+  });
+  check('a blob goes as base64 data or as text, with its digest and length', () => {
+    assert.deepEqual(asData, { op: 'blob', captureId: capture.captureId, project: 'acme-shop', digest, bytes: 3, data: 'AAAA' });
+    assert.deepEqual(asText, { op: 'blob', captureId: capture.captureId, project: 'acme-shop', digest, bytes: 3, text: 'abc' });
+  });
+  check("a blob the server refuses fails with the refusal's status, and a 413 as too large, its limit learnt", () => {
+    assert.equal(refused.err?.status, 400);
+    assert.equal(tooLarge.err?.tooBig, true);
+    assert.equal(uploader.maxChunkBytes, 1_000);
+  });
+  check("a have, or a chunk with references, whose reply cannot be read fails: it says nothing of what the server has", () => {
+    assert.match(unread.err?.message ?? '', /reply could not be read/);
+    assert.match(unreadRefs.err?.message ?? '', /reply could not be read/);
+    assert.deepEqual(unreadNone.reply, {});
+  });
+}
+
 console.log('upload');
 console.log(results.join('\n'));
