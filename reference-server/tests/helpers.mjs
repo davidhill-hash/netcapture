@@ -3,11 +3,10 @@
 // the same for the application, when it has been built; and make a stored
 // file unreadable, for the tests of what a server does then.
 //
-// The server calls listen(port) with no host, which binds every interface.
-// It is started with the browser tests' preload (test/e2e/lib/listen-preload.mjs),
-// which binds it to 127.0.0.1 instead and reports the port it got over the IPC
-// channel, so a test server is never reachable from the network and no port
-// is guessed.
+// The server listens on every interface unless it is told otherwise, for
+// those who run it. It is started with `--host 127.0.0.1`, so that a test
+// server is never reachable from the network, and `--port 0`, and says the
+// port it got, so that no port is guessed.
 
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -19,24 +18,24 @@ import { fileURLToPath } from 'node:url';
 
 const SERVER = fileURLToPath(new URL('../server.mjs', import.meta.url));
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
-const PRELOAD = new URL('../../test/e2e/lib/listen-preload.mjs', import.meta.url).href;
 
 /**
  * Starts this checkout's reference server. `env` adds variables, such as
- * NETCAPTURE_FEATURES, and `imports` modules to preload, by URL, after the
- * one above. Resolves to { base, dir, stop }; stop() ends the process and
- * removes the directory.
+ * NETCAPTURE_FEATURES, and `imports` modules to preload, by URL. Resolves to
+ * { base, dir, stop }; stop() ends the process and removes the directory.
  */
 export async function startReferenceServer({ secret, env = {}, imports = [], name = 'netcapture-test-' } = {}) {
   const dir = await mkdtemp(join(tmpdir(), name));
-  const preloads = [PRELOAD, ...imports].flatMap((url) => ['--import', url]);
-  const child = spawn(process.execPath, [...preloads, SERVER, dir, '--port', '0'], {
+  const preloads = imports.flatMap((url) => ['--import', url]);
+  const child = spawn(process.execPath, [...preloads, SERVER, dir, '--host', '127.0.0.1', '--port', '0'], {
     env: { PATH: process.env.PATH, HOME: process.env.HOME, NETCAPTURE_SECRET: secret, ...env },
-    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let stdout = '';
   let stderr = '';
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (piece) => (stderr += piece));
+  child.stdout.setEncoding('utf8');
   const exited = new Promise((done) => child.once('exit', done));
   const stop = async () => {
     if (child.exitCode === null && child.signalCode === null) {
@@ -48,10 +47,12 @@ export async function startReferenceServer({ secret, env = {}, imports = [], nam
   try {
     const port = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`the reference server did not start within 10 s: ${stderr}`)), 10_000);
-      child.on('message', (msg) => {
-        if (!msg?.listening) return;
+      child.stdout.on('data', (piece) => {
+        stdout += piece;
+        const said = /^netcapture reference server on http:\/\/127\.0\.0\.1:(\d+)$/m.exec(stdout);
+        if (!said) return;
         clearTimeout(timer);
-        resolve(msg.listening);
+        resolve(said[1]);
       });
       child.once('exit', (code, signal) => {
         clearTimeout(timer);

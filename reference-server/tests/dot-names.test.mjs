@@ -9,8 +9,8 @@
 //   node reference-server/tests/dot-names.test.mjs
 //   node reference-server/tests/dot-names.test.mjs <base-url> <data-dir>
 //
-// With no arguments it starts the reference server on a free port, in a
-// temporary directory it removes. Given the address of a running server and
+// With no arguments it starts the reference server on a free port of
+// 127.0.0.1, in a temporary directory it removes. Given the address of a running server and
 // the directory it stores captures in (NETCAPTURE_DIR for the application),
 // it tests that server instead, with the secret in NETCAPTURE_SECRET, and
 // deletes the captures it wrote. CI runs it this way against the application.
@@ -83,7 +83,7 @@ let server = null;
 if (!given) {
   dir = await mkdtemp(join(tmpdir(), 'netcapture-dot-names-'));
   base = `http://127.0.0.1:${await freePort()}`;
-  server = spawn(process.execPath, [SERVER, dir, '--port', new URL(base).port], {
+  server = spawn(process.execPath, [SERVER, dir, '--host', '127.0.0.1', '--port', new URL(base).port], {
     // Blobs listed, which the server does only when named, so that their ops are tried.
     env: { ...process.env, NETCAPTURE_SECRET: SECRET, NETCAPTURE_FEATURES: 'policy,events,blobs' },
     stdio: 'ignore',

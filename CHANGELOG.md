@@ -197,6 +197,11 @@ project uses [Semantic Versioning](https://semver.org/).
   `have` the server does not know turns blobs off for the import, which it
   says. Every upload the storage is too busy for (`503`) is sent again,
   after the wait it asks for, up to three times.
+- The reference server takes `--host`, or `NETCAPTURE_HOST`, the address to
+  listen on. It goes on listening on every interface unless it is told
+  otherwise, and now says the port it got when it is given `--port 0`.
+  Every server `npm test` starts names 127.0.0.1, so that none is reachable
+  from the network.
 - `netcapture gc --project <name>` sweeps a project on a server with the
   `blobs` feature: it removes the blobs none of its captures refers to,
   uploaded more than a day ago, or `--grace 90m`, `--grace 7d` or

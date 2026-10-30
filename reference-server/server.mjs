@@ -11,6 +11,8 @@
 //                               first positional argument takes precedence)
 //   PORT                        listen port, default 8787 (--port takes
 //                               precedence)
+//   NETCAPTURE_HOST             address to listen on, default every interface
+//                               (--host takes precedence)
 //   NETCAPTURE_MAX_CHUNK_BYTES  uncompressed chunk limit, default 64 MB
 //   NETCAPTURE_FEATURES         the optional features to advertise, comma
 //                               separated, or "none"; default policy and
@@ -96,6 +98,8 @@ const flag = (name, fallback) => {
 };
 const ROOT = resolve(args.find((a) => !a.startsWith('--')) || process.env.NETCAPTURE_DIR || './captures');
 const PORT = Number(flag('port', process.env.PORT || 8787));
+/** The address to listen on: undefined, every interface, unless one is named. */
+const HOST = flag('host', process.env.NETCAPTURE_HOST) || undefined;
 const SECRET = process.env.NETCAPTURE_SECRET;
 
 if (!SECRET) {
@@ -1876,9 +1880,11 @@ if (IGNORED_FEATURES.length) {
       `it advertises ${FEATURES.length ? FEATURES.join(', ') : 'no features'}`,
   );
 }
-server.listen(PORT, () => {
-  console.log(`netcapture reference server on http://localhost:${PORT}`);
+server.listen({ port: PORT, host: HOST }, () => {
+  // The port it got, which --port 0 leaves to the system.
+  const address = `http://${HOST ? (HOST.includes(':') ? `[${HOST}]` : HOST) : 'localhost'}:${server.address().port}`;
+  console.log(`netcapture reference server on ${address}`);
   console.log(`storing captures in ${ROOT}`);
   console.log(`features: ${FEATURES.length ? FEATURES.join(', ') : 'none'}`);
-  console.log(`conformance check: node cli/verify.mjs http://localhost:${PORT}`);
+  console.log(`conformance check: node cli/verify.mjs ${address}`);
 });
