@@ -351,7 +351,7 @@ When the server has `blobs`, a body becomes a blob reference ([§7.6](#76-featur
 
 Why a body is missing is recorded as:
 - `_bodyUnavailable: true` when Chrome evicted the body;
-- `_bodySkipped` set to `'too-large'`, `'binary'`, `'too-large-for-server'`, `'queue-full'` ([§4.11](#411-throttles-and-caps)) or `'blob-rejected'` ([§7.6](#76-feature-blobs)).
+- `_bodySkipped` set to `'too-large'`, `'binary'`, `'too-large-for-server'`, `'queue-full'` ([§4.11](#411-throttles-and-caps)), `'blob-rejected'` ([§7.6](#76-feature-blobs)) or `'write-failed'`, when the browser could not write the blob to the extension's storage.
 
 Video and audio bodies are usually not retrievable from Chrome, and this is documented.
 
@@ -508,7 +508,7 @@ A snapshot is the page as it stood after scripts ran. netcapture's own read-only
 | Frames | `<iframe>` and `<frame>` `src` become `nc-frame:<i>` placeholders, which the worker stitches ([§4.5](#45-iframes-popups-and-workers)). A frame that is not snapshotted keeps a placeholder with `data-nc-frame-url` (masked). `srcdoc` is removed. |
 | Long runs | After 100 consecutive same-tag siblings (`tr`, `li`, `option`, grid rows and similar), the rest are written as `<!-- nc-collapsed: 4,812 more tr -->` and the parent gets `data-nc-collapsed="4812"` |
 | `pageIgnore` | A matching subtree becomes `<div data-nc-ignored style="width:…;height:…">` |
-| Caps | At most 100,000 elements and 8 MB per frame. At most 250 ms of main-thread time, checked every 500 nodes and around each sheet serialization. Hitting a cap **truncates** rather than discards: open tags are closed and `data-nc-truncated="elements\|bytes\|time"` is set. A truncation doubles that document's minimum interval. A document truncated twice is then snapshotted only on `load` and `manual`. |
+| Caps | At most 100,000 elements and 8 MB per frame. At most 250 ms of main-thread time, checked every 32 nodes, before each form field and every 32 rules of a sheet serialized. Hitting a cap **truncates** rather than discards: open tags are closed and `data-nc-truncated="elements\|bytes\|time"` is set. A truncation doubles that document's minimum interval. A document truncated twice is then snapshotted only on `load` and `manual`. |
 
 **Resource layout.** Every resource URL in the HTML, and in serialized and hoisted CSS, is written as `../w/<scheme>/<host[:port]><path>`. A query is appended as `%3F` plus the query text, so it stays part of the path. Relative to a snapshot at `s/<hex>`:
 - `w/…` names a captured resource;

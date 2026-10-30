@@ -71,16 +71,24 @@
 //   service worker takes away from a frame the capture leaves out.
 // - Past LIMITS.run consecutive siblings of a long run (rows, items,
 //   options), the rest are written as a comment that counts them, and the
-//   parent has data-nc-collapsed.
+//   parent has data-nc-collapsed. They are counted as the walk passes them,
+//   under its clock: a budget reached among them ends the count there.
 // - An element Never describe keeps out (pageIgnore) is an empty element of
 //   its size, data-nc-ignored.
 // - Bounded: at most LIMITS.elements elements, LIMITS.chars characters (a
 //   hoisted sheet's counted too) and LIMITS.ms milliseconds, looked at
-//   every LIMITS.check elements and around each sheet read. Past one, the
+//   every LIMITS.check nodes passed, before each form field, every
+//   LIMITS.check rules of a sheet and after each sheet read. Past one, the
 //   walk stops and closes what is open, and the document says which it
 //   reached (data-nc-truncated). A text, an attribute, a field's value or
 //   a sheet longer than the characters left is cut where they end, never
-//   read or escaped whole.
+//   read or escaped whole. Nothing reads the whole page ahead of the walk:
+//   what Never describe keeps out is tested element by element, the labels
+//   of a tree are found once, as the first of its fields is read, and the
+//   password fields the walk did not reach are noted after it, while the
+//   time lasts. What no look at the clock can stop is one such query and
+//   the style and layout Chrome brings up to date at the first scroll
+//   position read, which a page that just changed is owed anyway.
 //
 // Resource layout: a resource URL is written as ../w/<scheme>/<host[:port]>
 // <path>, its query after %3F, relative to where the service worker stores
@@ -110,7 +118,7 @@
     elements: 100_000,
     chars: 8_000_000,
     ms: 250,
-    check: 500,
+    check: 32,
     run: 100,
     hoist: 16_384,
     dataUri: 262_144,
@@ -124,6 +132,7 @@
 
   const ELEMENT = 1;
   const TEXT = 3;
+  const DOCUMENT = 9;
   const getter = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
   const getAttribute = Element.prototype.getAttribute;
   const hasAttribute = Element.prototype.hasAttribute;
@@ -131,6 +140,7 @@
   const closest = Element.prototype.closest;
   const rectOf = Element.prototype.getBoundingClientRect;
   const querySelectorAll = Document.prototype.querySelectorAll;
+  const fragmentQuery = DocumentFragment.prototype.querySelectorAll;
   const firstChildOf = getter(Node.prototype, 'firstChild');
   const nextSiblingOf = getter(Node.prototype, 'nextSibling');
   const nodeTypeOf = getter(Node.prototype, 'nodeType');
@@ -275,6 +285,7 @@
     const out = [];
     let chars = 0;
     let count = 0;
+    let passed = 0;
     let truncated = null;
     let partCount = 0;
     /** What this document's parts' placeholders carry before their numbers: its path, each index and a `-`. */
@@ -337,7 +348,7 @@
       truncated = 'bytes';
       return raw.slice(0, left).replace(/[\ud800-\udbff]$/, '');
     };
-    /** Whether a budget is reached, as looked at every LIMITS.check elements and after each sheet read. */
+    /** Whether a budget is reached, as looked at every LIMITS.check nodes, before each field and around each sheet read. */
     const over = () => {
       if (truncated) return true;
       if (count > limits.elements) truncated = 'elements';
@@ -346,7 +357,6 @@
       return truncated !== null;
     };
 
-    D.notePasswords(doc);
     noteSheets(doc);
 
     // The frames of this document, by the window each shows, for their index.
@@ -357,16 +367,39 @@
       // A document without frames to read.
     }
 
-    // The elements the ignore list names, found once; in a shadow root each is tested on its own.
-    const listed = new Set();
-    for (const selector of ignore) {
-      try {
-        for (const el of querySelectorAll.call(doc, selector)) listed.add(el);
-      } catch {
-        // ignoreSelectors() keeps those the page parses.
+    // Each element the walk reaches is tested on its own, never the whole
+    // document first, through the DOM's own matches: one that cannot be
+    // tested counts as ignored, as ignoreSelectors() keeps those that parse.
+    const ignored = (el) => {
+      for (const selector of ignore) {
+        try {
+          if (matches.call(el, selector)) return true;
+        } catch {
+          return true;
+        }
       }
-    }
-    const ignored = (el) => listed.has(el) || (ignore.length > 0 && rootNodeOf.call(el) !== doc && D.matchesAny(el, ignore));
+      return false;
+    };
+
+    /** The labels of each field, by the tree it is in, found once: { labelsOf } in place of el.labels, which walks the whole tree for each field whenever the DOM has changed. */
+    const labelsIn = new Map();
+    const labelsOf = (el) => {
+      const tree = rootNodeOf.call(el);
+      let found = labelsIn.get(tree);
+      if (!found) {
+        found = new Map();
+        labelsIn.set(tree, found);
+        for (const label of (nodeTypeOf.call(tree) === DOCUMENT ? querySelectorAll : fragmentQuery).call(tree, 'label')) {
+          const control = label.control;
+          if (!control) continue;
+          const labels = found.get(control);
+          if (labels) labels.push(label);
+          else found.set(control, [label]);
+        }
+      }
+      return found.get(el) ?? [];
+    };
+    const fieldOptions = { labelsOf };
 
     /** An absolute URL from `value`, resolved against the document's own base, or null. */
     const absolute = (value, from = base) => {
@@ -444,24 +477,33 @@
         }
         return { text: cached.text };
       }
-      // Its rules up to what the budget has left, which a sheet's own part counts toward too.
+      // None past a budget, and its rules up to what the budget has left,
+      // which a sheet's own part counts toward too: a sheet can hold more
+      // than the time has left, so each rule is rewritten as it is read,
+      // and the clock read as they are.
+      if (truncated) return null;
       const lines = [];
+      const named = new Set();
       let read = 0;
       let cut = false;
+      naming = named;
       for (let i = 0; i < length; i++) {
+        if (i % limits.check === 0 && over()) {
+          cut = true;
+          break;
+        }
         const rule = rules[i].cssText;
-        read += rule.length + 1;
-        if (read > room()) {
+        if (read + rule.length + 1 > room()) {
           cut = true;
           truncated = 'bytes';
           break;
         }
-        lines.push(rule);
+        const written = css(rule, from, foreign);
+        read += written.length + 1;
+        lines.push(written);
       }
-      const named = new Set();
-      naming = named;
-      const text = css(lines.join('\n'), from, foreign);
       naming = null;
+      const text = lines.join('\n');
       over();
       if (text.length > limits.hoist) {
         const part = `nc-part:${nonce}:${scope}${partCount++}`;
@@ -509,49 +551,13 @@
       }
     };
 
-    /**
-     * The children of a long run past its first LIMITS.run: { first, skipped,
-     * total }, `first` the first of each run skipped, with how many it skips
-     * and their tag, `skipped` all of them. Null for none.
-     */
-    const runsOf = (list) => {
-      if (!list || list.length <= limits.run) return null;
-      const skipped = new Set();
-      const first = new Map();
-      let total = 0;
-      let key = null;
-      let n = 0;
-      let head = null;
-      for (const child of list) {
-        const tag = localNameOf.call(child).toLowerCase();
-        const role = attr(child, 'role');
-        const k = RUN_TAGS.has(tag) || (role && RUN_ROLES.has(role)) ? `${tag}|${role ?? ''}` : null;
-        if (k !== null && k === key) {
-          n += 1;
-          if (n > limits.run) {
-            if (n === limits.run + 1) {
-              head = [0, tag];
-              first.set(child, head);
-            }
-            head[0] += 1;
-            skipped.add(child);
-            total += 1;
-          }
-        } else {
-          key = k;
-          n = 1;
-        }
-      }
-      return total ? { first, skipped, total } : null;
-    };
-
     /** Why a field's value is masked, or null. */
     const reasonOf = (el, value) => {
       if (!mask) return null;
       try {
         const boxes = D.compositeOf(el);
-        if (boxes) return D.compositeReason(boxes, boxes.map((box) => String(box.value ?? '')).join(''));
-        return D.fieldReason(el) ?? D.valueReason(el, value) ?? (D.cardStartIn(el, value) ? 'card' : null);
+        if (boxes) return D.compositeReason(boxes, boxes.map((box) => String(box.value ?? '')).join(''), fieldOptions);
+        return D.fieldReason(el, fieldOptions) ?? D.valueReason(el, value) ?? (D.cardStartIn(el, value) ? 'card' : null);
       } catch {
         return null;
       }
@@ -675,18 +681,57 @@
       put(`<${name}${extra} style="${style}"></${name}>`);
     };
 
-    /** The children of `scope` (an element, a shadow root or a template's content), in order, a long run cut short. */
-    const children = (scope, depth, foreign, runs) => {
+    /**
+     * The children of `scope` (an element, a shadow root or a template's
+     * content), in order, and how many a long run left out. With `long` (it
+     * has over LIMITS.run element children), consecutive siblings of a
+     * run's tag or role past the first LIMITS.run are counted and not
+     * walked, and a comment stands where the first of them stood, written
+     * when the run ends, the count being known only then. Every node passed
+     * counts toward the next look at the clock, those a run leaves out too.
+     */
+    const children = (scope, depth, foreign, long) => {
+      let left = 0;
       let inRun = false;
+      /** The run being followed, its tag null for none; how many of it so far, how many of those left out, and where its comment goes. */
+      let runTag = null;
+      let runRole = '';
+      let run = 0;
+      let gone = 0;
+      let comment = -1;
+      const endRun = () => {
+        if (comment === -1) return;
+        const text = `<!-- nc-collapsed: ${gone.toLocaleString('en-US')} more ${runTag.replace(/[^a-z0-9-]/gi, '')} -->`;
+        out[comment] = text;
+        chars += text.length;
+        left += gone;
+        gone = 0;
+        comment = -1;
+      };
       for (let node = firstChildOf.call(scope); node; node = nextSiblingOf.call(node)) {
-        if (truncated) return;
+        if (truncated || (++passed % limits.check === 0 && over())) break;
         const type = nodeTypeOf.call(node);
         if (type === ELEMENT) {
-          if (runs?.skipped.has(node)) {
-            const head = runs.first.get(node);
-            if (head) put(`<!-- nc-collapsed: ${head[0].toLocaleString('en-US')} more ${head[1].replace(/[^a-z0-9-]/gi, '')} -->`);
-            inRun = true;
-            continue;
+          if (long) {
+            const tag = localNameOf.call(node).toLowerCase();
+            const role = attr(node, 'role') ?? '';
+            if (tag === runTag && role === runRole) {
+              run += 1;
+              if (run > limits.run) {
+                if (comment === -1) {
+                  comment = out.length;
+                  out.push('');
+                }
+                gone += 1;
+                inRun = true;
+                continue;
+              }
+            } else {
+              endRun();
+              runTag = RUN_TAGS.has(tag) || RUN_ROLES.has(role) ? tag : null;
+              runRole = role;
+              run = 1;
+            }
           }
           inRun = false;
           element(node, depth + 1, foreign);
@@ -696,12 +741,13 @@
           put(fit(data));
         }
       }
+      endRun();
+      return left;
     };
 
     function element(el, depth, foreign) {
       if (truncated) return;
       count += 1;
-      if (count % limits.check === 0 && over()) return;
       if (chars > limits.chars) {
         truncated = 'bytes';
         return;
@@ -727,6 +773,9 @@
       if (name === 'style') return style(el, inForeign);
       if (depth > limits.depth) return;
 
+      // Reading a field can look through all its tree (compositeOf()), so the clock is read before each.
+      if ((name === 'input' || name === 'select' || name === 'textarea') && over()) return;
+
       // What the element's state gives it, besides its own attributes.
       let extra = '';
       let background = '';
@@ -735,7 +784,7 @@
         const select = closest.call(el, 'select');
         if (el.selected && !(select && maskedSelects.has(select))) extra += ' selected';
       } else if (name === 'select') {
-        const reason = mask ? D.fieldReason(el) : null;
+        const reason = mask ? D.fieldReason(el, fieldOptions) : null;
         if (reason) {
           maskedSelects.add(el);
           extra += ` data-nc-masked="${escAttr(reason)}"`;
@@ -764,10 +813,10 @@
       // A template's own content, which one a script named TEMPLATE has none of.
       const content = name === 'template' ? el.content : null;
       const list = content ? null : elementChildren.call(el);
-      const runs = list && list.length > limits.run ? runsOf(list) : null;
-      if (runs) extra += ` data-nc-collapsed="${runs.total}"`;
+      const long = list !== null && list.length > limits.run;
 
-      if (el === docElement) htmlAt = out.length;
+      const opened = out.length;
+      if (el === docElement) htmlAt = opened;
       put(`<${tag}${attrsOf(el, name, inForeign, background)}${extra}>`);
       if (VOID.has(name)) return;
 
@@ -797,13 +846,20 @@
       const shadow = shadowOf(el, name);
       if (shadow) {
         put(`<template shadowrootmode="${shadow.mode === 'closed' ? 'closed' : 'open'}"${shadow.delegatesFocus ? ' shadowrootdelegatesfocus' : ''}>`);
-        const kids = fragmentChildren.call(shadow);
-        children(shadow, depth, inForeign, kids.length > limits.run ? runsOf(kids) : null);
+        children(shadow, depth, inForeign, fragmentChildren.call(shadow).length > limits.run);
         adopted(shadow);
         put('</template>');
       }
-      if (content) children(content, depth, inForeign, null);
-      else children(el, depth, inForeign, runs);
+      if (content) children(content, depth, inForeign, false);
+      else {
+        // Said on the open tag once it is known, as it was written.
+        const left = children(el, depth, inForeign, long);
+        if (left) {
+          const said = ` data-nc-collapsed="${left}"`;
+          out[opened] = `${out[opened].slice(0, -1)}${said}>`;
+          chars += said.length;
+        }
+      }
       if (el === body || (el === docElement && !body)) adopted(doc);
       put(`</${tag}>`);
     }
@@ -924,6 +980,9 @@
 
     if (compatModeOf.call(doc) !== 'BackCompat') put('<!DOCTYPE html>');
     if (docElement) element(docElement, 0, false);
+    // The password fields it did not reach, should a later walk find them
+    // shown as text: the one query of the whole document, while the time lasts.
+    if (clock() - started <= limits.ms) D.notePasswords(doc);
     // What was open is closed: the walk unwound through each element's end.
     if (truncated && htmlAt !== -1) out[htmlAt] = out[htmlAt].replace(/^<html/i, (open) => `${open} data-nc-truncated="${truncated}"`);
     const viewport = {

@@ -397,12 +397,17 @@
 
   const LABELABLE = new Set(['input', 'select', 'textarea', 'button', 'meter', 'output', 'progress']);
 
-  /** The text of the <label> elements of a form field, without the field's own. `opts` as textOf() takes them. */
+  /**
+   * The text of the <label> elements of a form field, without the field's
+   * own. `opts` as textOf() takes them, and `labelsOf` in place of the
+   * field's own labels, which walk its whole tree whenever the DOM has
+   * changed, for a caller that reads many fields at once.
+   */
   function labelOf(el, ignore = [], opts = {}) {
     if (!LABELABLE.has(el.localName)) return '';
     let labels;
     try {
-      labels = el.labels;
+      labels = opts.labelsOf ? opts.labelsOf(el) : el.labels;
     } catch {
       return '';
     }
@@ -824,7 +829,7 @@
    * aria-label, its label, its placeholder, its title), by the words that
    * mask a request field of that name (mask.js): passwordConfirm, userPin.
    */
-  function nameReason(el) {
+  function nameReason(el, opts = {}) {
     for (const token of autocompleteOf(el)) {
       const reason = AUTOCOMPLETE.get(token);
       if (reason) return reason;
@@ -832,7 +837,7 @@
     const words = root.netcaptureMask?.keyReason;
     if (!words) return null;
     const ids = attr(el, 'aria-labelledby');
-    for (const name of [attr(el, 'name'), attr(el, 'id'), ids ? labelledBy(el, ids) : '', attr(el, 'aria-label'), labelOf(el), attr(el, 'placeholder'), attr(el, 'title')]) {
+    for (const name of [attr(el, 'name'), attr(el, 'id'), ids ? labelledBy(el, ids) : '', attr(el, 'aria-label'), labelOf(el, [], opts), attr(el, 'placeholder'), attr(el, 'title')]) {
       if (!name) continue;
       const reason = words(name);
       if (reason) return reason;
@@ -844,9 +849,10 @@
    * Why a field's value is a credential, or null: it is, or has been, a
    * password field; or its autocomplete, name, id or accessible name says
    * so (nameReason()). Only fields that hold what a person types. Split
-   * boxes are compositeReason()'s, a value typed valueReason()'s.
+   * boxes are compositeReason()'s, a value typed valueReason()'s. `opts` as
+   * labelOf() takes them.
    */
-  function fieldReason(el) {
+  function fieldReason(el, opts = {}) {
     if (!el || el.nodeType !== ELEMENT || !typedInto(el)) return null;
     if (passwords.has(el)) return 'password';
     if (el.localName === 'input' && String(attr(el, 'type') ?? '').toLowerCase() === 'password') {
@@ -854,7 +860,7 @@
       return 'password';
     }
     if (cards.has(el)) return 'card';
-    return nameReason(el);
+    return nameReason(el, opts);
   }
 
   /**
@@ -1005,13 +1011,13 @@
    * autocomplete token; else what any box says of itself (fieldReason());
    * else card when their joined value is a card number.
    */
-  function compositeReason(boxes, joined = '') {
+  function compositeReason(boxes, joined = '', opts = {}) {
     if (!Array.isArray(boxes) || !boxes.length) return null;
     const numeric = (box) => String(attr(box, 'inputmode') ?? '').toLowerCase() === 'numeric';
     if (boxSize(boxes[0]) === 1 && boxes.every(numeric)) return 'one-time-code';
     if (boxes.some((box) => autocompleteOf(box).includes('one-time-code'))) return 'one-time-code';
     for (const box of boxes) {
-      const reason = fieldReason(box);
+      const reason = fieldReason(box, opts);
       if (reason) return reason;
     }
     if (valueReason(boxes[0], joined)) {

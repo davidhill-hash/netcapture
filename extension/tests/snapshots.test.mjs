@@ -112,6 +112,18 @@ check('the assets map keeps at most 20,000 URLs, its latest of each, and a resum
   resumed.load([{ captureId: 'c', url: 'https://blog.example.com/1.css', digest: D(4), bytes: 3, mimeType: 'text/css', status: 200 }]);
   assert.deepEqual(resumed.resolve('https://blog.example.com/1.css'), { url: 'https://blog.example.com/1.css', digest: D(4), bytes: 3, mimeType: 'text/css', status: 200 });
 });
+check('the assets map says what it would take of an entry, within its limit, and keeps it only when told to', () => {
+  const assets = new AssetsMap({ limits: { urls: 1, perPage: 10 } });
+  const first = entry({ url: 'https://blog.example.com/1.css', digest: D(1), page: 'page_a_1' });
+  assert.equal(assets.adds(first)?.item.digest, D(1));
+  assert.deepEqual([assets.resolve('https://blog.example.com/1.css'), assets.pageUrls('page_a_1')], [null, []]);
+  assets.note(first);
+  assert.equal(assets.adds(entry({ url: 'https://blog.example.com/2.css', digest: D(2) })), null);
+  assert.equal(assets.adds(entry({ url: 'https://blog.example.com/1.css', digest: D(3) }))?.item.digest, D(3));
+  const left = entry({ url: 'https://blog.example.com/1.css' });
+  left.response.content = { size: 10, mimeType: 'text/css', _bodySkipped: 'write-failed' };
+  assert.equal(assets.adds(left), null);
+});
 
 // --- the resource map ---------------------------------------------------------------
 check("a snapshot's resources are the bodies stored for what its documents name and for its page's assets, once each, one a redirect led elsewhere naming where (`final`), which its relative URLs resolve against; what it names and has none for is missing", () => {
@@ -513,10 +525,13 @@ function fakePage() {
     url: (raw) => (raw ? String(raw).replace('token=abc', 'token=[masked]') : undefined),
     page: () => 'page_bootaa_3',
     title: (text) => text.slice(0, 300),
-    emit(fields, blobs = []) {
+    /** Whether what is emitted is stored, as the service worker's queue says. */
+    stores: true,
+    emit(fields, blobs = [], stored = null) {
       const event = { id: `${page.boot}.${++page.counter}`, ...fields };
       for (const key of Object.keys(event)) if (event[key] == null || event[key] === false) delete event[key];
       events.push({ event, blobs });
+      if (page.stores) stored?.();
       return event;
     },
   };
@@ -817,6 +832,21 @@ const recorder = (deps, opts = {}) => {
     assert.equal(event.detail.parts.length, SNAPSHOT_LIMITS.parts);
     assert.equal((doc.match(/\.\.\/b\/missing-\d+\.webp/g) ?? []).length, many - SNAPSHOT_LIMITS.parts);
     assert.equal(blobs.length, 1 + SNAPSHOT_LIMITS.parts);
+  });
+}
+
+{
+  // A snapshot the queue could not store: its agents are not told of its
+  // parts, and write its sheets again in the next one, whose parts then go
+  // with it, rather than naming blobs the capture does not have.
+  const deps = fakeDeps();
+  const { page, rec } = recorder(deps);
+  rec.screenshots = false;
+  page.stores = false;
+  await rec.want(7, { reason: 'load', at: 1 });
+  check('an agent is told the digests of a snapshot only once it is stored', () => {
+    assert.equal(page.events.filter(({ event }) => event.kind === 'snapshot').length, 1);
+    assert.deepEqual(deps.calls.done, []);
   });
 }
 

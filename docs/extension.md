@@ -248,12 +248,12 @@ Entries follow HAR 1.2 with additional fields, including:
 | `_eventSourceMessagesDropped` | Number of messages left out of `_eventSourceMessages` because the entry was too large to upload |
 | `_masked` | Where [credential masking](#credential-masking) replaced a value in the entry, and why: `[{at, reason}]`, at most 50 items. Absent when nothing was masked |
 | `response.content._bodyUnavailable` | Chrome had already discarded the response body |
-| `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it, or, as a blob, refused by the server as too large), `binary` (a type that is not text, under Text only), `blob-rejected` (refused by the server as a blob) or `queue-full` (the blobs waiting in this browser were at their limit); see [Bodies stored once](#bodies-stored-once) |
+| `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it, or, as a blob, refused by the server as too large), `binary` (a type that is not text, under Text only), `blob-rejected` (refused by the server as a blob), `queue-full` (the blobs waiting in this browser were at their limit) or `write-failed` (this browser could not write its blob to the extension's storage, even after trying again: the request is kept without it); see [Bodies stored once](#bodies-stored-once) |
 | `response.content._blob`, `request.postData._blob` | The body is stored once in the project, as a blob: `{digest, bytes}`, its SHA-256 and its length, in place of its `text`, which reads of the server put back (see [Bodies stored once](#bodies-stored-once)) |
 | `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. So is a `text/plain` or multipart form that a page in a legacy charset such as windows-1252 submits with letters outside ASCII, whose text Chrome hands over without those bytes; a urlencoded form percent-encodes them, and stays text. A text body has no `_encoding` |
 | `request.cookies`, `response.cookies` | The cookies the request sent and the response set, `{name, value}` and the attributes a `Set-Cookie` line gives (`path`, `domain`, `expires`, `httpOnly`, `secure`). With **Storage** on, those a request sent gain their attributes as Chrome holds them, `expires` as an ISO date and none for a session cookie, with `sameSite` and `partitionKey`; those a response set gain `sameSite`, `partitionKey` when the line is `Partitioned`, and `_blocked`, Chrome's reasons for refusing to store it, such as `["SameSiteNoneInsecure"]`. Values follow **Redact cookies and auth headers** as the headers do: with it on, the cookies keep their names and attributes, their values `[redacted]` |
 | `request._blockedCookies` | With **Storage** on: the cookies Chrome withheld from the request, each with its attributes and `_blocked`, Chrome's reasons (`["NotOnPath"]`, `["SameSiteStrict"]`), and never its value, which was not sent. At most 50 |
-| `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it; or, kept as a blob, `blob-rejected`, `too-large-for-server` or `queue-full`, as for a response body |
+| `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it; or, kept as a blob, `blob-rejected`, `too-large-for-server`, `queue-full` or `write-failed`, as for a response body |
 
 ### Live channels
 
@@ -379,7 +379,13 @@ the operator lists the feature.
   bytes, as a JSON file served as `application/json` and as a download,
   refer to one blob, kept as the body that stored it gave it, the first of
   them or one that gave it back after the blob was uploaded: each is put
-  back as it is encoded, by Save .har and when bodies go inline alike.
+  back as it is encoded, by Save .har and when bodies go inline alike. A
+  blob's bytes are written once, when it is first kept, apart from what
+  counts the entries that refer to it, which changes without them. A body
+  whose blob this browser could not write, even after trying again (see
+  [Reliability](#reliability)), is left out of its entry
+  (`_bodySkipped: "write-failed"`), and its request kept; the popup counts
+  it.
 - **What this browser keeps**: for a capture that keeps every body with no
   limit, the popup shows how much the extension keeps in this browser
   (**in this browser**, as Chrome counts the extension's storage, every
@@ -800,9 +806,11 @@ Chrome 156) the same walks took 14 to 33 ms on average, and single calls up
 to 50 ms, where the shared machine paused them. So the test fails if the
 median walk goes more than 15 ms past its 30 ms, or 60 ms with the main
 thread slowed four times, as a step between its looks at the clock takes
-four times as long then, if any one call takes over 120 ms, far past what a
-step beyond the budget costs (the outline test checks with a clock that
-jumps that the budget stops a walk), if a frame's gap, as its agent reports
+four times as long then, if the 95th percentile call takes over 120 ms, far
+past what a step beyond the budget costs, since a walk that stalls does so
+again where a pause of a shared machine lands on one call of a run (the
+outline test checks with a clock that jumps that the budget stops a walk),
+if a frame's gap, as its agent reports
 it, does not double after an outline cut short or its next outline comes
 sooner, or if the agent takes one more than once a second in a frame. Which
 budget a walk reaches first, its nodes or its time, depends on the machine,
@@ -913,14 +921,15 @@ nothing of a snapshot, and the reference server has no viewer.
   up to 1,000, through up to 5 redirects, with the URL a redirect led to,
   which a stylesheet's own relative URLs resolve against, and how many it
   names that the capture has no body for (`missing`), as a stylesheet
-  loaded before recording started. A linked stylesheet a script changed
-  since the agent first saw it is written from its rules, its own URLs
-  resolved where a redirect served it from, which the worker tells the
-  agent from that map, as Chrome tells a page nothing of a redirect. A
+  loaded before recording started, or one this browser could not write. A
+  linked stylesheet a script changed since the agent first saw it is
+  written from its rules, its own URLs resolved where a redirect served it
+  from, which the worker tells the agent from that map, as Chrome tells a
+  page nothing of a redirect. A
   stylesheet larger than 16 KB is a part of its own, as a canvas is, at
   most 1,000 a snapshot, so that its event always fits; one the agent
   wrote before in the capture, unchanged, is named by its digest and
-  neither read nor sent again.
+  neither read nor sent again, once the snapshot that wrote it is stored.
 - **Screenshots** are taken after each snapshot of a tab's top frame, or
   with Page snapshots off after each of its outlines, or with neither when
   a snapshot would be, and once for Snapshot now and once for Stop, which
@@ -945,42 +954,72 @@ so its time is what the page cannot use meanwhile. It is bounded by its
 budgets: 100,000 elements, 8 million characters (fewer when one upload to
 the server carries less, as on Vercel, where the worker then cuts a document
 still too large where one upload ends) and 250 ms, the clock read
-every 500 elements and after each stylesheet read from its rules, past
-which it stops, closes what is open and says so. A stylesheet written as a
+every 32 nodes passed, before each form field, and every 32 rules of a
+stylesheet read from its rules, past which it stops, closes what is open
+and says so: a stylesheet is cut among its rules, and a run's count ends
+where the walk did. A stylesheet written as a
 part of its own counts toward the characters, and one text, attribute,
 field's value or stylesheet longer than the characters left, as a large
 JSON response Chrome shows in one `<pre>`, is cut where they end, never
 read or escaped whole. Past a long run's first 100
-rows, items or options, the rest are counted, not walked, and a stylesheet
-the capture's agent wrote before, unchanged, is not read again. Canvases
+rows, items or options, the rest are counted as the walk passes them, not
+walked, and a stylesheet
+the capture's agent wrote before, unchanged, is not read again. Nothing
+reads the whole page ahead of the walk, which is what keeps its cost from
+growing with the page past the budget: what Never describe keeps out is
+tested on each element the walk reaches, and a tree's labels are found once,
+not through each field's own list, which walks the whole tree for each
+field whenever the DOM has changed. Canvases
 are encoded after the walk, asynchronously. The `snapshot-cost` browser
 test ([test/e2e/README.md](../test/e2e/README.md)) times `take()` in the
 agent's world, a first call of a capture and 20 after it, as is and with
 the page's main thread slowed four times, `finish()`, which encodes the
 canvases, and the snapshots the agent takes while recording, as it
 measures them itself. On an Apple A18 Pro with Chrome 156 on macOS, over
-two runs on 2026-10-29, the ranges of the two:
+three runs on 2026-10-30, the ranges of the three:
 
 | Page | Elements | Written | First call | Then: median, 95th percentile, largest | Slowed 4x: median, largest | While recording |
 |---|---|---|---|---|---|---|
-| A server-rendered admin table of 500 posts (`/admin/posts`) | 10,026 | 2,026 elements, 65 KB | 39 to 50 ms | 6.5 to 7.4 ms, 16 to 17 ms, 17 ms | 21 to 25 ms, 44 ms | 8 to 19 ms |
-| A client-rendered app of 2,000 cards with shadow DOM (`/app`) | 22,010 | 1,410 elements, 44 KB | 33 to 39 ms | 6.4 to 9.2 ms, 13 to 16 ms, 16 ms | 23 to 28 ms, 31 ms | 13 to 17 ms |
-| The same app with 20,000 cards | 220,010 | 1,410 elements, 44 KB | 79 to 87 ms | 24 to 25 ms, 34 to 39 ms, 39 ms | 80 to 84 ms, 93 ms | 41 to 60 ms |
-| A table of 3,000 rows that changes every animation frame (`/outline/storm`) | 21,017 | 717 elements, 14 KB | 19 to 24 ms | 3.2 to 4.1 ms, 7 ms, 7 ms | 3 ms, 12 ms | 4 to 6 ms |
-| The storm's rows as bare nested elements, which no long run collapses | 36,011 | 36,011 elements, 530 KB | 125 to 131 ms | 103 to 106 ms, 124 to 145 ms, 145 ms | 255 to 256 ms, 281 ms, cut at 250 ms | 106 to 124 ms |
-| The snapshot cases page, with its 7 frames, its linked, inline and adopted stylesheets, one of 34 KB, and canvases (`/snapshot/cases`) | 982 | 436 elements, 13 KB | 57 to 75 ms | 2.1 to 2.2 ms, 4 to 5 ms, 5 ms | 6 ms, 10 ms | 3 to 9 ms |
+| A server-rendered admin table of 500 posts (`/admin/posts`) | 10,026 | 2,026 elements, 65 KB | 23 to 42 ms | 6.7 to 9.6 ms, 9 to 17 ms, 17 ms | 22 to 25 ms, 34 ms | 10 to 13 ms |
+| A client-rendered app of 2,000 cards with shadow DOM (`/app`) | 22,010 | 1,410 elements, 44 KB | 23 to 48 ms | 5.4 to 8.1 ms, 8 to 13 ms, 13 ms | 21 to 26 ms, 31 ms | 12 to 13 ms |
+| The same app with 20,000 cards | 220,010 | 1,410 elements, 44 KB | 36 to 98 ms | 17 to 24 ms, 26 to 33 ms, 33 ms | 72 to 95 ms, 104 ms | 25 to 36 ms |
+| A table of 3,000 rows that changes every animation frame (`/outline/storm`) | 21,017 | 717 elements, 14 KB | 15 to 21 ms | 2.2 to 2.6 ms, 4 to 5 ms, 5 ms | 7.6 to 11 ms, 19 ms | 2.7 to 3.3 ms |
+| The storm's rows as bare nested elements, which no long run collapses | 36,011 | 36,011 elements, 530 KB | 134 to 150 ms | 106 to 132 ms, 127 to 158 ms, 158 ms | 254 ms, 258 ms, cut at 250 ms | 107 to 155 ms |
+| The snapshot cases page, with its 7 frames, its linked, inline and adopted stylesheets, one of 34 KB, and canvases (`/snapshot/cases`) | 986 | 440 elements, 13 KB | 30 to 40 ms | 1.7 to 2.2 ms, 4 to 6 ms, 6 ms | 3 to 7 ms, 18 ms | 4 to 7 ms |
 
 A page with long runs is snapshotted in a few milliseconds whatever its
-size, but for the 20,000 cards, where reading the role of each card to
-count the run takes most of the time. The first call of a capture costs
-more: it reads every stylesheet from its rules (the cases page's 600-rule
-sheet is most of its 57 to 75 ms) and makes Chrome bring its styles up to
-date; the sheet cache spares the next ones. A page of nested elements with
-no structure is walked whole, about 3 ms a thousand elements, and with the
-main thread slowed four times reaches the time budget and is cut short, as
-designed. Encoding the cases page's canvas took 4 to 6 ms, 10 to 13 ms
-slowed, after the walk. The test fails if the median walk goes more than
-60 ms past its 250 ms, or 240 ms slowed four times, if the 20,000 cards
+size, but for the 20,000 cards, where passing the cards to count their run
+and the two queries below take most of the time. The first call of a
+capture costs 15 to 30 ms more on any page, as the serializer runs cold;
+it also reads every stylesheet from its rules, about 4 µs a rule, and makes
+Chrome bring its styles up to date, which the sheet cache spares the next
+ones. A page of nested elements with no structure is walked whole, about 3
+ms a thousand elements, and with the main thread slowed four times reaches
+the time budget and is cut short, as designed. Encoding the cases page's
+canvas took 2 to 6 ms, 3 to 33 ms slowed, after the walk. Slowed 36 times,
+which on this machine is about what four times is on a GitHub runner (an
+AMD EPYC 9V74), no page's median walk went past 275 ms, however large the
+page, each cut short where it reached the budget.
+
+What no look at the clock can stop is one call into Chrome, and three can
+take time with the size of the page, each once a walk. The query for a
+document's labels, as its first field is read, and the query for the
+password fields the walk did not reach, after it and only while the time
+lasts, take about 2.4 ms each on the 220,010 elements. On that page the
+first of them is the longest step between two looks at the clock, which
+the test prints: 3 to 5 ms as is, 13 to 19 ms slowed four times, 105 to
+200 ms slowed 36 times. And the first scroll position read makes Chrome
+bring style and layout up to date. On a page that has rendered since it
+last changed, that is nothing; right after a change to the style of the
+root of the 220,010 elements it is 100 to 160 ms, and 4 to 5 seconds
+slowed 36 times. The page owes that work to its next frame, and the walk
+counts it, so when it takes the whole budget the walk stops at its next
+look, having written little.
+
+The test fails if the median walk goes more than 60 ms past its 250 ms, or
+240 ms slowed, however many times (`SNAPSHOT_COST_SLOWDOWN`, four by
+default), if a clock that jumps runs out among the 20,000 cards and the
+walk does not stop there, if the 20,000 cards
 are written as more than twice the 2,000, if most walks of them or of the
 admin table are cut short, or if a snapshot the agent took while
 recording took more than its budget allows. It judges by the median and
@@ -1452,6 +1491,11 @@ whatever their name:
   text whose file part, of a type that is not text, holds one, in any of
   those forms, as the same form would be with a binary file beside it.
 
+A value with a lone surrogate, as a field cut inside an emoji by its
+`maxlength` or by the page's script holds, is looked for in each of these
+forms as it is and with U+FFFD in its place, as a form, `fetch`,
+`XMLHttpRequest`, `TextEncoder` and a URL send it (`%EF%BF%BD` in a URL).
+
 The page sends a value after its agent sent it, but the debugger can report
 the request, the frame or the navigation that carries it before the agent's
 port delivers it, and Chrome the tab it opens: each is masked once the
@@ -1526,6 +1570,17 @@ masked.
   the server stored none of it, so the retry under its sequence number takes
   a smaller batch, or the entry cut down to fit and what fits after it (see
   below).
+- **A write that fails.** A write to IndexedDB that Chrome fails, as when
+  the disk is full, wrote nothing, and is tried again, up to three tries in
+  all, a moment apart; while the failure lasts, the writes after it get one
+  try each, so that they do not queue up behind the waits. One that fails on
+  every try loses only what it was for, and recording goes on: an entry
+  whose blob could not be written is kept without that body (`_bodySkipped:
+  "write-failed"`), which no snapshot then names; any other request, and a
+  page or an event, is not kept, a snapshot or a screenshot with its blobs,
+  which it means nothing without. The popup says how many of the capture's
+  requests, bodies, pages and events this browser could not keep, and what
+  failed them, and the service worker's console logs each.
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
   recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first;
   with page activity going to the server, also every 200 events, or 10 seconds

@@ -916,6 +916,60 @@ check('a value is found in its encoded forms too: URI-encoded, with + for spaces
   assert.equal(live('d=pa%5C%22ss%5C%5C9&e=1', 'application/x-www-form-urlencoded'), `d=${PW_URL}&e=1`);
 });
 
+// A value typed into a field cut inside an emoji, by its maxlength or by the
+// page's script, holds half of it: a lone surrogate, which encodeURIComponent
+// throws on. A browser never sends one: a form, URLSearchParams, fetch,
+// XMLHttpRequest, TextEncoder and a URL write U+FFFD in its place, %EF%BF%BD
+// percent-encoded; JSON.stringify writes a \u escape.
+const LONE = ['hunter\ud83d2-pw', 'hunter\ude002-pw', 'hunter2-pw\ud83d'];
+/** Too short to be looked for inside text: found only as the whole of a value. */
+const SHORT_LONE = ['pin\ud83d', '\ude00pin', 'p\ud83dn1'];
+
+check('a typed value with a lone surrogate (high, low, at the end) is taken, and masked as a form, JSON and a query send it', () => {
+  const values = M.liveValues([...LONE, ...SHORT_LONE].map((value) => ({ value, reason: 'password' })));
+  assert.equal(values.size, LONE.length + SHORT_LONE.length);
+  for (const value of [...LONE, ...SHORT_LONE]) {
+    const form = new URLSearchParams({ user: 'ada', k: value, x: '1' }).toString();
+    assert.match(form, /%EF%BF%BD/);
+    assert.equal(M.maskText(form, 'application/x-www-form-urlencoded', values).text, `user=ada&k=${PW_URL}&x=1`, form);
+    for (const json of [JSON.stringify({ user: 'ada', k: value }), JSON.stringify({ user: 'ada', k: value.toWellFormed() })]) {
+      assert.equal(M.maskText(json, 'application/json', values).text, `{"user":"ada","k":"${PW}"}`, json);
+    }
+    const url = new URL(`https://blog.example.com/login?k=${value}&next=%2F`).href;
+    assert.equal(M.maskUrl(url, values), `https://blog.example.com/login?k=${PW_URL}&next=%2F`, url);
+  }
+  // JSON-escaped, as typed and as sent, inside a form.
+  const quoted = M.liveValues([{ value: 'p"n\ud83d', reason: 'password' }]);
+  for (const json of [JSON.stringify('p"n\ud83d'), JSON.stringify('p"n\ud83d'.toWellFormed())]) {
+    const form = `${new URLSearchParams({ d: json.slice(1, -1) })}&e=1`;
+    assert.equal(M.maskText(form, 'application/x-www-form-urlencoded', quoted).text, `d=${PW_URL}&e=1`, form);
+  }
+});
+
+check('and so is it in XML, in text of no format and in a binary body: in UTF-8, and in UTF-16 as typed and as sent', () => {
+  const values = M.liveValues([...LONE, ...SHORT_LONE].map((value) => ({ value, reason: 'password' })));
+  for (const value of [...LONE, ...SHORT_LONE]) {
+    const sent = value.toWellFormed();
+    assert.equal(M.maskText(`<login><u>ada</u><k>${sent}</k></login>`, 'application/xml', values).text, `<login><u>ada</u><k>${PW}</k></login>`, sent);
+    if (LONE.includes(value)) assert.equal(M.maskText(`my password is ${sent} now`, 'text/plain', values).text, `my password is ${PW} now`, sent);
+    for (const bytes of [Buffer.from(new TextEncoder().encode(`\x00\x01${value}\xff`)), Buffer.from(`﻿${value}\x00`, 'utf16le'), Buffer.from(`﻿${sent}\x00`, 'utf16le')]) {
+      const entry = M.maskEntry({ request: { url: 'https://blog.example.com/up', headers: [], bodySize: bytes.length, postData: { mimeType: 'application/octet-stream', _encoding: 'base64', text: bytes.toString('base64') } } }, { live: values });
+      same(entry.request.postData, { mimeType: 'application/octet-stream', text: '', _masked: 'whole' }, bytes.toString('hex'));
+    }
+  }
+});
+
+check('and a text that holds it as sent is one the page agent looks at, and a key that holds it is not left in what a page stores', () => {
+  for (const value of LONE) {
+    const values = M.liveValues([{ value, reason: 'password' }]);
+    const sent = value.toWellFormed();
+    assert.equal(M.mayHoldLive(`saved ${sent} here`, values), true, sent);
+    assert.equal(M.mayHoldLive(`saved ${sent.trim()}`, values), true, sent);
+    const stored = JSON.stringify({ [sent]: 1 });
+    same(M.maskStored(stored, values), { masked: 'password' }, stored);
+  }
+});
+
 check('XML: a typed value is found whatever references or CDATA sections write it, in element text and in attributes', () => {
   const cases = [
     ['<k>Tr0ub4dor&amp;3</k>', `<k>${PW}</k>`],

@@ -16,6 +16,13 @@
 // without its count of references, as from a server rolled back to a release
 // without blobs, and 503 to every blob op, as from a storage too busy. A
 // second reference server offers no blobs.
+//
+// Chrome keeps the extension's IndexedDB on its SQLite backend, as Chrome for
+// Testing, which CI runs, does for a new profile (Google Chrome keeps it in
+// LevelDB), and the service worker collects its garbage every GC_MS, until
+// it is restarted: a blob whose write needed a Blob the worker had let go of
+// failed then on every run (see blob-writes.mjs), where on CI it failed now
+// and then, and in LevelDB never.
 
 import { createHash } from 'node:crypto';
 
@@ -27,6 +34,7 @@ const TEXT = 3_000_000;
 const BINARY = 5 * 1024 * 1024;
 const POST = 2_000_000;
 const FRAME = 200_000;
+const GC_MS = 10;
 const json = (value) => JSON.stringify(value);
 const digestOf = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
@@ -72,9 +80,19 @@ await h.scenario('blobs-upload', async (t) => {
   const plain = await h.startReferenceServer({ dataDir: await h.newDir('server-plain'), env: { NETCAPTURE_FEATURES: 'policy,events' } });
   const plainProxy = await h.startIngestProxy({ target: plain.url });
   const site = await h.startFixtureSite();
-  const { browser, ext } = await h.launchChrome();
+  const { browser, ext, profileDir } = await h.launchChrome({ args: ['--enable-features=IdbSqliteBackingStore', '--js-flags=--expose-gc'] });
+  const gc = await ext.evaluate((ms) => {
+    setInterval(() => globalThis.gc(), ms);
+    return typeof globalThis.gc;
+  }, GC_MS);
   await ext.setSettings({ serverBase: proxy.url, ingestSecret: h.SECRET, project: PROJECT });
   const page = await h.openPage(browser, site.url('/blank'));
+
+  // What this scenario runs on, for the writes of its blobs to be put to
+  // the test: without either, Chrome writes them all (see blob-writes.mjs).
+  const backend = await h.extensionIndexedDb(profileDir, ext.id);
+  t.check("the extension's IndexedDB is on Chrome's SQLite backend", backend.sqlite, backend.names.join());
+  t.check('and the worker collects garbage as it records', gc === 'function', gc);
 
   t.check(
     'the extension holds unlimitedStorage, for what waits to upload',
@@ -215,7 +233,7 @@ await h.scenario('blobs-upload', async (t) => {
     json(['text', 'binary', 'small'].map((part) => entryOf(har, `${token}-${part}`)?.response.content._blob ?? null)),
   );
   t.check(
-    'once the capture is finished, nothing of it is kept in this browser, no blob record of it included',
+    'once the capture is finished, nothing of it is kept in this browser, no blob record or payload of it included',
     leftAfter === null && blobRowsAfter === 0,
     json({ leftAfter, blobRowsAfter }),
   );
