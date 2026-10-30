@@ -223,10 +223,12 @@ reads them from it as a folder.
   leaked token reads no API body, document or script. Each response is one
   blob read, which the CDN keeps
   (`Cache-Control: private, max-age=900, immutable`).
-- **What is served.** A document goes through `inertDocument()`, which takes
-  out any `<meta http-equiv>` and live link a snapshot holds; a snapshot the
-  extension wrote has none, so this stops a client that wrote its own, since
-  no policy stops a navigation. A stylesheet of the map has its `url()` and
+- **What is served.** A document goes through `inertDocument()`, which
+  renames the attribute of any `<meta http-equiv>` and live link a snapshot
+  holds, read from every place a tag could start, as what comes before one
+  cannot tell whether a browser reads it as a tag; a snapshot the extension
+  wrote has none, so this stops a client that wrote its own, since no policy
+  stops a navigation. A stylesheet of the map has its `url()` and
   `@import` rewritten into `w/` by `cli/lib/css-urls.mjs`, the module the
   folder uses, resolved against where it was served from. It reads by hand,
   in time linear in the sheet, as what a page writes runs on the server's one

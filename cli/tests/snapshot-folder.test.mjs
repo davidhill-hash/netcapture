@@ -156,6 +156,60 @@ check('nor an animation that would give a link an href, however it is spelled; a
   assert.ok(out.includes('<animate attributeName="opacity" values="0;1" dur="1s"/>'), out);
 });
 
+// What only the tree a parser builds could tell: whether a browser reads a
+// tag at all depends on what comes before it, a comment, raw text or a quote,
+// and each of these is one a scan that follows the tags would pass over.
+{
+  const url = 'https://evil.example.com/x';
+  const link = `<a href=${url}>x</a>`;
+  const hidden = {
+    'an abrupt comment': `<!-->${link}`,
+    'an abrupt comment with a dash': `<!--->${link}`,
+    'a comment that ends --!>': `<!-- a --!>${link}`,
+    'a comment opening in a title': `<title><!--</title>${link}`,
+    'a comment opening in a style': `<style>/*<!--*/</style>${link}`,
+    'a comment opening in an attribute': `<img alt="<!--">${link}`,
+    'a tag opening in an attribute': `<img alt="<a x='">${link}<img alt="'>">`,
+    'a tag opening in a single-quoted attribute': `<p title='<a x="'>${link}`,
+    'a tag opening in a textarea': `<textarea><a x='</textarea>${link}'`,
+    'a tag opening in a script': `<script>'<a x="'</script>${link}<p title='"'>`,
+    'a style of SVG, which is no raw text there': `<svg><style></svg>${link}`,
+    'a style of SVG, then a comment opening in a style': `<svg><style></svg><style><!--</style>${link}`,
+    'a CDATA section of SVG holding a comment': `<svg><![CDATA[ > <!-- ]]>${link}</svg>`,
+    'a bogus comment': `<!a x='>${link}'`,
+    'an attribute with no space before it': `<a id="a"href=${url}>x</a>`,
+    'a slash before it': `<a/href=${url}>x</a>`,
+  };
+  for (const [name, html] of Object.entries(hidden)) {
+    check(`a live link after ${name} is renamed`, () => {
+      const out = inertDocument(html);
+      assert.ok(out.includes(`data-nc-live-href=${url}`), out);
+      assert.ok(!/[\s/"']href=/i.test(out.replaceAll('data-nc-live-href=', '')), out);
+    });
+  }
+  check('and a refresh or a policy behind a quote, a comment or a title loses its http-equiv, in the folder too', () => {
+    for (const html of [`<p title='<meta x="'><meta http-equiv=refresh content="0;url=${url}">`, `<!--><meta http-equiv=refresh content="0;url=${url}">`, `<title><!--</title><META HTTP-EQUIV=refresh content="0;url=${url}">`]) {
+      assert.ok(!/http-equiv/i.test(inertDocument(html)), html);
+    }
+  });
+  check('and one that would only appear once another was taken out of the middle of it is no tag either', () => {
+    const out = inertDocument(`<me<meta http-equiv=x>ta http-equiv=refresh content="0;url=${url}"><a hr<meta http-equiv=x>ef=${url}>`);
+    assert.ok(!/<meta[\s/][^>]*http-equiv/i.test(out) && !/<a\s[^>]*\shref=/i.test(out), out);
+  });
+  const animated = inertDocument(`<svg><!--><a><set attributeName=href to=${url} /></a></svg>`);
+  check('and an animation of an href behind any of them', () => assert.ok(animated.includes('data-nc-live-animated=href'), animated));
+  check('what a document holds as text is not read for what is not a tag', () => {
+    const clean = '<p title="href=x">a href=b</p><abbr href="x">c</abbr><image href="d"></image><link href="e">';
+    assert.equal(inertDocument(clean), clean);
+  });
+  // Written to cost as much as a scan can be made to: it holds all of it in one pass, or takes hours.
+  const module = new URL('../lib/snapshot-folder.mjs', import.meta.url).href;
+  const hostile = [`'<a '.repeat(350000)`, `'<a/a='.repeat(170000)`, `'<a x="'.repeat(170000)`, `'<a/x=\\''.repeat(150000)`, `'<meta '.repeat(170000)`, `'<set/attributeName='.repeat(50000)`, `'<a x=\\'"'.repeat(120000)`];
+  check('and a document of a million characters written against it is read in time linear in its length', () => {
+    execFileSync(process.execPath, ['--input-type=module', '-e', `import { inertDocument } from ${JSON.stringify(module)}; for (const text of [${hostile.join(',')}]) inertDocument(text);`], { timeout: 60_000, stdio: 'pipe' });
+  });
+}
+
 // --- a folder ---------------------------------------------------------------------
 const B = 'https://blog.example.com';
 const css = '.a { background: url(img/dot.png) } @import url("/missing.css");';
@@ -305,7 +359,7 @@ check('every document carries the CSP of the folder, before any of its own marku
     // The CSP's own, and the word in the page's text.
     assert.equal(httpEquivs(movedOut), 2, movedOut);
     assert.ok(movedOut.includes('<p>http-equiv in text stays</p>') && movedOut.includes('<meta charset="utf-8"><meta name="nc-snapshot"'), movedOut);
-    assert.ok(!/refresh|Set-Cookie/i.test(movedOut), movedOut);
+    assert.ok(!/http-equiv=["']?(?:refresh|Set-Cookie)/i.test(movedOut), movedOut);
     assert.equal(httpEquivs(quirksOut), 1, quirksOut);
   });
 }

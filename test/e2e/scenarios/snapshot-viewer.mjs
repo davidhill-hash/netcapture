@@ -35,8 +35,10 @@
 // into it or a srcdoc; the frame's origin is opaque, so that the secret in
 // the page's sessionStorage, which is there, cannot be reached from it, nor
 // the page itself; clicking the links, in the frame and with what the
-// animated one could give it, and submitting the forms, by click and by
-// script, do nothing; the refresh does nothing; no request reaches another
+// animated one could give it, links behind a comment that ends early or a
+// quote, which a browser reads and a scan of the text does not, and submitting
+// the forms, by click and by script, do nothing; the refresh does nothing, nor
+// one behind a quote; no request reaches another
 // host, and only its stitched frame loads from the viewer. Opened as a tab of
 // its own, with no sandbox attribute to help, the CSP header alone holds it
 // to the same.
@@ -75,6 +77,27 @@ function tokenBy(secret, { project, id, seq, event, exp }) {
 const viewPolicy = (origin, token) => {
   const own = `${origin}/view/${token}/`;
   return `sandbox; default-src 'none'; img-src ${own} data:; style-src ${own} 'unsafe-inline'; font-src ${own} data:; media-src ${own}; frame-src ${own}; form-action 'none'; base-uri 'none'`;
+};
+
+/**
+ * Links a browser reads as links, each after what can keep a scan of the
+ * text from seeing it: a comment that ends early, one that opens in raw text
+ * or an attribute, a quote in an attribute, and a <style> of SVG, which is no
+ * raw text there. Their ids are BEHIND_LINKS.
+ */
+const BEHIND_LINKS = ['abrupt', 'abrupt-dash', 'comment-bang', 'in-title', 'in-style', 'in-alt', 'in-quote', 'in-title-attr', 'after-svg-style'];
+const linksBehind = (sink) => {
+  const link = (id) => `<a id="${id}" href="${sink(id)}">${id}</a>`;
+  return `<!-->${link('abrupt')}
+<!--->${link('abrupt-dash')}
+<!-- a --!>${link('comment-bang')}
+<title><!--</title>${link('in-title')}
+<style>/*<!--*/</style>${link('in-style')}
+<img alt="<!--" width="1" height="1">${link('in-alt')}
+<img alt="<a x='" width="1" height="1">${link('in-quote')}<img alt="'>" width="1" height="1">
+<p title='<a x="'>${link('in-title-attr')}</p>
+<p title='<meta x="'><meta http-equiv="refresh" content="1;url=${sink('quoted-refresh')}"></p>
+<svg width="1" height="1"><style></svg>${link('after-svg-style')}`;
 };
 
 /**
@@ -137,6 +160,7 @@ setTimeout(() => { try { top.location = ${JSON.stringify(sink('top'))}; } catch 
 <iframe id="data-frame" src="data:text/html,${encodeURIComponent(`<script>${js('data-frame')}</script>`)}" width="50" height="50"></iframe>
 <iframe id="srcdoc" srcdoc="<script>${attr('srcdoc')}</script>" width="50" height="50"></iframe>
 <p id="page-marker">${page}</p>
+${linksBehind(sink)}
 </body></html>`;
 }
 
@@ -519,14 +543,14 @@ await h.scenario('snapshot-viewer', async (t) => {
   }));
   t.check(
     "the viewer serves it with no refresh and no live link, and what is the event's own still loads: its part, and an image of its map",
-    inFrame.refresh === 0 && inFrame.hrefs === 0 && inFrame.moved === 6 && inFrame.styled === 'rgb(1, 2, 3)' && inFrame.ownImage > 0,
+    inFrame.refresh === 0 && inFrame.hrefs === 0 && inFrame.moved === 6 + BEHIND_LINKS.length && inFrame.styled === 'rgb(1, 2, 3)' && inFrame.ownImage > 0,
     JSON.stringify(inFrame),
   );
   t.check('<base> changes nothing: base-uri refuses it', inFrame.baseHref === docUrl.split('#')[0] || inFrame.baseHref === docUrl, inFrame.baseHref);
 
   // Every link, by a real click at its place on the screen.
   const pagesBeforeLinks = (await browser.pages()).length;
-  for (const id of ['link', 'relative', 'js-link', 'blank', 'svg-link', 'animated']) {
+  for (const id of ['link', 'relative', 'js-link', 'blank', 'svg-link', 'animated', ...BEHIND_LINKS]) {
     const el = await shown.frame.$(`#${id}`);
     await el.click({ delay: 10 });
     await h.sleep(120);
@@ -612,6 +636,12 @@ await h.scenario('snapshot-viewer', async (t) => {
   t.check('opened with nothing in its way, the same document reaches the fixture host every way the checks above look for', hit, JSON.stringify({ missing: wanted.filter((w) => !controlSeen().includes(w)), seen: [...new Set(controlSeen())] }));
   // Not waited for: the page may be on its way to where it sent itself.
   control.close().catch(() => {});
+  // And each of the links hidden from a scan of the text is a link, to a browser.
+  const behind = await h.openPage(browser, site.url('/blank'));
+  await behind.setContent(`<!DOCTYPE html><meta charset="utf-8">${linksBehind((what) => `/sink-${what}`).replace(/<meta http-equiv[^>]*>/, '')}`);
+  const liveBehind = await behind.evaluate((ids) => ids.filter((id) => document.getElementById(id)?.matches('a[href]') !== true), BEHIND_LINKS);
+  t.check('opened with nothing in its way, each link behind a comment, raw text or a quote is live', liveBehind.length === 0, JSON.stringify(liveBehind));
+  await behind.close();
 
   // --- a token ----------------------------------------------------------------------------
   t.section('token');
