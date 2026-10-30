@@ -1084,6 +1084,52 @@ async function heldChecks(label, base, dir, holds) {
     });
     await api.sweep(R, 0);
   }
+
+  // The same writes, landing with the walk done and before the removal, so
+  // that nothing is under way by then. The walk went past where they landed,
+  // and the mark they found when they began was none: what stops the sweep
+  // is their second removal of it, once what they carry is stored.
+  {
+    const { project: R, bytes, digest } = await chosenIn('refs-landed');
+    const hold = await holding(holds, R, 'refs');
+    await api.start(R, LIVE);
+    const stored = api.chunk(R, LIVE, 1, [entry(0, digest, bytes.length)]);
+    await hold.reached();
+    const begun = await api.begin(R);
+    const found = await api.report(R, DAY, undefined, begun.body.sweep);
+    await hold.release();
+    const reply = await stored;
+    const res = await api.removal(R, begun.body.sweep, found.chosen.map((blob) => blob.digest), true);
+    const left = await api.have(R, [digest]);
+    const read = await api.download(R, LIVE);
+    check(`${label}: a chunk that began before a sweep, whose refs land after the walk, removes the mark once they are stored: 409, and the blob stays`, () => {
+      assert.ok(found.chosen.some((blob) => blob.digest === digest), JSON.stringify(found.chosen));
+      assert.deepEqual([reply.status, reply.body?.refs], [200, 1], JSON.stringify(reply.body));
+      assert.equal(res.status, 409, JSON.stringify(res.body));
+      assert.deepEqual(left, []);
+    });
+    check(`${label}: ... and its body reads back whole`, () => assert.deepEqual(bodiesOf(read), [{ text: bytes.toString('utf8'), missing: false }]));
+    await api.remove(R, LIVE);
+    await api.sweep(R, 0);
+  }
+  {
+    const { project: R, bytes, digest } = await chosenIn('blob-landed');
+    const hold = await holding(holds, R, 'blob');
+    const uploaded = api.upload(R, bytes);
+    await hold.reached();
+    const begun = await api.begin(R);
+    const found = await api.report(R, DAY, undefined, begun.body.sweep);
+    await hold.release();
+    await uploaded;
+    const res = await api.removal(R, begun.body.sweep, found.chosen.map((blob) => blob.digest), true);
+    const left = await api.have(R, [digest]);
+    check(`${label}: an upload that began before a sweep and lands after the walk removes the mark once it is stored: 409, and the blob stays`, () => {
+      assert.ok(found.chosen.some((blob) => blob.digest === digest), JSON.stringify(found.chosen));
+      assert.equal(res.status, 409, JSON.stringify(res.body));
+      assert.deepEqual(left, []);
+    });
+    await api.sweep(R, 0);
+  }
 }
 
 /** A server without the feature knows no view=blobs: GET is the listing, and DELETE a delete that names no capture. */
