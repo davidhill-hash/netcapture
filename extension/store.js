@@ -580,7 +580,7 @@ async function readPinned(db, captureId, pin) {
  * with one of them is picked again (see readPinned()). Resolves to how many
  * entries went.
  */
-export async function dropQueued(captureId, picks) {
+export const dropQueued = retried(async function dropQueued(captureId, picks) {
   const db = await openDb();
   const { t, done } = tx(db, [...Object.keys(QUEUES), 'blobs'], 'readwrite');
   const dropped = { entries: [], pages: [], events: [] };
@@ -589,7 +589,7 @@ export async function dropQueued(captureId, picks) {
     const queue = t.objectStore(name);
     await new Promise((resolve, reject) => {
       const cursorReq = queue.index('captureId').openCursor(IDBKeyRange.only(captureId));
-      cursorReq.onerror = () => reject(cursorReq.error);
+      cursorReq.onerror = () => reject(unwritten(cursorReq.error));
       cursorReq.onsuccess = () => {
         const cursor = cursorReq.result;
         if (!cursor) return resolve();
@@ -608,7 +608,7 @@ export async function dropQueued(captureId, picks) {
   await done;
   if (blobBytesKnown !== null) blobBytesKnown += grown;
   return dropped.entries.length;
-}
+});
 
 /**
  * Let go of a capture's pinned batch, after the server refused the whole of

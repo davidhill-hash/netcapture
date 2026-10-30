@@ -655,6 +655,11 @@ const payloadsAstray = (idb) => {
       },
       expected: [1, 1, 2, 1],
     },
+    dropQueued: {
+      write: (store) => store.dropQueued('t1', { entry: (e) => e.request.url.endsWith('/1'), page: () => false, event: () => true }),
+      done: async (store) => [await store.counts('t1'), await uses(store, 1)],
+      expected: [{ entries: 2, pages: 0, events: 0 }, 1],
+    },
     markPresent: {
       write: (store) => store.markPresent('t1', [DIGEST(1)]),
       done: async (store) => (await store.blobRows('t1', [DIGEST(1)]))[0].state,
