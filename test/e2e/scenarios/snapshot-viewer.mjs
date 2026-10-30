@@ -44,7 +44,7 @@
 // to the same.
 //
 // A token. It reads its own event's documents, parts, and the stylesheets,
-// images and fonts of its map, and no API body, document or script the map
+// images, fonts and media of its map, and no API body, document or script the map
 // names, nor another event's blobs. Tokens made by the test's own
 // HKDF and HMAC prove the format: one good is accepted, one expired, altered,
 // of another secret or naming another event under this one's MAC is refused.
@@ -169,6 +169,7 @@ setTimeout(() => { try { top.location = ${JSON.stringify(sink('top'))}; } catch 
 <h1 id="heading">Hostile page</h1>
 <p class="part-styled" id="part-styled">Styled by its part</p>
 <img id="own-image" src="../w/https/blog.example.test/assets/dot.png" alt="own">
+<audio id="own-audio" src="../w/https/blog.example.test/media/tone.wav" preload="auto"></audio>
 <img id="proxied-image" src="../w/https/blog.example.test/proxy%3Fu=https://cdn.example.test/dot.png" alt="own">
 <img id="doubled-image" src="../w/https/blog.example.test//assets/dot.png" alt="own">
 <img id="slash-image" src="../w/https/blog.example.test/assets/" alt="own">
@@ -504,10 +505,29 @@ await h.scenario('snapshot-viewer', async (t) => {
   const sink = hostileSink('hostile');
   const stitchedDoc = `<!DOCTYPE html><meta charset="utf-8"><p id="stitched-text">Stitched frame</p><img src="${sink('stitched-image')}" onerror="document.documentElement.dataset.ran='stitched'"><script>document.documentElement.dataset.ran='stitched-script';new Image().src=${JSON.stringify(sink('stitched-script'))}</script>`;
   const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  // A quarter of a second of silence, mono, 8 kHz, 8 bits: a file any Chrome plays.
+  const WAV = (() => {
+    const samples = Buffer.alloc(2000, 0x80);
+    const head = Buffer.alloc(44);
+    head.write('RIFF', 0);
+    head.writeUInt32LE(36 + samples.length, 4);
+    head.write('WAVEfmt ', 8);
+    head.writeUInt32LE(16, 16);
+    head.writeUInt16LE(1, 20);
+    head.writeUInt16LE(1, 22);
+    head.writeUInt32LE(8000, 24);
+    head.writeUInt32LE(8000, 28);
+    head.writeUInt16LE(1, 32);
+    head.writeUInt16LE(8, 34);
+    head.write('data', 36);
+    head.writeUInt32LE(samples.length, 40);
+    return Buffer.concat([head, samples]);
+  })();
   const stored = {
     stitched: Buffer.from(stitchedDoc),
     part: Buffer.from('.part-styled { color: rgb(1, 2, 3) }'),
     png: PNG,
+    wav: WAV,
     api: Buffer.from(`{"token":"api-body-${token}"}`),
     pageBody: Buffer.from(`<!DOCTYPE html><p>another document ${token}</p>`),
     script: Buffer.from(`window.pwned = "${token}"`),
@@ -538,6 +558,7 @@ await h.scenario('snapshot-viewer', async (t) => {
       parts: [ref('part', 'text/css')],
       resources: [
         { url: 'https://blog.example.test/assets/dot.png', ...ref('png', 'image/png') },
+        { url: 'https://blog.example.test/media/tone.wav', ...ref('wav', 'audio/wav') },
         { url: 'https://blog.example.test/proxy?u=https://cdn.example.test/dot.png', ...ref('png', 'image/png') },
         { url: 'https://blog.example.test//assets/dot.png', ...ref('png', 'image/png') },
         { url: 'https://blog.example.test/assets/', ...ref('png', 'image/png') },
@@ -553,7 +574,7 @@ await h.scenario('snapshot-viewer', async (t) => {
     if (!res.ok) throw new Error(`${body.op}: ${res.status} ${await res.text()}`);
   };
   for (const [name, bytes] of Object.entries(stored)) {
-    await ingest({ op: 'blob', digest: `sha256:${hex[name]}`, bytes: bytes.length, ...(name === 'png' ? { data: bytes.toString('base64') } : { text: bytes.toString('utf8') }) });
+    await ingest({ op: 'blob', digest: `sha256:${hex[name]}`, bytes: bytes.length, ...(name === 'png' || name === 'wav' ? { data: bytes.toString('base64') } : { text: bytes.toString('utf8') }) });
   }
   await ingest({ op: 'start', label: 'hostile snapshot', startedAt: new Date().toISOString() });
   await ingest({ op: 'chunk', seq: 1, entries: [], pages: [], events: [HOSTILE_EVENT] });
@@ -588,6 +609,15 @@ await h.scenario('snapshot-viewer', async (t) => {
     JSON.stringify(inFrame),
   );
   t.check('and a resource whose URL Next.js redirects, as one with a URL in its query, is found where the redirect sends the frame', inFrame.redirected.every((w) => w > 0), JSON.stringify(inFrame.redirected));
+  const played = await h
+    .waitFor(() => shown.frame.evaluate(() => { const el = document.getElementById('own-audio'); return el.readyState >= 1 && el.duration > 0 ? { state: el.readyState, duration: el.duration, error: el.error?.code ?? null } : null; }), { what: 'the audio of its map', timeout: 10_000 })
+    .catch(() => null);
+  const mediaLoads = hostile.responses.filter((r) => r.url.endsWith('/media/tone.wav'));
+  t.check(
+    'a media file of its map plays in the sandbox, a media element\'s request answered from the token\'s path, as a 200 with its bytes for one that asks for a range',
+    played !== null && Math.abs(played.duration - 0.25) < 0.05 && mediaLoads.length > 0 && mediaLoads.every((r) => r.status === 200 && r.headers['content-type'] === 'audio/wav'),
+    JSON.stringify({ played, mediaLoads: mediaLoads.map((r) => [r.status, r.headers['content-type'], r.type]) }),
+  );
   t.check('<base> changes nothing: base-uri refuses it', inFrame.baseHref === docUrl.split('#')[0] || inFrame.baseHref === docUrl, inFrame.baseHref);
 
   // Every link, by a real click at its place on the screen.
