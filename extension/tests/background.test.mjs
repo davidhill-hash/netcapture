@@ -4032,6 +4032,33 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
 }
 
 {
+  // The view origin, known as Start comes or learnt as it waits, is left out
+  // of the agent's registration with the server's own origin.
+  const VIEW = 'https://view.example.test:8443';
+  server.features = ['policy', 'events'];
+  server.viewOrigin = VIEW;
+  storage.record = ACTIONS;
+  const excludedAfter = async (features) => {
+    if (features) storage.serverFeatures = features;
+    else delete storage.serverFeatures;
+    await send({ type: 'start', label: 'agent-view-origin', project: 'blog' });
+    const excluded = registered.get('netcapture-page')?.excludeMatches;
+    await stopAndDrain();
+    return excluded;
+  };
+  const known = await excludedAfter({ serverBase: storage.serverBase, features: server.features, maxChunkBytes: null, viewOrigin: VIEW, at: Date.now() });
+  const learnt = await excludedAfter(null);
+  server.viewOrigin = null;
+  delete storage.record;
+  delete storage.serverFeatures;
+  const both = ['https://netcapture.example.test/*', `${VIEW}/*`];
+  check("the agent is registered off the view origin as well as the server's, whether Start knew it or waited to learn it", () => {
+    assert.deepEqual(known, both);
+    assert.deepEqual(learnt, both);
+  });
+}
+
+{
   server.features = ['policy', 'events'];
   storage.record = ACTIONS;
   storage.pageIgnore = ['.account', '#billing'];

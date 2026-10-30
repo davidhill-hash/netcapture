@@ -54,7 +54,8 @@
 // application, the handshake names it, the viewer is served from it with a
 // policy that names it, and a capture records nothing there: a tab showing
 // it is never attached, a frame of it in a recorded page and a request to it
-// are not in the capture. Started with no popup that asked, as nothing has
+// are not in the capture, and with page activity on every site no agent is
+// registered there and nothing done there is recorded. Started with no popup that asked, as nothing has
 // told the extension of the origin yet, Start waits for a slow handshake, so
 // that a tab showing it is never attached; one a handshake names only later
 // is let go, and what was recorded there, token and all, is taken back.
@@ -828,6 +829,30 @@ await h.scenario('snapshot-viewer', async (t) => {
     goneFrom && originUrls.some((url) => url.includes(`${token}-after`)) && !originUrls.some((url) => url.includes('view.example.test')) && !JSON.stringify(originHar).includes(originToken),
     JSON.stringify(originUrls.filter((url) => url.includes('view.example.test')).slice(0, 5)),
   );
+
+  // Page activity on every site: no agent runs there, in real Chrome, whose
+  // match patterns hold two origins with their ports here, and nothing done
+  // there is recorded, where what is done in the other tab is.
+  await ext.chooseRecording({ preset: 'light' });
+  await recorded.bringToFront();
+  await ext.sendMessage({ type: 'start', label: 'view origin agent', project: PROJECT, pages: 'all' });
+  const agentCapture = (await ext.status()).captureId;
+  const scripts = await ext.evaluate(() => chrome.scripting.getRegisteredContentScripts());
+  await viewTab.bringToFront();
+  await viewTab.mouse.click(30, 30);
+  await h.sleep(300);
+  await recorded.bringToFront();
+  await h.sleep(300);
+  await recorded.mouse.click(30, 30);
+  await ext.waitForEvent((e) => e.kind === 'click' && e.tab === recordedId, { server: app, project: PROJECT, what: 'the click in the recorded tab', timeout: 30_000 });
+  await ext.stopCapture();
+  const agentEvents = (await (await fetch(`${app.url}/api/captures/${agentCapture}?project=${PROJECT}&view=events`, { headers: { 'x-netcapture-secret': h.SECRET } })).json()).events;
+  t.check(
+    'the agent is registered off the view origin as well as the server, and nothing done on it is recorded, with page activity on every site',
+    h.canonical(scripts[0]?.excludeMatches ?? []) === h.canonical([`${app.url}/*`, `${viewOrigin}/*`]) && agentEvents.some((e) => e.kind === 'click' && e.tab === recordedId) && !agentEvents.some((e) => e.tab === viewTabId || String(e.url ?? '').includes('view.example.test')),
+    JSON.stringify({ excludes: scripts[0]?.excludeMatches, kinds: agentEvents.map((e) => [e.kind, e.tab]).slice(0, 12) }),
+  );
+  await ext.chooseRecording({ preset: 'network' });
 
   // A Start with no popup that asked, of a server slow to answer: no word on
   // the view origin yet, a tab showing it with a live token in its URL.
