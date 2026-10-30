@@ -146,7 +146,7 @@ project uses [Semantic Versioning](https://semver.org/).
   mark for the project; the client walks the project, and
   `DELETE /api/captures?view=blobs&project=<p>&sweep=<id>` with
   `{"digests": [...], "last": true}` removes up to 1,000 of the blobs it found
-  no capture refers to and says which it removed. Every operation of the
+  no capture refers to and says which are gone. Every operation of the
   project removes the mark, when it begins and, for a chunk with references
   and a blob, again once they are stored, before the chunk is; a removal reads
   the mark immediately before it removes anything, and when the mark is gone

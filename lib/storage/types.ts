@@ -228,10 +228,11 @@ export interface CaptureStore {
    */
   clearSweep(project: string): Promise<void>;
   /**
-   * Removes these blobs of the project, and resolves to the digests of those
-   * it removed. Where a backend has directories, it removes those this left
-   * empty, the project's own once nothing is left in it. Throws StorageBusy
-   * as writeBlob does.
+   * Removes these blobs of the project, and resolves to the digests the
+   * project no longer has: those it removed, or all of them from a backend
+   * that cannot tell whether a digest was stored. Where a backend has
+   * directories, it removes those this left empty, the project's own once
+   * nothing is left in it. Throws StorageBusy as writeBlob does.
    */
   removeBlobs(project: string, digests: string[]): Promise<string[]>;
 

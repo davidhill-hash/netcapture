@@ -900,9 +900,13 @@ in three steps, each a bounded amount of work for the server:
    200 { "ok": true, "removed": ["sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"] }
    ```
 
-   `removed` lists the blobs it removed: a digest the project lacks is not
-   among them. A client adds up what it removed from the `bytes` the walk gave.
-   A removal that failed, as with a `503`, can be sent again as it was.
+   `removed` lists digests of the request that the project no longer has. A
+   server leaves out one the project never had when it can tell, but a store
+   whose delete succeeds either way cannot, and lists it, so `removed` says
+   what is gone, not that this request took it away; `have` says what a project
+   has. A client that named what its walk found adds up what it removed from
+   the `bytes` the walk gave. A removal that failed, as with a `503`, can be
+   sent again as it was.
 
 - `project` is required: a sweep without one, or with one that is not a
   valid name, is `400`. There is no default project. So is a removal with a

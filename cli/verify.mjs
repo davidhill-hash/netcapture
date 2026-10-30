@@ -1403,8 +1403,11 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     ok('a removal of more than 1,000 digests is 400', tooMany.status === 400, tooMany.status);
     const [malformed] = await removal(id, ['sha256:zzzz']);
     ok('a removal of a malformed digest is 400', malformed.status === 400, malformed.status);
-    const [absent, absentBody] = await removal(id, [sha(`zzzz-verify ${RUN} never uploaded`)]);
-    ok('a removal of a blob the project lacks says it removed none', absent.status === 200 && sameJson(absentBody.removed, []), `${absent.status} ${JSON.stringify(absentBody).slice(0, 200)}`);
+    // `removed` says a digest is no longer stored, and a store whose delete
+    // succeeds either way cannot tell whether it ever was, so it may list this one.
+    const ghost = sha(`zzzz-verify ${RUN} never uploaded`);
+    const [absent, absentBody] = await removal(id, [ghost]);
+    ok('a removal of a blob the project lacks removes nothing else', absent.status === 200 && Array.isArray(absentBody.removed) && absentBody.removed.every((digest) => digest === ghost), `${absent.status} ${JSON.stringify(absentBody).slice(0, 200)}`);
     const [removed, removedBody] = await removal(id, [DROP_DIGEST], true);
     const afterRemoval = await missingIn([KEEP_DIGEST, DROP_DIGEST]);
     ok(

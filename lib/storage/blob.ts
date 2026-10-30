@@ -394,10 +394,11 @@ export const blobStore: CaptureStore = {
     await remove(sweepKey(project));
   },
 
-  // del() of an object that is not stored succeeds, so the blobs removed
-  // are those asked for. A delete is not billed. A cached read of a blob
-  // removed can still be served for a short time (docs/protocol.md,
-  // view=blob).
+  // del() of an object that is not stored succeeds and says nothing of it,
+  // and a head() of each digest would be a thousand reads a removal, so
+  // this answers every digest as no longer stored, which it is
+  // (docs/protocol.md, the sweep). A delete is not billed. A cached read of
+  // a blob removed can still be served for a short time (view=blob).
   async removeBlobs(project, digests) {
     const keys = digests.map((digest) => blobKey(project, digest));
     for (let i = 0; i < keys.length; i += DELETE_BATCH) {

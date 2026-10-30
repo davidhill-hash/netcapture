@@ -721,6 +721,21 @@ try {
       ],
     ],
     [
+      // As Vercel Blob storage answers: a delete there succeeds whether the
+      // object was stored or not, so a server on it cannot tell the two
+      // apart, and lists every digest it was asked to remove.
+      'a server whose removal lists every digest it was named, stored or not',
+      {
+        answer: async (method, url, raw, headers) => {
+          if (method !== 'DELETE' || url.searchParams.get('view') !== 'blobs' || !url.searchParams.has('sweep')) return null;
+          const res = await fetch(`${reference.base}${url.pathname}${url.search}`, { method: 'DELETE', headers: { 'x-netcapture-secret': headers['x-netcapture-secret'] ?? '' }, body: raw });
+          // A refusal is answered again by the server, with its own headers.
+          return res.ok ? [200, { ...(await res.json()), removed: JSON.parse(raw.toString()).digests }] : null;
+        },
+      },
+      [],
+    ],
+    [
       // As one that takes the walk of a sweep for any walk.
       'a server that does not answer a page of a stopped sweep with 409',
       {
@@ -751,7 +766,7 @@ try {
       },
       [
         '  FAIL a write to the project stops a sweep, whose removal is 409 with Retry-After and removes nothing',
-        '  FAIL a removal of a blob the project lacks says it removed none',
+        '  FAIL a removal of a blob the project lacks removes nothing else',
         '  FAIL a removal removes the blobs it names and no other, and says which',
       ],
     ],
