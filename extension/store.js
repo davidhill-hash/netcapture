@@ -24,7 +24,8 @@
 // payload is written once, apart from its record, which changes without it
 // (see "Blobs" below).
 //
-// A write that IndexedDB fails, whole, is tried again (see retried()).
+// A write of the queue that IndexedDB fails, whole, is tried again (see
+// retried()).
 //
 // Version 4 of the database. Version 1 (releases 1.0.0 and 1.0.1) held the
 // entries of one capture, unlabelled, and that capture's seq in `meta`.
@@ -887,9 +888,16 @@ export async function getMeta(key, fallback = null) {
   return value === undefined ? fallback : value;
 }
 
-export const setMeta = retried(async function setMeta(key, value) {
+/**
+ * Not retried(), as the writes above are: `value`, the recorder state, is a
+ * snapshot, and its writes are not serialised, so one tried again could land
+ * over a newer one, as `recording: true` over Stop's own write, and the next
+ * worker would resume a capture the person stopped. The next write of the
+ * state writes all of it.
+ */
+export async function setMeta(key, value) {
   const db = await openDb();
   const { t, done } = tx(db, ['meta'], 'readwrite');
   t.objectStore('meta').put(value, key);
   await done;
-});
+}

@@ -480,6 +480,31 @@ const referring = (n, response, post = null) => ({
 }
 
 {
+  // The recorder state is a snapshot of the whole state, and its writes are
+  // not serialised: the one a timer starts can fail just as Stop writes the
+  // state that ends the capture. Tried again, it would land over Stop's,
+  // and the next worker would resume a capture the person stopped.
+  const { idb, store } = await fresh();
+  let reached;
+  const failed = new Promise((resolve) => (reached = resolve));
+  idb.abort((ops) => {
+    if (!ops.some(([name, , , value]) => name === 'meta' && value.recording)) return false;
+    reached();
+    return true;
+  });
+  const older = store.setMeta('state', { recording: true }).then(() => null, (err) => err);
+  await failed;
+  await store.setMeta('state', { recording: false });
+  const failure = await older;
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const state = await store.getMeta('state');
+  check('a state write that fails is not tried again: it would land over a newer state', () => {
+    assert.equal(failure?.name, 'DataError');
+    assert.deepEqual(state, { recording: false });
+  });
+}
+
+{
   // Another capture's blobs are not touched by a discard.
   const { store } = await fresh();
   for (const id of ['d1', 'd2']) await store.putCapture(store.newCapture({ captureId: id, project: 'blog', settings: {}, uploadEnabled: true }));
