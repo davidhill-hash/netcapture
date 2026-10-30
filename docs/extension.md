@@ -1495,6 +1495,7 @@ A value with a lone surrogate, as a field cut inside an emoji by its
 `maxlength` or by the page's script holds, is looked for in each of these
 forms as it is and with U+FFFD in its place, as a form, `fetch`,
 `XMLHttpRequest`, `TextEncoder` and a URL send it (`%EF%BF%BD` in a URL).
+Outlines, titles and snapshots look for it both ways too.
 
 The page sends a value after its agent sent it, but the debugger can report
 the request, the frame or the navigation that carries it before the agent's
