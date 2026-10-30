@@ -54,7 +54,10 @@
 // application, the handshake names it, the viewer is served from it with a
 // policy that names it, and a capture records nothing there: a tab showing
 // it is never attached, a frame of it in a recorded page and a request to it
-// are not in the capture.
+// are not in the capture. Started with no popup that asked, as nothing has
+// told the extension of the origin yet, Start waits for a slow handshake, so
+// that a tab showing it is never attached; one a handshake names only later
+// is let go, and what was recorded there, token and all, is taken back.
 //
 // Blobs turned off. A server that stopped listing them, with captures that
 // have screenshots: an event's panel says so and asks for no blob, as such a
@@ -62,6 +65,7 @@
 
 import { createHash, createHmac, hkdfSync } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { createServer, request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import * as h from '../lib/index.mjs';
 
@@ -82,6 +86,31 @@ const viewPolicy = (origin, token) => {
   const own = `${origin}/view/${token}/`;
   return `sandbox; default-src 'none'; img-src ${own} data:; style-src ${own} 'unsafe-inline'; font-src ${own} data:; media-src ${own}; frame-src ${own}; form-action 'none'; base-uri 'none'`;
 };
+
+/** A proxy of the server at `target`, on 127.0.0.1, that answers its handshake `ms` late, as a cold function does: { url, stop }. */
+async function slowHandshake(target, ms) {
+  const server = createServer((req, res) => {
+    const forward = () => {
+      const upstream = httpRequest(new URL(req.url, target), { method: req.method, headers: req.headers }, (answer) => {
+        res.writeHead(answer.statusCode, answer.headers);
+        answer.pipe(res);
+      });
+      upstream.on('error', () => res.destroy());
+      req.pipe(upstream);
+    };
+    if (req.method === 'GET' && req.url.startsWith('/api/ingest')) setTimeout(forward, ms);
+    else forward();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    stop: () =>
+      new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      }),
+  };
+}
 
 /**
  * Links a browser reads as links, each after what can keep a scan of the
@@ -799,6 +828,44 @@ await h.scenario('snapshot-viewer', async (t) => {
     goneFrom && originUrls.some((url) => url.includes(`${token}-after`)) && !originUrls.some((url) => url.includes('view.example.test')) && !JSON.stringify(originHar).includes(originToken),
     JSON.stringify(originUrls.filter((url) => url.includes('view.example.test')).slice(0, 5)),
   );
+
+  // A Start with no popup that asked, of a server slow to answer: no word on
+  // the view origin yet, a tab showing it with a live token in its URL.
+  await going.close();
+  await viewTab.close();
+  const slow = await slowHandshake(app.url, 1500);
+  await ext.setSettings({ serverBase: slow.url, ingestSecret: h.SECRET, project: PROJECT, scope: 'all-tabs' });
+  await ext.evaluate(() => chrome.storage.local.remove('serverFeatures'));
+  const heldTab = await h.openPage(browser, docOnOrigin);
+  const heldTabId = await ext.tabIdOf(heldTab);
+  await ext.evaluate(() => void (globalThis.__attaches.length = 0));
+  const heldCapture = (await ext.startCapture({ label: 'no word yet', project: PROJECT, via: 'message' })).state.captureId;
+  await ext.waitForAttached([recordedId]);
+  await ext.stopCapture({ via: 'message' });
+  const heldAttaches = await ext.evaluate(() => [...globalThis.__attaches]);
+  const heldHar = await h.cliGetHar(heldCapture, { url: app.url, project: PROJECT });
+  t.check(
+    'Start waits for a slow handshake when it has no word on the view origin, so that a tab showing it is never attached, and nothing of it is in the capture',
+    !heldAttaches.includes(heldTabId) && heldAttaches.includes(recordedId) && !JSON.stringify(heldHar).includes(originToken),
+    JSON.stringify({ heldAttaches, heldTabId, entries: heldHar.log.entries.length, pages: heldHar.log.pages.length }),
+  );
+
+  // An origin added after the last word from the server: the tab is attached,
+  // and let go, and what was recorded of it taken back.
+  await ext.setSettings({ serverFeatures: { serverBase: slow.url, features: ['policy', 'events', 'blobs'], maxChunkBytes: null, viewOrigin: null, at: Date.now() } });
+  await ext.evaluate(() => void (globalThis.__attaches.length = 0));
+  const lateCapture = (await ext.startCapture({ label: 'word out of date', project: PROJECT, via: 'message' })).state.captureId;
+  const lateGone = await h.waitFor(async () => !(await ext.attachedTabs()).some((tab) => tab.tabId === heldTabId), { what: 'the tab let go once the handshake named the origin' }).then(() => true, () => false);
+  await ext.stopCapture({ via: 'message' });
+  const lateAttaches = await ext.evaluate(() => [...globalThis.__attaches]);
+  const lateHar = await h.cliGetHar(lateCapture, { url: app.url, project: PROJECT });
+  t.check(
+    'a view origin the last word did not name is let go of when a handshake names it, and what was recorded there is taken back, its token with it',
+    lateAttaches.includes(heldTabId) && lateGone && !JSON.stringify(lateHar).includes(originToken) && !lateHar.log.entries.some((e) => e.request.url.includes('view.example.test')) && !lateHar.log.pages.some((p) => String(p.title).includes('view.example.test')),
+    JSON.stringify({ lateAttaches, lateGone, pages: lateHar.log.pages.map((p) => p.title) }),
+  );
+  await heldTab.close();
+  await slow.stop();
   await app.stop();
 
   // --- blobs turned off ----------------------------------------------------------------------

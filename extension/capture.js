@@ -988,6 +988,8 @@ export class Capture {
      * (addServerOrigin()). See onServer().
      */
     this.serverOrigins = new Set(this.serverOrigin ? [this.serverOrigin] : []);
+    /** The origin each page of the capture opened on, by its id, for what a late addServerOrigin() takes back (pagesOnServer()). */
+    this.pageOrigins = new Map();
   }
 
   /**
@@ -1011,13 +1013,25 @@ export class Capture {
   /**
    * Record nothing on `origin` either, an http(s) origin of netcapture's own,
    * such as the one its server serves its snapshot viewer from. True when it
-   * is new, so that the caller lets go of what it holds there; false for one
-   * known, or for anything that is not an origin as `scheme://host[:port]`.
+   * is new, so that the caller lets go of what it holds there and takes back
+   * what was queued from it; false for one known, or for anything that is not
+   * an origin as `scheme://host[:port]`. What is under way there when it is
+   * added is emitted no more.
    */
   addServerOrigin(origin) {
     if (typeof origin !== 'string' || !/^https?:\/\//.test(origin) || originOf(origin) !== origin || this.serverOrigins.has(origin)) return false;
     this.serverOrigins.add(origin);
     return true;
+  }
+
+  /** The ids of the capture's pages that opened on one of the origins of onServer(), as one added late can have. */
+  pagesOnServer() {
+    return new Set([...this.pageOrigins].filter(([, origin]) => this.serverOrigins.has(origin)).map(([id]) => id));
+  }
+
+  /** Hand a page on to be queued, unless what it opened on is onServer() by now (addServerOrigin()). */
+  filePage(page) {
+    if (!this.onServer(this.pageUrls.get(page))) this.onPage({ ...page });
   }
 
   key(source, requestId) {
@@ -1357,6 +1371,7 @@ export class Capture {
     };
     this.pages.set(source.tabId, page);
     this.pageUrls.set(page, frame.url || 'about:blank');
+    this.pageOrigins.set(page.id, originOf(frame.url));
     if (document) document.pageref = page.id;
     // The URL may carry a value a page agent sent before the navigation:
     // the page is recorded once the agents have handed them over (see
@@ -1368,7 +1383,7 @@ export class Capture {
     // A page restored from the back/forward cache fires no DOMContentLoaded:
     // its document, title included, is there already.
     if (params.type === 'BackForwardCacheRestore') await this.readTitle(source.tabId, page);
-    this.onPage({ ...page });
+    this.filePage(page);
   }
 
   /**
@@ -1401,7 +1416,8 @@ export class Capture {
     };
     this.pages.set(tabId, page);
     this.pageUrls.set(page, url);
-    this.onPage({ ...page });
+    this.pageOrigins.set(page.id, originOf(url));
+    this.filePage(page);
     return page;
   }
 
@@ -1420,7 +1436,7 @@ export class Capture {
     // The document's head has been read by DOMContentLoaded, its title with it.
     if (method === 'Page.domContentEventFired') await this.readTitle(source.tabId, page);
     // Re-emitted under the same id, once it has its title. The server keeps the last version.
-    if (page.title != null) this.onPage({ ...page });
+    if (page.title != null) this.filePage(page);
   }
 
   /** What chrome.tabs.get says of a tab, or null when it fails or does not answer within tabReadMs. */
@@ -1911,6 +1927,7 @@ export class Capture {
 
   /** Emit segment number `segment` of a channel, the frames of `seg`, which lasted from `from` to `end`. */
   emitSegment(channel, seg, { segment, from, end, error }) {
+    if (this.onServer(channel.url)) return;
     const time = end != null && from != null ? (end - from) * 1000 : 0;
     const url = channel.maskedUrl ?? channel.url;
     // Frames were stamped on the monotonic clock. Move them to seconds since
@@ -2310,6 +2327,7 @@ export class Capture {
     const synced = this.agentsSynced();
     return this.channelOut(socket, async () => {
       if (synced) await synced;
+      if (this.onServer(socket.url)) return;
       this.maskAndLink(entry, { frames: false });
       socket.maskedUrl = entry.request.url;
       socket.urlMasked = (entry._masked ?? []).filter((item) => item.at.startsWith('url'));
@@ -2653,13 +2671,17 @@ export class Capture {
     // method override), and what value links compare, is what was sent.
     this.maskAndLink(entry);
 
-    this.stats.entries += 1;
-    this.stats.bytes += record.encodedLength || 0;
+    // One under way when its origin was added (addServerOrigin()) is not kept.
+    const kept = !this.onServer(record.url);
+    if (kept) {
+      this.stats.entries += 1;
+      this.stats.bytes += record.encodedLength || 0;
+    }
     // The body's bytes are free once its entry is stored, or failed to be,
     // and the hop is filed.
     this.at(record, 'storing');
     this.filing.add(record);
-    const stored = this.onEntry(entry);
+    const stored = kept ? this.onEntry(entry) : null;
     const { permit } = record;
     record.permit = null;
     const filed = () => {

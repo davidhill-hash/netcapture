@@ -450,6 +450,42 @@ async function readPinned(db, captureId, pin) {
 }
 
 /**
+ * Take out of a capture's queue what `picks`, { entry, page, event }, each a
+ * function of a value, chooses, its blobs used by it no more. A batch pinned
+ * with one of them is picked again (see readPinned()). Resolves to how many
+ * entries went.
+ */
+export async function dropQueued(captureId, picks) {
+  const db = await openDb();
+  const { t, done } = tx(db, [...Object.keys(QUEUES), 'blobs'], 'readwrite');
+  const dropped = { entries: [], pages: [], events: [] };
+  for (const [name, field] of Object.entries(QUEUES)) {
+    const pick = picks[field];
+    const queue = t.objectStore(name);
+    await new Promise((resolve, reject) => {
+      const cursorReq = queue.index('captureId').openCursor(IDBKeyRange.only(captureId));
+      cursorReq.onerror = () => reject(cursorReq.error);
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (!cursor) return resolve();
+        if (pick(cursor.value[field])) {
+          dropped[name].push(cursor.value[field]);
+          queue.delete(cursor.primaryKey);
+        }
+        cursor.continue();
+      };
+    });
+  }
+  let grown = 0;
+  const blobStore = t.objectStore('blobs');
+  for (const entry of dropped.entries) grown += await countUses(blobStore, captureId, null, refsOf(entry));
+  for (const event of dropped.events) grown += await countUses(blobStore, captureId, null, eventRefsOf(event));
+  await done;
+  if (blobBytesKnown !== null) blobBytesKnown += grown;
+  return dropped.entries.length;
+}
+
+/**
  * Let go of a capture's pinned batch, after the server refused the whole of
  * it as too large: it stored nothing for the seq, so the next pinBatch()
  * picks again under the same seq, a smaller batch, or one led by the entry

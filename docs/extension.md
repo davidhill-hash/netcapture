@@ -417,8 +417,11 @@ Whatever the settings say:
   handshake names as `viewOrigin`: its pages are what earlier captures
   recorded. The extension keeps what the last handshake said, which the popup
   asks for as it opens, so that the origin is known before Start attaches
-  anything; one named for the first time by a later handshake is added then,
-  and a tab showing it is let go.
+  anything; with no word from the server in the last 10 minutes, Start waits
+  for its handshake first, for 3 seconds at most. One named for the first time
+  by a later handshake is added then: a tab showing it is let go, a request
+  under way there is not kept, and what was queued from it is taken back,
+  before anything is uploaded when that handshake is the capture's first.
 - **The extension's own requests.** Uploads, the capabilities handshake and
   the project list go to the server's origin, from the extension's service
   worker, which is never attached.

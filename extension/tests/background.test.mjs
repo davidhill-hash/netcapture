@@ -2626,6 +2626,119 @@ const entry = (path) => ({
   check('and a handshake that names none clears what was kept', () => assert.equal(storage.serverFeatures.viewOrigin, null));
 }
 
+// A Start the server has not said where it shows snapshots to, by a message,
+// with no popup that asked: a tab showing the view origin, with a token in
+// its URL, is not attached, as the answer is waited for.
+{
+  const VIEW = 'https://view.example.test';
+  const VIEW_PAGE = `${VIEW}/view/live-token/s/abc`;
+  server.viewOrigin = VIEW;
+  server.delay = 150;
+  for (const [name, features] of [
+    ['no word from this server', null],
+    ['an old word from it', { serverBase: storage.serverBase, features: [], maxChunkBytes: null, viewOrigin: null, at: Date.now() - 11 * 60_000 }],
+    ["only another server's word", { serverBase: 'https://other.example.test', features: [], maxChunkBytes: null, viewOrigin: null, at: Date.now() }],
+  ]) {
+    if (features) storage.serverFeatures = features;
+    else delete storage.serverFeatures;
+    tabs.push({ id: 41, url: VIEW_PAGE });
+    const calls = attached.length;
+    const capture = await send({ type: 'start', label: 'held', project: 'acme-shop' });
+    const atStart = attached.slice(calls);
+    await stopAndDrain();
+    tabs.splice(tabs.findIndex((t) => t.id === 41), 1);
+    const sent = JSON.stringify(chunks(capture.captureId));
+    check(`with ${name}, a new capture waits for the server's answer, and a tab on the view origin is never attached`, () => {
+      assert.ok(!atStart.includes(41), JSON.stringify(atStart));
+      assert.ok(atStart.includes(7), JSON.stringify(atStart));
+      assert.ok(!sent.includes('live-token'));
+    });
+  }
+  server.delay = 0;
+  // Bounded: a server that does not answer holds nothing up for long.
+  delete storage.serverFeatures;
+  const calls = attached.length;
+  server.stalls = (init) => (init.method || 'GET') === 'GET';
+  const askedAt = Date.now();
+  const silent = send({ type: 'start', label: 'silent', project: 'acme-shop' });
+  await until(() => attached.slice(calls).includes(7), 'the tab attached in spite of the silence', 15_000);
+  const waited = Date.now() - askedAt;
+  server.stalls = false;
+  answer();
+  await silent;
+  await stopAndDrain();
+  check('a server that does not answer holds a Start for seconds, not for as long as it stays silent', () => assert.ok(waited >= 2_500, `${waited} ms`));
+  // With a word from it that is current, nothing waits.
+  storage.serverFeatures = { serverBase: storage.serverBase, features: [], maxChunkBytes: null, viewOrigin: null, at: Date.now() };
+  const callsCurrent = attached.length;
+  server.viewOrigin = null;
+  server.stalls = (init) => (init.method || 'GET') === 'GET';
+  const current = send({ type: 'start', label: 'current', project: 'acme-shop' });
+  await until(() => attached.slice(callsCurrent).includes(7), 'the tab attached without waiting', 1_500);
+  server.stalls = false;
+  answer();
+  await current;
+  await stopAndDrain();
+  check('and with a current word from it, Start attaches as it always did, without waiting', () => assert.ok(attached.slice(callsCurrent).includes(7)));
+}
+
+// A view origin that only comes with a handshake after the tab was attached,
+// as when an operator added it within the minutes a word from the server
+// holds: what was recorded there goes, a request under way among it, and with
+// it the token its URL holds.
+{
+  const VIEW = 'https://view.example.test';
+  const VIEW_PAGE = `${VIEW}/view/live-token/s/abc`;
+  storage.serverFeatures = { serverBase: storage.serverBase, features: ['policy', 'events'], maxChunkBytes: null, viewOrigin: null, at: Date.now() };
+  server.features = ['policy', 'events'];
+  server.viewOrigin = VIEW;
+  server.delay = 0;
+  server.stalls = (init) => (init.method || 'GET') === 'GET';
+  tabs.push({ id: 41, url: VIEW_PAGE, title: 'A snapshot' });
+  const started = send({ type: 'start', label: 'late-origin', project: 'acme-shop' });
+  await until(() => held.has(41), 'the tab attached before the answer');
+  bodies.lateDone = '{"view":1}';
+  bodies.lateKept = '{"ok":true}';
+  const request = (id, tabId, url) => {
+    listeners.debuggerEvent({ tabId }, 'Network.requestWillBeSent', { requestId: id, loaderId: 'L1', wallTime: 1_756_000_000, timestamp: 1000, type: 'Fetch', request: { url, method: 'GET', headers: {} } });
+    listeners.debuggerEvent({ tabId }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+  };
+  request('lateDone', 41, `${VIEW}/view/live-token/b/done`);
+  listeners.debuggerEvent({ tabId: 41 }, 'Network.loadingFinished', { requestId: 'lateDone', timestamp: 1000.1 });
+  const lateCapture = (await send({ type: 'status' })).captureId;
+  const queuedBefore = Date.now() + 5_000;
+  while (!(await store.counts(lateCapture)).entries && Date.now() < queuedBefore) await new Promise((resolve) => setTimeout(resolve, 1));
+  const queuedThere = await store.counts(lateCapture);
+  // Under way as the answer comes, and let go with the tab, a frame of it in a recorded page.
+  request('lateFrame', 7, `${VIEW}/view/live-token/b/under-way`);
+  server.stalls = false;
+  answer();
+  const capture = await started;
+  await until(() => !held.has(41), 'the tab let go once the origin was learnt');
+  bodies.lateFrame = '{"view":2}';
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'lateFrame', timestamp: 1000.2 });
+  request('lateKept', 7, 'https://example.com/api/kept');
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'lateKept', timestamp: 1000.3 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const stopped = await stopAndDrain();
+  tabs.splice(tabs.findIndex((t) => t.id === 41), 1);
+  server.viewOrigin = null;
+  server.features = null;
+  const sent = chunks(capture.captureId);
+  const urls = sent.flatMap((c) => c.entries).map((e) => e.request.url);
+  const finish = server.posts.find((p) => p.op === 'finish' && p.captureId === capture.captureId);
+  check('what was recorded on a view origin learnt late is taken back before anything is uploaded, entries, pages and all, its token with it', () => {
+    assert.ok(urls.includes('https://example.com/api/kept'), JSON.stringify(urls));
+    assert.ok(!urls.some((url) => url.startsWith(VIEW)), JSON.stringify(urls));
+    assert.ok(!JSON.stringify(sent).includes('live-token') && !JSON.stringify(sent).includes('A snapshot'), JSON.stringify(sent).slice(0, 400));
+    assert.equal(finish.entries, urls.length);
+  });
+  check('it had been queued, and the capture went on as it was, its tab let go', () => {
+    assert.ok(queuedThere.entries > 0 && queuedThere.pages > 0, JSON.stringify(queuedThere));
+    assert.deepEqual(stopped.attachErrors, []);
+  });
+}
+
 // --- one tab attached by two tab events at once -----------------------------
 {
   // A tab opened from a link: Chrome reports it created, then loading, before

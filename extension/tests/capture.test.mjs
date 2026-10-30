@@ -2132,6 +2132,42 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
 }
 
 {
+  // An origin learnt once the capture has been recording: a request under
+  // way there, a socket and a page's later timing are not handed on, and the
+  // caller can tell which pages it opened.
+  const VIEW = 'https://view.example.test';
+  const { capture, entries, pages } = makeCapture({ serverBase: 'https://captures.example.test' }, { L1: '<p>a snapshot</p>', L2: '{"a":1}', L3: '{"b":2}' });
+  const document = `${VIEW}/view/token/s/abc`;
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', { requestId: 'L1', loaderId: 'L1', frameId: 'F1', documentURL: document, wallTime: 1_756_000_900, timestamp: 9100, type: 'Document', request: { url: document, method: 'GET', headers: {} } });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'L1', url: document } });
+  const opened = pages.length;
+  await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: 'L1', response: { status: 200, mimeType: 'text/html', headers: {} } });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', { requestId: 'L2', frameId: 'F1', documentURL: document, wallTime: 1_756_000_900, timestamp: 9100, type: 'Fetch', request: { url: `${VIEW}/view/token/b/x`, method: 'GET', headers: {} } });
+  await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: 'L2', response: { status: 200, mimeType: 'application/json', headers: {} } });
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'L4', url: 'wss://view.example.test/socket' });
+  const statsBefore = { ...capture.stats };
+  const added = capture.addServerOrigin(VIEW);
+  const onServer = [...capture.pagesOnServer()];
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'L1', timestamp: 9100.1 });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'L2', timestamp: 9100.1 });
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'L4', timestamp: 9101 });
+  await capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 9102 });
+  const pagesAfter = pages.length;
+  await capture.drain();
+  check('a request or a socket under way on an origin added meanwhile is not kept, nor counted, and its body goes back to the budget', () => {
+    assert.equal(added, true);
+    assert.deepEqual(entries.map((e) => e.request.url), []);
+    assert.equal(capture.stats.entries, statsBefore.entries);
+    assert.equal(capture.filing.size, 0);
+  });
+  check('a page opened there says which it was, and files nothing more', () => {
+    assert.equal(onServer.length, 1);
+    assert.equal(pages.at(-1)?.id, onServer[0]);
+    assert.equal(pagesAfter, opened);
+  });
+}
+
+{
   // No server configured: nothing is taken for one.
   const { capture, entries } = makeCapture({ serverBase: '' });
   await xhr(capture, { id: '920.1', url: 'https://captures.example.test/api/captures' });

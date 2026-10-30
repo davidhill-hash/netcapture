@@ -41,6 +41,12 @@ const REATTACH_DELAY_MS = 500;
 /** How long Start waits for the tabs to be attached before it goes on without the slow ones. See start(). */
 const ATTACH_WAIT_MS = 5_000;
 /**
+ * How long a Start with no current word from its server on where it shows
+ * snapshots waits for the server's answer before it attaches anything. See
+ * start().
+ */
+const VIEW_ORIGIN_WAIT_MS = 3_000;
+/**
  * How the drain is paced. `runMs` is how long one run goes on starting
  * uploads: each request keeps its own time limit (see upload.js), and the
  * next alarm goes on where it stopped. See drain(). Exported for the tests.
@@ -1338,9 +1344,13 @@ async function start({ label, project = null, windowId = null, resume = null, st
   // Where this server shows snapshots from, by its last handshake that
   // answered, which the popup asks for as it opens, and read before anything
   // is attached: nothing is recorded there either (see Capture.onServer). A
-  // handshake that names a new one adds it (see viewOriginLearnt()).
+  // handshake that names a new one adds it (see viewOriginLearnt()). With no
+  // word from it, or an old one, a new capture attaches nothing until the
+  // server has answered, for VIEW_ORIGIN_WAIT_MS at most.
   const { serverFeatures } = await chrome.storage.local.get({ serverFeatures: null });
-  const knownViewOrigin = serverFeatures?.serverBase === config.serverBase ? serverFeatures.viewOrigin : null;
+  const lastWord = serverFeatures?.serverBase === config.serverBase ? serverFeatures : null;
+  const knownViewOrigin = lastWord?.viewOrigin ?? null;
+  const askFirst = !resume && !(lastWord && Date.now() - lastWord.at < FEATURES_KEPT_MS);
   // Page activity, as the policy pins it, or will: a resumed capture records
   // what its policy says, and one given no policy records none. Until the
   // server answers, what it offers is unknown, which leaves snapshots and
@@ -1745,12 +1755,15 @@ async function start({ label, project = null, windowId = null, resume = null, st
   );
 
   // Ask what the server accepts and offers, and pin the policy once it has
-  // answered, or failed to. Asked now, while the tabs are attached, rather
-  // than before: nothing recorded yet depends on the answer, and a server
-  // slow to answer would hold up recording for as long. Uploads wait for it
-  // (see uploadQueued()), so the first chunk is not held to the conservative
-  // default limit, and the start carries the policy to a server that keeps
-  // it. A resumed capture keeps the policy it pinned, or has it pinned now
+  // answered, or failed to. Asked now, as the tabs are attached, rather than
+  // waited for: a server slow to answer would hold up recording for as long.
+  // What is recorded depends on the answer only for the origin it shows
+  // snapshots from, which is waited for a moment when it is not known (see
+  // askFirst above), and taken back when it is learnt later (see
+  // viewOriginLearnt()). Uploads wait for it (see uploadQueued()), so the
+  // first chunk is not held to the conservative default limit, and the start
+  // carries the policy to a server that keeps it, and goes after what is
+  // taken back. A resumed capture keeps the policy it pinned, or has it pinned now
   // when its start has not gone yet (see pinsPolicy above), and one whose
   // start went without one, begun by an earlier version, is given none: part
   // of it may have been recorded with settings that version did not keep.
@@ -1791,6 +1804,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
   await syncKeepalive();
   // Registered before the tabs are attached, which then get it injected; a
   // resumed capture registers it again, as an extension reload drops it.
+  if (askFirst) await unlessStopped(stopSignal, () => waitAtMost(VIEW_ORIGIN_WAIT_MS, handshake(ctx)));
   if (run.agents) await registerAgent(run);
   // A tab whose page does not answer is attached when it does, and is not
   // waited for: Start, and the Stop or Push now queued behind it, would
@@ -2465,17 +2479,39 @@ function rememberFeatures(serverBase, { features, maxChunkBytes = null, viewOrig
  * Record nothing on `origin` from now on, when a handshake of the live
  * capture's server names it as where its snapshot viewer is served from and
  * the capture did not know it: tabs showing it now are let go, as a tab that
- * goes there is (see attachTab()), and a frame of it in a recorded page has
- * nothing kept (see Capture.onServer). The agent's registration stays as it
- * is: no agent is armed there, and the next Start excludes it.
+ * goes there is (see attachTab()), a frame of it in a recorded page has
+ * nothing kept (see Capture.onServer), and what was queued there meanwhile,
+ * a token in its URLs among it, goes (see takeBackServerPages()). The agent's
+ * registration stays as it is: no agent is armed there, and the next Start
+ * excludes it.
  */
 function viewOriginLearnt(serverBase, origin) {
   const run = live;
   if (!origin || !run?.capture || run.config.serverBase !== serverBase || !run.capture.addServerOrigin(origin)) return;
+  takeBackServerPages(run);
   chrome.tabs
     .query({})
     .then((tabs) => Promise.all(tabs.filter((tab) => tab.id != null && run.capture.onServer(tab.pendingUrl || tab.url)).map((tab) => letGo(run, tab.id))))
     .catch((err) => console.warn('[har] view origin', String(err)));
+}
+
+/**
+ * Take out of a capture's queue what was recorded on the origins it records
+ * nothing on, one of which it has just learnt: entries, pages and events, by
+ * their URLs and the pages they were filed under. After the writes under way.
+ * The first handshake comes before the first upload, so this is all there is.
+ */
+function takeBackServerPages(run) {
+  const pages = run.capture.pagesOnServer();
+  return queueWrite(run, async () => {
+    const entries = await store.dropQueued(run.captureId, {
+      entry: (entry) => pages.has(entry.pageref) || run.capture.onServer(entry.request?.url),
+      page: (page) => pages.has(page.id),
+      event: (event) => pages.has(event.page) || run.capture.onServer(event.url),
+    });
+    run.capture.stats.entries -= entries;
+    await writeState({ entries: run.capture.stats.entries }, { captureId: run.captureId });
+  });
 }
 
 /**

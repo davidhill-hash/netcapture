@@ -110,6 +110,32 @@ async function fresh(seed = null) {
   });
 }
 
+// --- what a capture takes back ------------------------------------------------
+{
+  const { store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 'p', project: 'acme-shop', settings: {}, uploadEnabled: true }));
+  await store.putCapture(store.newCapture({ captureId: 'q', project: 'acme-shop', settings: {}, uploadEnabled: true }));
+  for (const n of [1, 2, 3]) await store.appendEntry('p', entry(n));
+  await store.appendEntry('q', entry(2));
+  await store.appendPage('p', page(1));
+  await store.appendPage('p', page(2));
+  await store.appendEvent('p', { id: 'e1', kind: 'click', url: 'https://example.com/1' });
+  await store.appendEvent('p', { id: 'e2', kind: 'click', url: 'https://example.com/2' });
+  const pinned = await store.pinBatch('p', { maxEntries: 150, maxBytes: 1_000_000, events: true });
+  const went = await store.dropQueued('p', { entry: (e) => e.request.url.endsWith('/2'), page: (p) => p.id === page(2).id, event: (e) => e.id === 'e2' });
+  const left = await store.counts('p');
+  const other = await store.counts('q');
+  const again = await store.pinBatch('p', { maxEntries: 150, maxBytes: 1_000_000, events: true });
+  check('what is taken back leaves the queue of its capture alone, and a batch pinned with it is picked again under its seq, without it', () => {
+    assert.equal(went, 1);
+    assert.deepEqual([left.entries, left.pages, left.events], [2, 1, 1]);
+    assert.equal(other.entries, 1);
+    assert.equal(again.seq, pinned.seq);
+    assert.deepEqual(again.entries.map((e) => e.request.url.split('/').pop()), ['1', '3']);
+    assert.deepEqual([again.pages.length, again.events.map((e) => e.id)], [1, ['e1']]);
+  });
+}
+
 // --- the chunk a seq carries is pinned ---------------------------------------
 {
   const { store } = await fresh();
@@ -287,6 +313,18 @@ const referring = (n, response, post = null) => ({
   request: { method: post ? 'POST' : 'GET', url: `https://example.com/${n}`, ...(post ? { postData: { mimeType: 'application/json', _blob: { digest: DIGEST(post), bytes: 1 } } } : {}) },
   response: { status: 200, content: { size: 1, mimeType: 'application/json', _blob: { digest: DIGEST(response), bytes: 1 } } },
 });
+{
+  const { store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 'b', project: 'blog', settings: {}, uploadEnabled: true }));
+  await store.appendEntry('b', referring(1, 1), [blob(1)]);
+  await store.appendEntry('b', referring(2, 1, 2), [blob(1), blob(2)]);
+  await store.dropQueued('b', { entry: (e) => e.request.url.endsWith('/2'), page: () => false, event: () => false });
+  const [one, two] = await store.blobRows('b', [DIGEST(1), DIGEST(2)]);
+  check('an entry taken back no longer uses its blobs: one nothing else names goes, and one another entry names stays', () => {
+    assert.equal(one.uses, 1);
+    assert.equal(two, undefined);
+  });
+}
 {
   const { idb, store } = await fresh();
   for (const id of ['b1', 'b2']) await store.putCapture(store.newCapture({ captureId: id, project: 'blog', settings: {}, uploadEnabled: true }));
