@@ -109,7 +109,7 @@ jobs:
         # as long as on the machine docs/extension.md measures on
         # (outline-cost, 41 s and 74 s), and only the rest of this one would
         # grow, so 4 leaves it room. E2E_SHARD gives each shard the fixture
-        # site's test and every fifth one of the 41 runs after it (39
+        # site's test and every fifth one of the 42 runs after it (40
         # scenarios and 2 compatibility runs), so a shard has at most 10
         # runs. Even if all 10 hang, that is 10 x 4 min 25 s, 44 min 10 s,
         # under the step's 50 minutes, so run.mjs prints its summary within
