@@ -351,7 +351,7 @@ When the server has `blobs`, a body becomes a blob reference ([§7.6](#76-featur
 
 Why a body is missing is recorded as:
 - `_bodyUnavailable: true` when Chrome evicted the body;
-- `_bodySkipped` set to `'too-large'`, `'binary'`, `'too-large-for-server'`, `'queue-full'` ([§4.11](#411-throttles-and-caps)) or `'blob-rejected'` ([§7.6](#76-feature-blobs)).
+- `_bodySkipped` set to `'too-large'`, `'binary'`, `'too-large-for-server'`, `'queue-full'` ([§4.11](#411-throttles-and-caps)), `'blob-rejected'` ([§7.6](#76-feature-blobs)) or `'write-failed'`, when the browser could not write the blob to the extension's storage.
 
 Video and audio bodies are usually not retrievable from Chrome, and this is documented.
 

@@ -969,10 +969,13 @@ export class Extension {
         if (names.includes('events')) out.events = await wrap(t.objectStore('events').count());
         if (names.includes('blobs')) {
           out.blobs = await wrap(t.objectStore('blobs').count());
-          // Every blob record by the capture it belongs to, whether or not the
-          // capture still has a record: none should outlive its capture.
+          // Every blob record, and every payload, by the capture it belongs
+          // to, whether or not the capture still has a record: none should
+          // outlive its capture. Both are kept under [captureId, digest].
           out.blobRows = {};
-          for (const row of await wrap(t.objectStore('blobs').getAll())) out.blobRows[row.captureId] = (out.blobRows[row.captureId] ?? 0) + 1;
+          for (const name of ['blobs', 'payloads'].filter((n) => names.includes(n))) {
+            for (const [captureId] of await wrap(t.objectStore(name).getAllKeys())) out.blobRows[captureId] = (out.blobRows[captureId] ?? 0) + 1;
+          }
         }
         if (names.includes('captures')) {
           for (const record of await wrap(t.objectStore('captures').getAll())) {
@@ -981,9 +984,10 @@ export class Extension {
               entries: await wrap(t.objectStore('entries').index('captureId').count(only)),
               pages: await wrap(t.objectStore('pages').index('captureId').count(only)),
               ...(names.includes('events') ? { events: await wrap(t.objectStore('events').index('captureId').count(only)) } : {}),
-              // The blobs whose payload this browser still holds.
+              // The blobs whose payload this browser still holds, each in the
+              // payloads store beside its record.
               ...(names.includes('blobs')
-                ? { blobs: (await wrap(t.objectStore('blobs').index('captureId').getAll(only))).filter((row) => row.blob).length, blobsOff: record.blobsOff ?? null }
+                ? { blobs: names.includes('payloads') ? await wrap(t.objectStore('payloads').index('captureId').count(only)) : 0, blobsOff: record.blobsOff ?? null }
                 : {}),
               seq: record.seq,
               stopped: record.stopped,

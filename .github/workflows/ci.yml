@@ -108,8 +108,8 @@ jobs:
         # 48 s of it fixed waits, on the machine docs/extension.md measures
         # on, and a run here has taken up to 1.8 times as long as there
         # (outline-cost, 41 s and 74 s), so 4 leaves it room. E2E_SHARD gives
-        # each shard the fixture site's test and every fourth one of the 39
-        # runs after it (37 scenarios and 2 compatibility runs), so a shard
+        # each shard the fixture site's test and every fourth one of the 40
+        # runs after it (38 scenarios and 2 compatibility runs), so a shard
         # has at most 11 runs. Even if all 11 hang, that is 11 x 4 min 25 s,
         # 48 min 35 s, under the step's 50 minutes, so run.mjs prints its
         # summary within the step's limit.
