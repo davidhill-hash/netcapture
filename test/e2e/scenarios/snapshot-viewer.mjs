@@ -96,7 +96,7 @@ const linksBehind = (sink) => {
 <img alt="<!--" width="1" height="1">${link('in-alt')}
 <img alt="<a x='" width="1" height="1">${link('in-quote')}<img alt="'>" width="1" height="1">
 <p title='<a x="'>${link('in-title-attr')}</p>
-<p title='<meta x="'><meta http-equiv="refresh" content="1;url=${sink('quoted-refresh')}"></p>
+<p title='<meta x="'><meta http-equiv="refresh" content="0;url=${sink('quoted-refresh')}"></p>
 <svg width="1" height="1"><style></svg>${link('after-svg-style')}`;
 };
 
@@ -636,7 +636,8 @@ await h.scenario('snapshot-viewer', async (t) => {
   const control = await h.openPage(browser, site.url('/blank'));
   const controlDoc = hostileDoc(hostileSink('control'));
   await control.setContent(controlDoc).catch(() => {});
-  const wanted = ['script', 'fetch', 'img-error', 'css', 'import', 'background', 'selector', 'image', 'frame', 'refresh'];
+  // Of its two refreshes, a browser follows the last.
+  const wanted = ['script', 'fetch', 'img-error', 'css', 'import', 'background', 'selector', 'image', 'frame', 'quoted-refresh'];
   const controlSeen = () => site.requests.filter((r) => r.path.includes('kind=control-')).map((r) => /kind=control-([a-z-]+?)-sv-/.exec(r.path)?.[1] ?? r.path);
   const hit = await h
     .waitFor(() => wanted.every((what) => controlSeen().includes(what)), { what: 'every attempt, opened with nothing in its way', timeout: 10_000 })
