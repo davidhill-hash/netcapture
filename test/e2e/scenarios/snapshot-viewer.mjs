@@ -55,6 +55,10 @@
 // policy that names it, and a capture records nothing there: a tab showing
 // it is never attached, a frame of it in a recorded page and a request to it
 // are not in the capture.
+//
+// Blobs turned off. A server that stopped listing them, with captures that
+// have screenshots: an event's panel says so and asks for no blob, as such a
+// server answers view=blob with the HAR.
 
 import { createHash, createHmac, hkdfSync } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -795,4 +799,27 @@ await h.scenario('snapshot-viewer', async (t) => {
     goneFrom && originUrls.some((url) => url.includes(`${token}-after`)) && !originUrls.some((url) => url.includes('view.example.test')) && !JSON.stringify(originHar).includes(originToken),
     JSON.stringify(originUrls.filter((url) => url.includes('view.example.test')).slice(0, 5)),
   );
+  await app.stop();
+
+  // --- blobs turned off ----------------------------------------------------------------------
+  t.section('blobs turned off');
+  app = await h.startApp({ dataDir, env: { NETCAPTURE_FEATURES: 'policy,events' } });
+  const offCaps = await (await fetch(`${app.url}/api/ingest`)).json();
+  const off = await openUi('viewer walk');
+  await (await findText(off.ui, '[role=tab]', 'Timeline')).click();
+  await off.ui.waitForSelector('[data-timeline]', { timeout: 15_000 });
+  const offLine = await off.ui.waitForFunction((n) => [...document.querySelectorAll('[data-timeline] > [role=listitem] > button')].find((b) => new RegExp(`\\be${n}\\b`).test(b.textContent)) ?? null, { polling: 50, timeout: 15_000 }, navigateRow.n);
+  await offLine.asElement().click();
+  await off.ui.waitForSelector('[data-panel=event] [data-panel-snapshot]', { timeout: 15_000 });
+  await h.sleep(1000);
+  const offPanel = await off.ui.evaluate(() => {
+    const panel = document.querySelector('[data-panel=event]');
+    return { view: panel.querySelectorAll('[data-panel-view]').length, images: panel.querySelectorAll('img').length, notes: panel.querySelectorAll('[data-panel-no-blobs]').length };
+  });
+  t.check(
+    'on a server that stopped serving blobs, the event panel says so, with no screenshot to show and no View, and asks for no blob, which such a server answers with the whole HAR',
+    !offCaps.views.includes('blob') && offPanel.view === 0 && offPanel.images === 0 && offPanel.notes === 2 && !off.requests.some((url) => url.includes('view=blob')),
+    JSON.stringify({ views: offCaps.views, offPanel, asked: off.requests.filter((url) => url.includes('view=blob')).slice(0, 3) }),
+  );
+  await off.ui.close();
 });

@@ -98,6 +98,7 @@ export function TimelineTab({
   id,
   meta,
   timeline,
+  blobs,
   eventCount,
   requestCount,
   refreshing,
@@ -110,6 +111,8 @@ export function TimelineTab({
   id: string;
   meta: CaptureMeta;
   timeline: Timeline;
+  /** Whether the server serves blobs (view=blob), which an event's panel shows its screenshot and snapshot from. */
+  blobs: boolean;
   eventCount: number;
   requestCount: number;
   refreshing: boolean;
@@ -216,7 +219,7 @@ export function TimelineTab({
             const drawn = [<Line key={lineKey(line)} line={line} open={open} onToggle={toggle} />];
             if (open && i === panelAt.at) {
               if (open.type === 'event') {
-                drawn.push(<EventPanel key={`panel:e${open.n}`} secret={secret} base={base} project={project} id={id} timeline={timeline} n={open.n} onRefused={onRefused} />);
+                drawn.push(<EventPanel key={`panel:e${open.n}`} secret={secret} base={base} project={project} id={id} timeline={timeline} blobs={blobs} n={open.n} onRefused={onRefused} />);
               } else if (panelAt.request) {
                 drawn.push(
                   <div key={`panel:r${open.r}`} style={{ padding: '0 10px', fontFamily: 'inherit' }}>
@@ -315,6 +318,7 @@ function EventPanel({
   project,
   id,
   timeline,
+  blobs,
   n,
   onRefused,
 }: {
@@ -323,6 +327,7 @@ function EventPanel({
   project: string;
   id: string;
   timeline: Timeline;
+  blobs: boolean;
   n: number;
   onRefused: () => void;
 }) {
@@ -416,7 +421,13 @@ function EventPanel({
   const value = valueText(row);
   const shot = shotFor(timeline.events, row, 'screenshot');
   const snapshot = shotFor(timeline.events, row, 'snapshot');
-  const snapshotView = snapshot ? viewOf(snapshot) : null;
+  // Without blobs a server has neither to show, and answers view=blob with its HAR download.
+  const snapshotView = snapshot && blobs ? viewOf(snapshot) : null;
+  const noBlobs = (
+    <p style={{ ...NOTE, margin: '4px 0' }} data-panel-no-blobs>
+      This server does not serve blobs now (its handshake lists no <code>view=blob</code>), so this cannot be shown.
+    </p>
+  );
   const listed = listedUnder(timeline, n);
   const sent = sentIn(timeline, n);
   const detail = event?.detail;
@@ -500,6 +511,7 @@ function EventPanel({
               </button>
             ) : null}
           </div>
+          {blobs ? null : noBlobs}
           {viewing && snapshotView ? <SnapshotViewer secret={secret} project={project} id={id} view={snapshotView} onClose={() => setViewing(false)} onRefused={onRefused} /> : null}
         </>
       ) : null}
@@ -512,7 +524,7 @@ function EventPanel({
               e{shot.n as number} at {clock(shot.t)}
             </div>
           )}
-          <ScreenshotView secret={secret} base={base} n={shot.n as number} onRefused={onRefused} />
+          {blobs ? <ScreenshotView secret={secret} base={base} n={shot.n as number} onRefused={onRefused} /> : noBlobs}
         </>
       ) : null}
     </div>

@@ -265,6 +265,7 @@ export function Capture({
           id={id}
           meta={meta}
           timeline={timeline}
+          blobs={blobs}
           eventCount={read.eventCount}
           requestCount={read.index.count}
           refreshing={refreshing}
