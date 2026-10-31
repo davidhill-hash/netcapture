@@ -110,11 +110,12 @@ the real service.
 
 Measured on filesystem storage, on an Apple A18 Pro with an SSD, with
 `node test/measure/blob-walk-cost.mjs`: on a project of 100,000 reference
-files in 2,000 captures, and 21,500 blobs, the longest page took 119 ms on
-either server and the median 33 ms, 522 pages in 18 seconds, and a removal of
-1,000 blobs 214 ms. With reference files of 10 KB, of which a page's 2 MB
-holds 192, the longest page took 123 ms. The one request a report used to
-be took 23 seconds on the same 100,000 files, and grew with them. Those are
+files in 2,000 captures, and 21,500 blobs, in three runs on either server, the
+longest page took 437 ms and the median 31 to 37 ms, 522 pages in 16 to 22
+seconds, and a removal of 1,000 blobs at most 215 ms. With reference files of
+10 KB, of which a page's 2 MB holds 192, the longest page of a run took 141 ms.
+The one request a report used to be took 22 seconds on the same 100,000 files,
+and grew with them. Those are
 the times of a filesystem: on Vercel Blob a page is bounded by what it asks
 of the store, one listing and 200 reads, and has not been measured on the
 real service.
