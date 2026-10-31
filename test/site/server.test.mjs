@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { connect, createServer as createTcpServer } from 'node:net';
-import { adminCsrf, ARCHIVE_LEGACY_TEXT, archiveCookie, archiveScript, archiveStyle, BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, PNG, randomJson, SHOP_ORDERS, shopCsrf, startSite, TYPED } from './server.mjs';
+import { adminCsrf, ARCHIVE_LEGACY_TEXT, archiveCookie, archiveScript, archiveStyle, BINARY_BODY, BINARY_FILE, bigJson, headerSecrets, HOSTS, PERSISTED_QUERY_HASH, PNG, randomJson, SHOP_ORDERS, shopCsrf, startSite, storageCookie, storageEncoded, storageFrameSecret, storageSecrets, TYPED } from './server.mjs';
 
 /** Thrown by a check that could not run here. It is reported as skipped, neither ok nor FAIL. */
 class Skipped extends Error {}
@@ -757,6 +757,49 @@ try {
       '<ul id="runs"></ul>',
     ])
       assert.ok(more.includes(part), part);
+  });
+
+  await check("/storage writes its storage, databases and cookies from secrets its source holds only base64-encoded, and refuses other origins' images", async () => {
+    const res = await fetch(local('/storage?token=st'));
+    assert.equal(res.headers.get('content-security-policy'), "img-src 'self'");
+    const page = await res.text();
+    assert.ok(page.includes(`atob('${storageEncoded('st')}')`), 'the secrets, encoded');
+    assert.deepEqual(JSON.parse(Buffer.from(storageEncoded('st'), 'base64').toString()), storageSecrets('st'));
+    for (const secret of Object.values(storageSecrets('st'))) assert.ok(!page.includes(secret), secret);
+    for (const part of [
+      '<input type="password" id="pw" name="pw" autocomplete="current-password">',
+      "localStorage.setItem('remember', v);",
+      "localStorage.setItem('resume', '/storage?step=2&v=' + encodeURIComponent(v));",
+      "localStorage.setItem('form', JSON.stringify({ step: 2, v }).replace(/[\\u0080-\\uffff]/g, (c) => '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));",
+      "localStorage.setItem('quoted', JSON.stringify(v));",
+      "localStorage.setItem('password', S.password);",
+      "indexedDB.open(name, version)",
+      "createIndex('by_title', 'title', { unique: false })",
+      "console.error(S.console);",
+      `img.src = '${site.origin('cdn')}/image.png?password=' + encodeURIComponent(S.blocked);`,
+      "indexedDB.deleteDatabase('cache')",
+      "indexedDB.open('slow', 2)",
+      "req.onblocked = () => (document.body.dataset.slow = 'blocked');",
+    ]) {
+      assert.ok(page.includes(part), part);
+    }
+    assert.ok(page.includes(`<div class="card-frame"><iframe id="card" src="${site.origin('cdn')}/storage/frame?token=st"`), 'the card frame');
+    const frame = await (await fetch(local('/storage/frame?token=st', 'cdn'))).text();
+    assert.ok(frame.includes(`localStorage.setItem('cardSession', atob('${Buffer.from(storageFrameSecret('st')).toString('base64')}'))`) && !frame.includes(storageFrameSecret('st')), frame);
+    const cookie = await fetch(local('/storage/cookie?token=st'));
+    assert.deepEqual(cookie.headers.getSetCookie(), [`nc_store=${storageCookie('st')}; Path=/; SameSite=Strict; HttpOnly`, 'nc_refused=1; Path=/; SameSite=None', 'nc_scoped=1; Path=/storage/scoped']);
+    assert.deepEqual(await (await fetch(local('/storage/api?token=st'))).json(), { ok: true });
+    const heavy = await (await fetch(local('/storage/heavy?token=hv&keys=10&size=50', 'app'))).text();
+    assert.ok(heavy.includes("for (let i = 0; i < 10; i++) localStorage.setItem('key-' + i, ('hv-' + i + '-').padEnd(50, 'v'));"), heavy);
+    assert.equal((await fetch(local('/storage/heavy?keys=9000'))).status, 400);
+    const records = await (await fetch(local('/storage/heavy?token=hv&keys=1&size=1&records=5', 'app'))).text();
+    assert.ok(records.includes('if (5 > 0) {') && records.includes("indexedDB.open('heavy', 1)") && records.includes("indexedDB.open('touch', 1)"), records);
+    assert.equal((await fetch(local('/storage/heavy?records=3000000'))).status, 400);
+    const escaped = await (await fetch(local('/storage/heavy?token=hv&keys=1&size=1&escaped=5000', 'pay'))).text();
+    assert.ok(escaped.includes('const escaped = 5000;') && escaped.includes('<input type="password" id="pw"') && escaped.includes("localStorage.setItem('held',"), escaped);
+    assert.ok(!heavy.includes('id="pw"') && heavy.includes('const escaped = 0;'), heavy);
+    assert.equal((await fetch(local('/storage/heavy?escaped=2000000'))).status, 400);
+    assert.equal((await fetch(local('/storage?token=a%20b'))).status, 400);
   });
 
   await check('/snapshot/cases holds what a snapshot is checked against, with its frames, sheets and image', async () => {

@@ -2154,5 +2154,23 @@ function linkedRecorder(overrides = {}) {
   check('a tab opened with no URL yet waits for nothing', () => assert.deepEqual(events.at(-1).tab, 13));
 }
 
+{
+  // What storage is masked by: every state a credential field held in the last minute.
+  const { recorder, env } = makeRecorder({ agents: true });
+  recorder.track(7, 'https://blog.example.com/admin/posts');
+  const source = { tabId: 7, frameId: 0, url: 'https://blog.example.com/admin/posts', origin: 'https://blog.example.com' };
+  for (const v of ['h', 'hun', 'hunt', 'hunter', 'hunter2']) recorder.agentLive(source, [{ f: 'ab12cd:1', v, r: 'password', at: env.clock }]);
+  recorder.agentLive(source, [{ f: 'ab12cd:2', v: 'not-a-secret', at: env.clock }]);
+  const typed = recorder.typedSecrets().map((s) => s.value);
+  env.clock += 61_000;
+  const later = recorder.typedSecrets().map((s) => s.value);
+  const off = new PageRecorder({ boot: 'x1y2z3', onEvent: () => {} });
+  check("typedSecrets() gives every state a credential field held in the last minute, of four characters or more, and no other field's", () => {
+    assert.deepEqual(typed.sort(), ['hunt', 'hunter', 'hunter2']);
+    assert.deepEqual(later, []);
+    assert.equal(off.typedSecrets(), null);
+  });
+}
+
 console.log('page');
 console.log(results.join('\n'));

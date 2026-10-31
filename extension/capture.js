@@ -328,6 +328,149 @@ function parseResponseCookies(headerList) {
     });
 }
 
+// --- cookie attributes (the Storage stream) ---------------------------------------
+//
+// With Storage on, the cookies of an entry say more than its headers do:
+// those a request sent gain their attributes as Chrome holds them
+// (Network.requestWillBeSentExtraInfo's associatedCookies), those Chrome
+// withheld from it are listed apart with why, never with their values, and
+// those a response set gain their SameSite, their partition when they are
+// partitioned, and why Chrome refused to store them
+// (responseReceivedExtraInfo's blockedCookies). Values follow Redact cookies
+// and auth headers, as the headers do.
+
+/** The most cookies withheld from one request that an entry lists. */
+const WITHHELD_MAX = 50;
+/** A reason Chrome gives for blocking a cookie (Network.CookieBlockedReason and its kin). */
+const COOKIE_REASON = /^[A-Za-z]{1,60}$/;
+
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** Chrome's reasons, those that read as one, at most 10. */
+function cookieReasons(list) {
+  return (Array.isArray(list) ? list : []).filter((r) => typeof r === 'string' && COOKIE_REASON.test(r)).slice(0, 10);
+}
+
+/** A cookie's partition key as Chrome gives it: { topLevelSite, hasCrossSiteAncestor }, or a site, in older versions. */
+function partitionKeyOf(key) {
+  if (typeof key === 'string') return key ? key.slice(0, 2048) : undefined;
+  if (!isObject(key) || typeof key.topLevelSite !== 'string') return undefined;
+  return { topLevelSite: key.topLevelSite.slice(0, 2048), hasCrossSiteAncestor: key.hasCrossSiteAncestor === true };
+}
+
+/** What HAR keeps of a cookie Chrome describes (Network.Cookie), its value aside: expires as an ISO date, none for a session cookie. */
+function cookieAttributes(cookie) {
+  const out = {};
+  if (typeof cookie.domain === 'string' && cookie.domain) out.domain = cookie.domain.slice(0, 253);
+  if (typeof cookie.path === 'string' && cookie.path) out.path = cookie.path.slice(0, 2048);
+  if (cookie.session !== true && Number.isFinite(cookie.expires) && cookie.expires > 0 && cookie.expires < 8.64e12) out.expires = new Date(cookie.expires * 1000).toISOString();
+  out.httpOnly = cookie.httpOnly === true;
+  out.secure = cookie.secure === true;
+  if (['Strict', 'Lax', 'None'].includes(cookie.sameSite)) out.sameSite = cookie.sameSite;
+  const partitionKey = partitionKeyOf(cookie.partitionKey);
+  if (partitionKey) out.partitionKey = partitionKey;
+  return out;
+}
+
+/** The cookies Chrome considered for a request, as associatedCookies gives them: those it sent, and those it withheld. */
+function associatedOf(list) {
+  const sent = [];
+  const withheld = [];
+  for (const item of Array.isArray(list) ? list : []) {
+    if (!isObject(item?.cookie) || typeof item.cookie.name !== 'string') continue;
+    (Array.isArray(item.blockedReasons) && item.blockedReasons.length ? withheld : sent).push(item);
+  }
+  return { sent, withheld };
+}
+
+/**
+ * A request's cookies with what Chrome said of them (`associated`): each one
+ * its Cookie header sent, by name and value, then by name, gains its
+ * attributes; with the header redacted, they are those Chrome sent, values
+ * redacted. Those it withheld go in `_blockedCookies`, without values.
+ */
+function detailRequestCookies(request, associated, redact) {
+  if (!Array.isArray(associated)) return;
+  const { sent, withheld } = associatedOf(associated);
+  if (request.cookies.length) {
+    const used = new Set();
+    for (const cookie of request.cookies) {
+      let i = sent.findIndex((item, j) => !used.has(j) && item.cookie.name === cookie.name && item.cookie.value === cookie.value);
+      if (i === -1) i = sent.findIndex((item, j) => !used.has(j) && item.cookie.name === cookie.name);
+      if (i === -1) continue;
+      used.add(i);
+      Object.assign(cookie, cookieAttributes(sent[i].cookie));
+    }
+  } else if (redact && sent.length) {
+    request.cookies = sent.map((item) => ({ name: item.cookie.name, value: '[redacted]', ...cookieAttributes(item.cookie) }));
+  }
+  if (withheld.length) {
+    request._blockedCookies = withheld.slice(0, WITHHELD_MAX).map((item) => ({ name: item.cookie.name, ...cookieAttributes(item.cookie), _blocked: cookieReasons(item.blockedReasons) }));
+  }
+}
+
+/** A SameSite attribute as a Set-Cookie line writes it, as Chrome names it. */
+function sameSiteOf(line) {
+  const raw = /;\s*samesite\s*=\s*([^;]*)/i.exec(line)?.[1]?.trim().toLowerCase();
+  return raw === 'strict' ? 'Strict' : raw === 'lax' ? 'Lax' : raw === 'none' ? 'None' : undefined;
+}
+
+/**
+ * A response's cookies with what Chrome said of them (`extra`): each one a
+ * Set-Cookie line set gains its SameSite, its partition when the line is
+ * Partitioned, and why Chrome refused to store it. With Set-Cookie
+ * redacted, they are those its lines set, as redactedSetCookies() read
+ * them before the lines were redacted, values redacted; without any line,
+ * those Chrome said it refused or exempted.
+ */
+function detailResponseCookies(response, headers, extra, redact) {
+  if (!isObject(extra)) return;
+  const blocked = (Array.isArray(extra.blocked) ? extra.blocked : []).filter(isObject);
+  const exempted = (Array.isArray(extra.exempted) ? extra.exempted : []).filter(isObject);
+  if (redact && Array.isArray(extra.redacted) && extra.redacted.length) {
+    response.cookies = extra.redacted.map((cookie) => ({ ...cookie }));
+  } else if (response.cookies.length) {
+    const lines = headers.filter((h) => h.name.toLowerCase() === 'set-cookie' && h.value !== '[redacted]').map((h) => h.value);
+    response.cookies.forEach((cookie, i) => {
+      const line = lines[i] ?? '';
+      const sameSite = sameSiteOf(line);
+      if (sameSite) cookie.sameSite = sameSite;
+      const refused = blocked.find((b) => b.cookieLine === line);
+      const said = refused?.cookie ?? exempted.find((e) => e.cookieLine === line)?.cookie;
+      if (/;\s*partitioned\s*(?:;|$)/i.test(line)) {
+        const key = partitionKeyOf(said?.partitionKey) ?? partitionKeyOf(extra.partitionKey);
+        if (key) cookie.partitionKey = key;
+      }
+      const reasons = cookieReasons(refused?.blockedReasons);
+      if (reasons.length) cookie._blocked = reasons;
+    });
+  } else if (redact) {
+    response.cookies = [...blocked, ...exempted]
+      .filter((item) => isObject(item.cookie) && typeof item.cookie.name === 'string')
+      .map((item) => {
+        const reasons = cookieReasons(item.blockedReasons);
+        return { name: item.cookie.name, value: '[redacted]', ...cookieAttributes(item.cookie), ...(reasons.length ? { _blocked: reasons } : {}) };
+      });
+  }
+}
+
+/**
+ * With Redact cookies and auth headers on, what the Set-Cookie lines of a
+ * response's raw headers (`headers`, as Network.responseReceivedExtraInfo
+ * gives them) set, read before they are redacted: each cookie's name and
+ * attributes, as detailResponseCookies() gives them, its value redacted.
+ * Null without any line. Nothing of a value is kept.
+ */
+function redactedSetCookies(headers, extra) {
+  const lines = [];
+  for (const [name, raw] of Object.entries(headers || {})) if (name.toLowerCase() === 'set-cookie') lines.push(...String(raw).split('\n').filter((line) => line.trim()));
+  if (!lines.length) return null;
+  const list = lines.map((value) => ({ name: 'set-cookie', value }));
+  const response = { cookies: parseResponseCookies(list) };
+  detailResponseCookies(response, list, extra, false);
+  return response.cookies.map((cookie) => ({ ...cookie, value: '[redacted]' }));
+}
+
 function queryString(url) {
   try {
     const parsed = new URL(url);
@@ -751,9 +894,14 @@ export class Capture {
    *        once what onEntry() returned for its entry has settled. None
    *        counts nothing.
    * @param {number} [opts.lendAfterMs]  see BODY_LEND_MS
+   * @param {boolean} [opts.cookies]  the Storage stream is on: each entry's cookies
+   *        gain the attributes Chrome reports, and those it withheld or refused
+   *        are said so
    */
-  constructor({ config, matches, excluded = () => false, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS, segments = SEGMENTS, budget = null, lendAfterMs = BODY_LEND_MS }) {
+  constructor({ config, matches, excluded = () => false, onEntry, onPage, send, secrets = () => null, synced = () => null, links = null, tabInfo = async () => null, tabReadMs = TAB_READ_MS, segments = SEGMENTS, budget = null, lendAfterMs = BODY_LEND_MS, cookies = false }) {
     this.config = config;
+    /** With Storage on: cookies gain what Chrome says of them (see detailRequestCookies()). */
+    this.cookieDetails = Boolean(cookies);
     this.matches = matches;
     this.excluded = excluded;
     this.onEntry = onEntry;
@@ -1424,23 +1572,39 @@ export class Capture {
   attachExtraInfo(req, hop) {
     const i = hop.extraIndex;
     if (i === undefined) return;
-    if (req.requestExtra[i] && !hop.extraRequestHeaders) hop.extraRequestHeaders = req.requestExtra[i];
+    if (req.requestExtra[i] && !hop.extraRequestHeaders) {
+      hop.extraRequestHeaders = req.requestExtra[i];
+      hop.extraRequestCookies = req.requestCookies?.[i];
+    }
     const response = req.responseExtra[i];
     if (response && !hop.extraResponseHeaders) {
       hop.extraResponseHeaders = response.headers;
       hop.extraStatus = response.statusCode;
+      hop.extraResponseCookies = response.cookies;
     }
   }
 
   onRequestExtraInfo(source, params) {
     const req = this.request(this.key(source, params.requestId));
     req.requestExtra.push(headerArray(params.headers, this.config.redactSecrets));
+    // What Chrome said of the cookies it considered, at the same index.
+    if (this.cookieDetails) (req.requestCookies ??= [])[req.requestExtra.length - 1] = params.associatedCookies ?? null;
     this.extraInfoArrived(req, req.requestExtra.length - 1);
   }
 
   onResponseExtraInfo(source, params) {
     const req = this.request(this.key(source, params.requestId));
-    req.responseExtra.push({ headers: headerArray(params.headers, this.config.redactSecrets), statusCode: params.statusCode });
+    let cookies;
+    if (this.cookieDetails) {
+      cookies = { blocked: params.blockedCookies, exempted: params.exemptedCookies, partitionKey: params.cookiePartitionKey };
+      // Read from the lines before they are redacted, which leaves nothing of them.
+      if (this.config.redactSecrets) cookies.redacted = redactedSetCookies(params.headers, cookies);
+    }
+    req.responseExtra.push({
+      headers: headerArray(params.headers, this.config.redactSecrets),
+      statusCode: params.statusCode,
+      cookies,
+    });
     this.extraInfoArrived(req, req.responseExtra.length - 1);
   }
 
@@ -2458,6 +2622,10 @@ export class Capture {
       // An event stream's request is its handshake entry (see openStream()).
       _segment: record.live ? 0 : undefined,
     };
+    if (this.cookieDetails) {
+      detailRequestCookies(entry.request, record.extraRequestCookies, this.config.redactSecrets);
+      detailResponseCookies(entry.response, responseHeaders, record.extraResponseCookies, this.config.redactSecrets);
+    }
     // Last, so that what is read from the request above (its operation and
     // method override), and what value links compare, is what was sent.
     this.maskAndLink(entry);

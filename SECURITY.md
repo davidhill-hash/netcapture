@@ -106,6 +106,36 @@ usually act as the recorded user until those sessions expire.
   `netcapture snapshot` writes one as a folder whose every document carries
   a Content-Security-Policy that lets nothing load from the network or run.
   See [Snapshots and screenshots](docs/extension.md#snapshots-and-screenshots).
+- **Browser messages and storage.** With **Console** set to **Browser
+  messages**, the extension records the warnings and errors the browser
+  itself logs in the pages recorded, through the debugger's Log domain;
+  never what a page's scripts log or throw, which the debugger reports
+  only through its Runtime domain, which pages can detect and the
+  extension never enables. With **Storage** on, the agent also reads the
+  pages' `localStorage` and `sessionStorage`, about once a second, and the
+  schemas of their IndexedDB databases, from its isolated world, hooking
+  nothing in the page: a database's stores, indexes and record counts,
+  never its records, and nothing of Cache Storage or service workers.
+  Before it hands what it read to the service worker over its port, in
+  memory only, the agent masks by every value a credential field of its
+  document held, as typed, for as long as the document lives, one already
+  in a field at Start or filled in by a password manager among them: a
+  stored value that is one, however short, whole, as it is, URI-encoded,
+  JSON-escaped or as `JSON.stringify()` writes it, quotes and all, and one
+  of 4 characters or more wherever the masker finds it in a request body,
+  URI-encoded, in a form's or a query's field, in JSON with its escapes, or
+  in XML, and in what a stored JSON string holds; and whole, a stored value
+  that still holds one of 6 characters or more as typed where the masker
+  reads it nowhere, as XML inside JSON. The worker masks the rest before
+  anything is stored, once the agents have handed over the values typed
+  before, a log message's text and URL, and a storage key, as
+  free text, and a storage value whole by its key, as a card number or as
+  any state a credential field of another frame held in the last minute,
+  else leaf by leaf as a request body; it keeps a fingerprint of each
+  stored value, never the value, and records a value over 8 KB by its
+  length and digest only, unless the capture stores its bodies as blobs. Each request's cookies gain their attributes, and those
+  Chrome withheld are listed without their values. See
+  [Browser messages and storage](docs/extension.md#browser-messages-and-storage).
 
 ## What credential masking does not cover
 
@@ -121,7 +151,16 @@ setting says:
 - **Machine-issued credentials**: cookies, bearer, access, refresh and id
   tokens, client secrets, API keys, CSRF tokens, and OAuth `code` and `state`,
   in headers, URLs and bodies alike. **Redact cookies and auth headers**
-  replaces them in headers only.
+  replaces them in headers only, and in the cookies of entries.
+- **What a page stores**, with **Storage** on: sign-in tokens and refresh
+  tokens kept in `localStorage`, a cached profile, an address, anything a
+  page keeps under a name that is not a credential's. Storage routinely
+  holds such tokens: a capture recorded with Storage on is as sensitive as
+  one with cookies, and the popup says so beside the switch. `netcapture
+  export --format wacz` leaves storage, schema and log events out unless
+  asked (`--events all`).
+- **Browser messages**, with **Console** on, but for the URLs and
+  credentials in them: a message that quotes a page's text keeps it.
 - **WebSocket frames received** from the server, binary frames, and the
   messages of server-sent events (`EventSource`), which a server sends.
 - **Secrets under other names.** Values are recognised by the name they are
@@ -132,7 +171,10 @@ setting says:
   what a field held while it was typed), only for 60 seconds after its last
   edit or 30 minutes after its commit, and never when it is shorter than 4
   characters, as a three-digit security code is. Inside text that reads as
-  no format it must be at least 6 characters.
+  no format it must be at least 6 characters. Nor is a typed value that a
+  page encodes in a way the masker does not read, such as base64 or
+  URL-encoded twice, in a request or, with **Storage** on, in what it
+  stores.
 - **Binary request bodies**, other than the text fields of a multipart form
   and its file parts of a type of text, such as a Blob of JSON, and a body
   of a text type in a legacy charset, such as ISO-8859-1, which are read

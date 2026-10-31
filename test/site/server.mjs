@@ -119,6 +119,41 @@ export const archiveStyle = (token) => `/* ${token} */ main { color: teal; }\n`;
 /** The script /archive/app.js serves gzip-compressed, for a token: long enough that compressing it pays. */
 export const archiveScript = (token) => `document.body.dataset.app = '${token}';\n/* ${'archive '.repeat(200)}*/\n`;
 
+/**
+ * What /storage holds for a token, which a capture recorded with Storage
+ * and Console must mask or must never hold. The page's source carries them
+ * only base64-encoded (storageEncoded()), so that finding one anywhere a
+ * capture is kept means it was recorded from the page's storage, its log,
+ * its cookies or its databases, never from the page's own body.
+ *
+ *   password       stored under the key `password`: masked by its key
+ *   draftPassword  a `password` leaf of the JSON stored under `draft`: masked leaf by leaf
+ *   card           a card number in the JSON stored under `checkout`: masked by the card rule
+ *   bearer         a sign-in token stored under `authToken`: a class B value, recorded as it is
+ *   record         the body of each IndexedDB record: never recorded
+ *   console        what the page's script logs with console: never recorded
+ *   blocked        the password in the query of an image the page's CSP refuses: masked in the browser's message
+ */
+export const storageSecrets = (token) => ({
+  password: `Pw-${token}-9x!`,
+  draftPassword: `Dp-${token}-7q!`,
+  card: '4242424242424242',
+  bearer: `bearer-${token}-kept`,
+  record: `IDB-${token}-record`,
+  console: `CONSOLE-${token}-said`,
+  blocked: `Cq-${token}-5z!`,
+});
+/**
+ * What the card frame of /storage stores, for a token: the frame sits inside
+ * an element the browser test's Settings say never to describe, so it is
+ * never recorded. Its source carries it only base64-encoded.
+ */
+export const storageFrameSecret = (token) => `Fr-${token}-2w!`;
+/** storageSecrets() as the page's source carries them. */
+export const storageEncoded = (token) => Buffer.from(JSON.stringify(storageSecrets(token))).toString('base64');
+/** The session cookie /storage/cookie sets, for a token: a class B value, recorded as it is. */
+export const storageCookie = (token) => `${token}-store-8c1e`;
+
 /** A 1x1 transparent PNG. */
 export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 /** The body /snapshot/font.woff2 serves as font/woff2: a WOFF2 signature and bytes no font is made of, which Chrome loads and cannot decode. */
@@ -2380,6 +2415,194 @@ const pages = {
          if (!frame.dataset.loaded) await new Promise((r) => frame.addEventListener('load', r, { once: true }));`)}`,
     );
   },
+
+  /**
+   * The background stream's page: on load it writes localStorage and
+   * sessionStorage (storageSecrets() among the values), creates the
+   * IndexedDB database `blog` (version 2: `posts`, keyed by `id` and
+   * auto-incremented, with an index `by_title`, and `drafts`, keyed out of
+   * line) holding three records, logs with console.error and console.warn,
+   * has /storage/cookie set its cookies and /storage/api send them, and
+   * adds an image of another origin, whose URL carries a password, that its
+   * Content-Security-Policy (img-src 'self') refuses, which the browser
+   * logs. What is typed into its password field is stored under `remember`,
+   * and again under `resume`, URL-encoded in the query of a path to come
+   * back to, under `form`, in JSON whose characters outside ASCII are
+   * escapes (`\u00e9`), as some encoders write it, and under `quoted` as
+   * JSON.stringify() writes it, quotes and all, as a hook that keeps a
+   * field's value in localStorage does, at each input.
+   * Change sets `theme` to light, removes `draft` and clears sessionStorage
+   * (data-changed); New database creates `cache` (data-db); Drop database
+   * deletes it (data-dropped). Slow upgrade creates `slow`, upgrades it in
+   * 4 s, longer than the agent waits to open a database it reads, and then
+   * deletes it: data-slow is `deleted`, or `blocked` when a connection
+   * still open held the delete up. A card frame of `cdn`, inside
+   * `.card-frame`, stores storageFrameSecret() and has a button to act in it
+   * (#in-frame). Ready when its body's data-ready is yes.
+   */
+  storagePage: ({ token, cdn }) =>
+    html(
+      `Storage ${token}`,
+      `<main>
+         <h1>Storage</h1>
+         <label>Password <input type="password" id="pw" name="pw" autocomplete="current-password"></label>
+         <button type="button" id="change">Change</button>
+         <button type="button" id="db">New database</button>
+         <button type="button" id="drop">Drop database</button>
+         <button type="button" id="slow">Slow upgrade</button>
+         <div class="card-frame"><iframe id="card" src="${cdn}/storage/frame?token=${token}" width="300" height="80"></iframe></div>
+       </main>`,
+      `const S = JSON.parse(atob('${storageEncoded(token)}'));
+       const idb = (name, version, upgrade, fill) => new Promise((resolve, reject) => {
+         const req = indexedDB.open(name, version);
+         req.onupgradeneeded = () => upgrade(req.result);
+         req.onerror = () => reject(req.error);
+         req.onsuccess = () => {
+           const db = req.result;
+           if (!fill) { db.close(); return resolve(); }
+           const tx = fill(db);
+           tx.oncomplete = () => { db.close(); resolve(); };
+           tx.onerror = () => reject(tx.error);
+         };
+       });
+       document.getElementById('pw').addEventListener('input', (e) => {
+         const v = e.target.value;
+         localStorage.setItem('remember', v);
+         localStorage.setItem('resume', '/storage?step=2&v=' + encodeURIComponent(v));
+         localStorage.setItem('form', JSON.stringify({ step: 2, v }).replace(/[\\u0080-\\uffff]/g, (c) => '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
+         localStorage.setItem('quoted', JSON.stringify(v));
+       });
+       document.getElementById('change').addEventListener('click', () => {
+         localStorage.setItem('theme', 'light');
+         localStorage.removeItem('draft');
+         sessionStorage.clear();
+         document.body.dataset.changed = '1';
+       });
+       document.getElementById('db').addEventListener('click', async () => {
+         await idb('cache', 1, (db) => db.createObjectStore('entries', { keyPath: ['kind', 'id'] }));
+         document.body.dataset.db = '1';
+       });
+       document.getElementById('drop').addEventListener('click', () => {
+         const req = indexedDB.deleteDatabase('cache');
+         req.onsuccess = () => (document.body.dataset.dropped = '1');
+       });
+       document.getElementById('slow').addEventListener('click', async () => {
+         await idb('slow', 1, (db) => db.createObjectStore('s'));
+         await new Promise((resolve) => {
+           const req = indexedDB.open('slow', 2);
+           req.onupgradeneeded = () => {
+             const store = req.transaction.objectStore('s');
+             const until = performance.now() + 4000;
+             const spin = () => { if (performance.now() < until) store.get(1).onsuccess = spin; };
+             spin();
+           };
+           req.onsuccess = () => { req.result.close(); resolve(); };
+           req.onerror = () => resolve();
+         });
+         await new Promise((resolve) => setTimeout(resolve, 500));
+         const req = indexedDB.deleteDatabase('slow');
+         req.onblocked = () => (document.body.dataset.slow = 'blocked');
+         req.onsuccess = () => (document.body.dataset.slow ??= 'deleted');
+       });
+       ${finish(`
+         localStorage.setItem('theme', 'dark');
+         localStorage.setItem('password', S.password);
+         localStorage.setItem('draft', JSON.stringify({ title: 'Spring update', password: S.draftPassword }));
+         localStorage.setItem('checkout', JSON.stringify({ card: S.card, plan: 'yearly' }));
+         localStorage.setItem('authToken', S.bearer);
+         localStorage.setItem('big', 'b'.repeat(12000));
+         sessionStorage.setItem('tab', 'one');
+         await idb(
+           'blog',
+           2,
+           (db) => {
+             db.createObjectStore('posts', { keyPath: 'id', autoIncrement: true }).createIndex('by_title', 'title', { unique: false });
+             db.createObjectStore('drafts');
+           },
+           (db) => {
+             const tx = db.transaction(['posts', 'drafts'], 'readwrite');
+             tx.objectStore('posts').add({ title: 'one', body: S.record });
+             tx.objectStore('posts').add({ title: 'two', body: S.record });
+             tx.objectStore('drafts').put({ body: S.record }, 'd1');
+             return tx;
+           },
+         );
+         console.error(S.console);
+         console.warn(S.console);
+         await (await fetch('/storage/cookie?token=${token}')).text();
+         await (await fetch('/storage/api?token=${token}')).text();
+         const img = new Image();
+         img.src = '${cdn}/image.png?password=' + encodeURIComponent(S.blocked);
+         document.body.append(img);
+         document.body.dataset.ready = 'yes';`)}`,
+    ),
+
+  /** The card frame of /storage: it stores storageFrameSecret() in its own localStorage, and in a database. */
+  storageFrame: ({ token }) =>
+    html(
+      `Card frame ${token}`,
+      `<button type="button" id="in-frame">Pay</button>`,
+      `localStorage.setItem('cardSession', atob('${Buffer.from(storageFrameSecret(token)).toString('base64')}'));
+       const req = indexedDB.open('pay', 1);
+       req.onupgradeneeded = () => req.result.createObjectStore('cards');
+       req.onsuccess = () => req.result.close();`,
+    ),
+
+  /**
+   * A page whose localStorage holds `keys` values of `size` characters, and
+   * with `records`, the IndexedDB database `heavy`, whose store `rows`
+   * holds that many records, for what reading them costs the agent. Touch
+   * writes a key, and creates the database `touch`, or deletes it when it
+   * is there, which changes the list of databases. With `escaped`, a
+   * password field (#pw), and three values of about that many characters
+   * full of escapes, as pages store their state, written again at each
+   * touch: `state`, JSON with JSON strings, line breaks and URL-encoded
+   * URLs in it, `markup`, HTML with references, and `held`, a form of
+   * URL-encoded URLs whose last field is what the password field holds,
+   * URL-encoded, written at each input too. Ready when its body's
+   * data-ready is yes.
+   */
+  storageHeavy: ({ token, keys, size, records, escaped }) =>
+    html(
+      `Storage heavy ${token}`,
+      `<main><h1>Storage heavy</h1>${escaped ? '<label>Password <input type="password" id="pw" name="pw" autocomplete="current-password"></label>' : ''}<button type="button" id="touch">Touch</button></main>`,
+      `const escaped = ${escaped};
+       let writes = 0;
+       const writeEscaped = () => {
+         if (!escaped) return;
+         writes += 1;
+         const fill = (make) => { const out = []; for (let i = 0, n = 0; n < escaped; i++) { const part = make(i); out.push(part); n += part.length; } return out; };
+         const url = (i) => 'https://blog.example.com/p/' + i + '?ref=a%20b&next=%2Fhome%3Ftab%3D' + writes;
+         localStorage.setItem('state', JSON.stringify({ writes, rows: fill((i) => JSON.stringify({ id: i, title: 'Post "' + i + '"', body: 'line one\\nline two ' + i, url: url(i), meta: JSON.stringify({ k: 'k' + i, at: '10:42' }) })).map((r) => JSON.parse(r)) }));
+         localStorage.setItem('markup', fill((i) => '<p class="c' + i + '">Post ' + i + ' of ' + writes + ' &amp; more &lt;b&gt; &#39;x&#39;</p>').join(''));
+         localStorage.setItem('held', fill((i) => 'f' + i + '=' + encodeURIComponent(url(i))).join('&') + '&pw=' + encodeURIComponent(document.getElementById('pw').value));
+       };
+       document.getElementById('pw')?.addEventListener('input', writeEscaped);
+       document.getElementById('touch').addEventListener('click', async () => {
+         localStorage.setItem('touched', String(Date.now()));
+         writeEscaped();
+         if ((await indexedDB.databases()).some((db) => db.name === 'touch')) return void indexedDB.deleteDatabase('touch');
+         const req = indexedDB.open('touch', 1);
+         req.onupgradeneeded = () => req.result.createObjectStore('t');
+         req.onsuccess = () => req.result.close();
+       });
+       ${finish(`
+         localStorage.clear();
+         for (let i = 0; i < ${keys}; i++) localStorage.setItem('key-' + i, ('${token}-' + i + '-').padEnd(${size}, 'v'));
+         writeEscaped();
+         if (${records} > 0) {
+           await new Promise((resolve, reject) => {
+             const req = indexedDB.open('heavy', 1);
+             req.onupgradeneeded = () => {
+               const store = req.result.createObjectStore('rows', { autoIncrement: true });
+               for (let i = 0; i < ${records}; i++) store.add({ i });
+             };
+             req.onsuccess = () => { req.result.close(); resolve(); };
+             req.onerror = () => reject(req.error);
+           });
+         }
+         document.body.dataset.ready = 'yes';`)}`,
+    ),
 };
 
 // ---------------------------------------------------------------------------
@@ -2782,6 +3005,32 @@ function routes(site) {
     sendHtml(res, pages.outlineStorm({ token: p.text('token', 'storm'), rows: p.int('rows', 3000, { min: 1, max: 30000 }), layout }));
   });
   // Snapshots (see pages.snapshotCases and the pages it frames). Its <base> is /snapshot/.
+  const storageToken = (url) => params(url).text('token', 'storage');
+  r.set('/storage', (req, res, url) => send(res, 200, 'text/html; charset=utf-8', pages.storagePage({ token: storageToken(url), cdn: site.origin('cdn') }), { 'content-security-policy': "img-src 'self'" }));
+  r.set('/storage/frame', (req, res, url) => sendHtml(res, pages.storageFrame({ token: storageToken(url) })));
+  r.set('/storage/heavy', (req, res, url) => {
+    const p = params(url);
+    sendHtml(
+      res,
+      pages.storageHeavy({
+        token: p.text('token', 'heavy'),
+        keys: p.int('keys', 1000, { min: 1, max: 5000 }),
+        size: p.int('size', 1000, { min: 1, max: 100_000 }),
+        records: p.int('records', 0, { min: 0, max: 2_000_000 }),
+        escaped: p.int('escaped', 0, { min: 0, max: 1_000_000 }),
+      }),
+    );
+  });
+  // A session cookie, a cookie Chrome refuses (SameSite=None without Secure), and one for another path.
+  r.set('/storage/cookie', (req, res, url) => {
+    res.writeHead(200, {
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
+      'set-cookie': [`nc_store=${storageCookie(storageToken(url))}; Path=/; SameSite=Strict; HttpOnly`, 'nc_refused=1; Path=/; SameSite=None', 'nc_scoped=1; Path=/storage/scoped'],
+    });
+    res.end('{"ok":true}');
+  });
+  r.set('/storage/api', (req, res) => sendJson(res, { ok: true }));
   const snapToken = (url) => params(url).text('token', 'snapshot');
   r.set('/snapshot/cases', (req, res, url) => sendHtml(res, pages.snapshotCases({ token: snapToken(url), pay: site.origin('pay'), cdn: site.origin('cdn') })));
   r.set('/snapshot/more', (req, res, url) => sendHtml(res, pages.snapshotMore({ token: snapToken(url), cdn: site.origin('cdn') })));

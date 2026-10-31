@@ -25,6 +25,7 @@ import { POST_LIMIT, fullBodies, normalizePages, pageIgnoreList, recordsPageActi
 import { MAX_BATCH_EVENTS, byteSize } from './batch.js';
 import { BATCH_BLOB_BYTES, BLOB_OP_MARGIN, BLOB_UPLOADS, HAVE_MAX, LOCAL_BLOBS_MAX, blobOpBytes, blobPlan, inlined, referenceDigest, referencesOf, sha256, toReferences, withoutBlobs, withoutEventBlobs } from './blobs.js';
 import { BodyBudget, Capture, MASK_RULES, SEGMENTS, fitEntry } from './capture.js';
+import { ACTIVITY_EVENTS, ActivityRecorder } from './activity.js';
 import { attachDebugger, detachTab, sendCommand, sendCommandWithin } from './cdp.js';
 import { ValueLinker } from './links.js';
 import { PAGE_EVENTS, PageRecorder, fitEvent, newBoot } from './page.js';
@@ -142,6 +143,9 @@ const EMPTY_STATE = {
   /** Snapshots and screenshots recorded (see snapshots.js), which a resume counts on from, for their caps. */
   snapshots: 0,
   screenshots: 0,
+  /** Log, and storage and schema, events recorded (see activity.js), which a resume counts on from, for their caps. */
+  logs: 0,
+  storageEvents: 0,
   uploadEnabled: false,
   project: 'default',
   /** The settings the capture started with, which a resume keeps. */
@@ -334,6 +338,14 @@ async function enableDomains(target) {
     maxPostDataSize: live?.config.maxPostBytes ?? POST_LIMIT,
   });
   await sendCommand(target, 'Page.enable').catch(() => {});
+  // With Console on, the browser's own messages: what Log.enable replays,
+  // logged before the tab was attached, is left out (see
+  // ActivityRecorder.onLog()). Not on a tab of another site, whose messages
+  // are dropped, as it may come onto the page sites.
+  if (live?.activity?.console) {
+    live.activity.logEnabled(target);
+    await sendCommand(target, 'Log.enable').catch(() => {});
+  }
   // Flat auto-attach pulls in out-of-process iframes and dedicated/service
   // workers, whose traffic a plain per-tab attach misses. A popup or a tab
   // the page opens does not come through it: Chrome reports it as a tab of
@@ -540,6 +552,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     live.inflight.add(paged);
     paged.finally(() => live?.inflight.delete(paged));
   }
+  // The browser's log, and the Storage domain's word that a page's databases changed.
+  if (live.activity && ACTIVITY_EVENTS.has(method)) live.activity.handleEvent(source, method, params).catch((err) => console.warn('[har] activity event failed', method, String(err)));
 });
 
 chrome.debugger.onDetach.addListener((source, reason) => {
@@ -609,6 +623,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   live.attached.delete(tabId);
   live.refused.delete(tabId);
   live.capture?.forgetTab(tabId);
+  live.activity?.forgetTab(tabId);
   clearTimeout(live.reattach.get(tabId));
   live.reattach.delete(tabId);
 });
@@ -617,7 +632,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // The page agent (page/agent.js)
 // ---------------------------------------------------------------------------
 //
-// With a page stream that needs it on (Actions, Outlines), the agent is registered as a
+// With a page stream that needs it on (Actions, Outlines, Page snapshots,
+// Screenshots, Storage), the agent is registered as a
 // content script for every frame while the capture records, and injected into
 // the tabs attached, whose documents loaded before it was. It does nothing
 // until it says hello and is armed, which only happens in a tab the capture
@@ -630,7 +646,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // injects new ones, which a live agent's guard would otherwise keep out.
 
 /** The agent's content script: its id, its port's name, and its files, in order. */
-export const AGENT = Object.freeze({ id: 'netcapture-page', port: 'netcapture-page', files: Object.freeze(['mask.js', 'page/describe.js', 'page/outline.js', 'page/snapshot.js', 'page/agent.js']) });
+export const AGENT = Object.freeze({ id: 'netcapture-page', port: 'netcapture-page', files: Object.freeze(['mask.js', 'page/describe.js', 'page/outline.js', 'page/snapshot.js', 'page/storage.js', 'page/agent.js']) });
 /**
  * How long Stop waits for the armed agents to hand over what they hold, in
  * milliseconds: longer with Outlines on, for each to take its frame's last.
@@ -687,6 +703,7 @@ async function registerAgent(run) {
       ...(run.outlines ? ['outline'] : []),
       ...(run.snapshots ? ['snapshot'] : []),
       ...(run.screenshots ? ['screenshot'] : []),
+      ...(run.storage ? ['storage', 'idb'] : []),
     ];
     run.page?.gap({ reason: 'agent-unavailable', kinds });
     return;
@@ -803,7 +820,14 @@ function armReply(run) {
     boot: BOOT,
     // `snapshots`: the top frame asks for a snapshot after a settle, for a
     // screenshot too, with screenshots and neither snapshots nor outlines.
-    policy: { actions: run.actions, outlines: run.outlines, snapshots: run.agentShots, maskCredentials: run.config.maskCredentials !== false },
+    policy: {
+      actions: run.actions,
+      outlines: run.outlines,
+      snapshots: run.agentShots,
+      maskCredentials: run.config.maskCredentials !== false,
+      // `storage`: it reads its frame's Web Storage and databases (page/storage.js).
+      ...(run.storage ? { storage: true } : {}),
+    },
     ignore: ignoreList(run),
   };
 }
@@ -992,14 +1016,21 @@ function agentPort(port) {
         origin: sender.origin,
         parent: parentOrigin(msg),
         topUrl: sender.tab.url,
+        /** Inside an element Never describe keeps out, in a frame above: nothing of its storage is recorded. */
+        frameIgnored: answer.frameIgnored === true,
         flushed: null,
         /** The syncs asked of it and not answered yet, by number: what settles each. See syncAgents(). */
         syncs: new Map(),
       };
+      // The schemas of an origin's databases are read by the lowest armed
+      // frame of it in the tab alone: the others would read the same.
+      const below = run.storage && [...run.ports].some((b) => b.tabId === binding.tabId && b.origin === binding.origin && b.frameId < binding.frameId && !b.frameIgnored);
       run.ports.add(binding);
-      port.postMessage({ t: 'arm', ...answer });
+      port.postMessage({ t: 'arm', ...answer, ...(below ? { schemas: false } : {}) });
       // A sync asked from now on reaches it after the arm, on which it sends what it held.
       arrival?.settle();
+      // A top frame's page, whose databases the debugger then says the changes of.
+      if (run.storage && binding.frameId === 0) run.activity?.watchIdb(binding.tabId).catch(() => {});
       return;
     }
     if (msg?.t === 'flushed') return binding.flushed?.();
@@ -1015,6 +1046,12 @@ function agentPort(port) {
     if (msg?.t === 'snap' && live === run && run.page && !run.agentsClosed && run.attached.has(binding.tabId) && !run.refused.has(binding.tabId)) {
       // Nor is a snapshot: the recorder takes it once the page lets it.
       run.page.agentSnapshot(binding, msg.item);
+      return;
+    }
+    if ((msg?.t === 'storage' || msg?.t === 'idb') && live === run && run.activity && !run.agentsClosed && run.attached.has(binding.tabId) && !run.refused.has(binding.tabId)) {
+      // Nor is what it read of its frame's storage: masked once the agents have synced.
+      if (msg.t === 'storage') run.activity.agentStorage(binding, msg.item);
+      else run.activity.agentSchema(binding, msg.item);
       return;
     }
     if ((msg?.t !== 'acts' && msg?.t !== 'live') || !Array.isArray(msg.items) || live !== run || !run.page || run.agentsClosed) return;
@@ -1063,6 +1100,20 @@ function disarmTab(run, tabId) {
     refuseAgent(binding.port);
   }
   toAgents(tabId, { t: 'disarm' });
+}
+
+/**
+ * Ask an armed agent of `origin` in a tab for the schemas of its databases,
+ * which the debugger says changed: the top frame's, if it is of that origin.
+ */
+function askSchema(run, tabId, origin) {
+  if (live !== run || run.agentsClosed) return;
+  const bindings = [...run.ports].filter((b) => b.tabId === tabId && b.origin === origin && !b.frameIgnored).sort((a, b) => a.frameId - b.frameId);
+  try {
+    bindings[0]?.port.postMessage({ t: 'idb' });
+  } catch {
+    // Gone meanwhile; its next arming reads them.
+  }
 }
 
 /**
@@ -1300,6 +1351,9 @@ async function start({ label, project = null, windowId = null, resume = null, st
   const outlines = recording?.outlines === true;
   const snapshots = recording?.snapshots === true;
   const screenshots = recording?.screenshots === true;
+  // The background stream: the browser's log messages, and storage.
+  const consoleLog = recording?.console === 'browser';
+  const storage = recording?.storage === 'changes';
   // Whether this browser session saw the capture start, which only a worker
   // restart leaves true (see LIVE_KEY).
   const sameSession = resume
@@ -1390,13 +1444,17 @@ async function start({ label, project = null, windowId = null, resume = null, st
     page: null,
     /** Value links, with Actions on (see links.js): what was committed, compared with what requests send. */
     links: null,
-    /** Whether the page agent records, with Actions, Outlines, Snapshots or Screenshots on, and the ports of the armed ones. See injectAgent(). */
-    agents: actions || outlines || snapshots || screenshots,
-    /** The page streams it records: Actions, Outlines, Snapshots and Screenshots. */
+    /** Whether the page agent records, with Actions, Outlines, Snapshots, Screenshots or Storage on, and the ports of the armed ones. See injectAgent(). */
+    agents: actions || outlines || snapshots || screenshots || storage,
+    /** The page streams it records: Actions, Outlines, Snapshots, Screenshots, Console and Storage. */
     actions,
     outlines,
     snapshots,
     screenshots,
+    console: consoleLog,
+    storage,
+    /** The background stream's recorder, with Console or Storage on (see activity.js). */
+    activity: null,
     /** Whether a top frame's agent asks for snapshots: with them on, or with screenshots and no outline to follow. */
     agentShots: snapshots || (screenshots && !outlines),
     /** The snapshots and screenshots recorder, and the assets map its snapshots name their resources from (see snapshots.js). */
@@ -1507,6 +1565,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
     onPage: (page) => {
       queueWrite(run, () => store.appendPage(captureId, page).catch((err) => notKept(run, 'pages', err)));
     },
+    // With Storage on, cookies gain what Chrome says of them.
+    cookies: storage,
   });
 
   if (resume) {
@@ -1514,9 +1574,10 @@ async function start({ label, project = null, windowId = null, resume = null, st
     run.capture.stats.bytes = resume.bytes || 0;
   }
 
-  // Every page stream records through the page recorder, snapshots and
-  // screenshots alone too: their events go through its envelope.
-  if (actions || outlines || snapshots || screenshots) {
+  // Every page stream records through the page recorder, snapshots,
+  // screenshots, the console and storage alone too: their events go through
+  // its envelope.
+  if (actions || outlines || snapshots || screenshots || consoleLog || storage) {
     run.page = new PageRecorder({
       boot: BOOT,
       maskUrl: (url) => run.capture.maskUrl(url),
@@ -1529,7 +1590,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
       // exclude filter is: the policy describes them, and a long list there
       // is clipped, with a count of what it left out (see clipPolicy()).
       pages: config.pages,
-      agents: true,
+      agents: run.agents,
       actions,
       outlines,
       snapshots: run.agentShots,
@@ -1566,6 +1627,34 @@ async function start({ label, project = null, windowId = null, resume = null, st
     // A resumed capture counts on from the outlines it recorded before, for
     // its cap (OUTLINE_LIMITS.perCapture), as its links are.
     if (resume) run.page.outlineCount = Number(resume.outlines) || 0;
+  }
+  if (run.page && (consoleLog || storage)) {
+    run.activity = new ActivityRecorder({
+      page: run.page,
+      console: consoleLog,
+      storage,
+      mask: run.capture.mask,
+      live: () => run.capture.liveValues(),
+      // Storage by every state of a credential field in the last minute, as a page may store each.
+      typed: () => run.page.typedSecrets(),
+      // Masked once the agents have handed over the values typed before, as a request is.
+      synced: () => syncAgents(run),
+      // A failed request's message says nothing its entry does not, when it has one.
+      entryFor: (url) => run.capture.matches(url) && !run.capture.onServer(url),
+      // A large value is a blob when the capture's bodies are, on a server
+      // that takes them, while one upload carries it and the local queue of
+      // blobs has room for it, as for a snapshot.
+      asBlob: () => run.blobs && !ctx.blobsOff,
+      fits: (blob) => blobOpBytes({ captureId: run.captureId, project: run.config.project, ...blob }) <= blobLimit(run),
+      room: async () => LOCAL_BLOBS_MAX - (await store.localBlobBytes()),
+      send: sendCommandWithin,
+      askSchema: (tabId, origin) => askSchema(run, tabId, origin),
+      // What a session is of: a frame's or a worker's, a prerendered page's.
+      target: (source) => run.capture.sessionTarget(source),
+      prerendering: (target) => run.capture.prerendering(target),
+    });
+    // And from the log and storage events, for their caps.
+    if (resume) run.activity.counts = { logs: resume.logs, storage: resume.storageEvents };
   }
   if (run.page && (snapshots || screenshots)) {
     run.shots = new SnapshotRecorder({
@@ -2029,6 +2118,7 @@ function queueEvent(run, event, blobs = [], stored = null) {
         links: run.links?.stats.links ?? 0,
         outlines: run.page.outlineCount,
         ...(run.shots ? run.shots.counts : {}),
+        ...(run.activity ? { logs: run.activity.counts.logs, storageEvents: run.activity.counts.storage } : {}),
       },
       { captureId },
     );
@@ -2169,6 +2259,8 @@ async function stop() {
   if (ctx.page) {
     // Recorded before its server answered: the session event goes now.
     sendSession(ctx, (await store.getCapture(ctx.captureId))?.policy ?? null);
+    // Storage the agents handed over at Stop, masked and recorded, and the gaps of the caps.
+    await ctx.activity?.drain();
     // Navigations still waiting for their titles, and dialogs still open.
     await ctx.page.drain();
   }

@@ -75,9 +75,9 @@ E2E_SHARD=1/2 npm run test:browser             # the first of two shards
 
 A run that fails keeps its output, including each scenario's log, the servers'
 logs and Chrome's own, and says where. `E2E_OUT=<dir>` puts it in a directory
-of your choice. CI runs the tests with Chrome for Testing, in two shards side
-by side (each the fixture site's test and every other run after it), stops a
-run after 3 minutes, and uploads that directory when they fail or are
+of your choice. CI runs the tests with Chrome for Testing, in four shards side
+by side (each the fixture site's test and every fourth run after it), stops a
+run after 4 minutes, and uploads that directory when they fail or are
 cancelled.
 
 On Ubuntu 23.10 and later, Chrome's sandbox cannot start unless Chrome has an

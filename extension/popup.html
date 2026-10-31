@@ -108,6 +108,19 @@
         <div class="summary warn hidden" id="screenshotNote">Screenshots are not masked.</div>
       </div>
       <div class="field">
+        <label for="console">Console</label>
+        <select id="console">
+          <option value="off">Off</option>
+          <option value="browser">Browser messages</option>
+        </select>
+        <div class="summary">The warnings and errors the browser logs, never what scripts log</div>
+      </div>
+      <div class="field">
+        <label class="inline"><input type="checkbox" id="storage" /> Storage</label>
+        <div class="summary">Local and session storage, databases' schemas, cookies' attributes</div>
+        <div class="summary warn hidden" id="storageNote">Storage often holds sign-in tokens, which are not masked.</div>
+      </div>
+      <div class="field">
         <label class="inline"><input type="checkbox" id="reloadAtStart" /> Reload open tabs at Start</label>
         <div class="summary">So that their first page is recorded whole</div>
         <div class="summary warn hidden" id="reloadNote">Off: the first page of each tab open now is incomplete, without what it loaded before Start.</div>

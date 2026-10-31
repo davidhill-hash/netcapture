@@ -150,6 +150,39 @@
         </div>
       </span>
     </div>
+    <label>Console
+      <div class="hint">
+        Records the warnings and errors the browser itself logs in the pages
+        on the sites chosen when recording starts: a request that failed and
+        is not recorded otherwise, a deprecation, an intervention, blocked
+        mixed content, a Content-Security-Policy violation. Never what the
+        page's scripts log with <code>console</code>, which a page could tell
+        was being read. With Mask credentials on, a password, a one-time
+        code or a card number in a message, or in a URL it names, is masked.
+      </div>
+      <select id="console">
+        <option value="off">Off</option>
+        <option value="browser">Browser messages</option>
+      </select>
+    </label>
+    <div class="check">
+      <input type="checkbox" id="storage" />
+      <span>Storage
+        <div class="hint">
+          Records the pages' local and session storage, as it is when
+          recording starts and as it changes, read about once a second; the
+          schemas of their IndexedDB databases, their stores, indexes and how
+          many records each holds, never the records; and the attributes of
+          the cookies each request sends and each response sets, and those
+          the browser withheld or refused. Only on the sites chosen when
+          recording starts, in the page and in the frames a person used. With
+          Mask credentials on, a value stored under a credential's name, a
+          card number, or a value typed into a credential field is masked;
+          other values, sign-in tokens among them, are recorded as they are,
+          so a capture with storage is as sensitive as one with cookies.
+        </div>
+      </span>
+    </div>
     <div class="check">
       <input type="checkbox" id="reloadAtStart" />
       <span>Reload open tabs at Start

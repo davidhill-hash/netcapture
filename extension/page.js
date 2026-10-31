@@ -1761,6 +1761,32 @@ export class PageRecorder {
   }
 
   /**
+   * Every value a credential field held in the last minute, as typed: those
+   * secrets() gives, and the states before them. What a page stores as a
+   * field changes can be read between two inputs, a state the field has
+   * left by the time it is masked; the storage it is read from is masked by
+   * all of them (see activity.js). Null with Mask credentials off.
+   */
+  typedSecrets() {
+    if (!this.mask) return null;
+    const now = this.now();
+    const cache = this.typedCache;
+    if (cache && cache.version === this.fieldsVersion && now - cache.at < 1000) return cache.list;
+    const list = [...(this.secrets() ?? [])];
+    const seen = new Set(list.map((s) => s.value));
+    for (const field of this.fields.values()) {
+      if (!field.reason) continue;
+      for (const state of field.recent) {
+        if (now - state.at > LIVE.latestMs || state.value.length < LIVE.minChars || seen.has(state.value)) continue;
+        seen.add(state.value);
+        list.push({ value: state.value, reason: field.reason });
+      }
+    }
+    this.typedCache = { version: this.fieldsVersion, at: now, list };
+    return list;
+  }
+
+  /**
    * secrets() as a map from each value, as typed and as sent, trimmed too,
    * to its reason: a value cut inside an emoji holds a lone surrogate, which
    * a document, a message and a request write as U+FFFD.

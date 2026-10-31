@@ -123,13 +123,15 @@ codebases or clients apart on a shared server.
 | Ingest secret | empty | The server's `NETCAPTURE_SECRET`. |
 | Project | `default` | Project for new captures. Also selectable in the popup. |
 | Upload while recording | on | When off, nothing is sent to the server. |
-| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Light** is Network only with **Actions**: what happens on the page as well (see [Page activity](#page-activity)), which `netcapture timeline` reads with the requests ([docs/cli.md](cli.md#reading-a-capture)). **Standard** is Light with **Outlines**: what the page showed as well, which `netcapture outline` reads. **Custom** is any other choice of the seven settings below; changing one makes the choice Custom, unless the change makes a preset's choice, and picking a preset sets them back. The preset that records more of the page, Full site, comes in a later version, once the console and storage it records are built; its Page snapshots, Screenshots and Reload open tabs at Start are offered under Custom meanwhile. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
+| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Light** is Network only with **Actions**: what happens on the page as well (see [Page activity](#page-activity)), which `netcapture timeline` reads with the requests ([docs/cli.md](cli.md#reading-a-capture)). **Standard** is Light with **Outlines**: what the page showed as well, which `netcapture outline` reads. **Custom** is any other choice of the nine settings below; changing one makes the choice Custom, unless the change makes a preset's choice, and picking a preset sets them back. The preset that records more of the page, Full site, comes in a later version, once its WACZ additions are built; its Page snapshots, Screenshots, Console, Storage and Reload open tabs at Start are offered under Custom meanwhile. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
 | Response bodies | Text only | Text only, everything (including images and binaries), or none (headers and timings only). Text is every `text/` type; JSON and JavaScript under each of their names (`application/javascript`, `application/x-javascript`, `application/ecmascript`); XML, urlencoded forms and GraphQL; newline-delimited JSON (`application/x-ndjson`); and every type with a `+json` or `+xml` suffix, such as `application/problem+json`, `application/manifest+json`, `application/atom+xml` and `image/svg+xml`. A body of no type at all, up to 64 KB, is kept when its bytes are text: UTF-8, with no NUL character. Chrome hands such a body over as base64, as it does some bodies of text, such as newline-delimited JSON; those are kept as text too, when their bytes are UTF-8. |
 | Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. With **Response bodies** set to everything and No limit, as for a capture of a whole site, a WebSocket frame or an event stream's message is kept up to 1 MiB (1,048,576 bytes), where otherwise up to 65,536 bytes. A request body is kept whatever the setting, up to what Chrome hands over (see [Limitations](#limitations)). A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
 | Actions | off | Record page activity: navigations, with the page's title, tabs opened, brought to the front and closed, dialogs and marks, as Chrome's debugger reports them, and clicks, form submits, keys, scrolls, what is typed or chosen, files and drags, each with a description of what it was on, from the page agent; on the page sites chosen at Start (see [Page activity](#page-activity)). What is typed is recorded as values, never keystrokes, a credential's masked with Mask credentials on. |
 | Outlines | off | Record what the page shows, as outlines: its landmarks, headings, forms, the controls it shows with what each holds, its dialogs and status messages, and the first rows of its tables and items of its lists, once the page has settled after it loaded, after a click, a submit or Enter, a route change, a change the page made to answer what was typed, when the popup's **Snapshot now** is clicked, and at Stop; on the page sites chosen at Start (see [Page activity](#page-activity)). A credential's value is masked with Mask credentials on. |
 | Page snapshots | off | Record the page as it stood, as **snapshots**: its HTML and styles after its scripts ran, with every script removed and its links made inert, and its frames, stitched together, once the page has settled after it loaded, a route change, or a click, a submit or Enter that changed what it shows, when the popup's **Snapshot now** is clicked, and at Stop; on the page sites chosen at Start (see [Snapshots and screenshots](#snapshots-and-screenshots)). The stylesheets, fonts, images and media the page loads are kept as blobs at any size, of the types **Response bodies** keeps: with Text only, stylesheets, and fonts and images not at all. Needs a server with the `blobs` feature: without one, or with uploading off, nothing is snapshotted, and the popup says so. A credential's value is masked with Mask credentials on. |
 | Screenshots | off | Record what the active tab shows, as a WebP image, after each snapshot, or with Page snapshots off after each outline, at most one every 2 seconds. **Screenshots are not masked**: whatever is on screen, a credential included, is in them, which the popup says beside the switch. Needs a server with the `blobs` feature, as snapshots do. |
+| Console | Off | **Browser messages** records the warnings and errors the browser itself logs in the pages on the page sites chosen at Start, as `log` events: a request that failed and is not recorded otherwise, a deprecation, an intervention, blocked mixed content, a Content-Security-Policy violation (see [Browser messages and storage](#browser-messages-and-storage)). Never what the page's scripts log with `console`, nor the errors they throw, which a page can tell are being read. A credential in a message, or in the URL it names, is masked with Mask credentials on. |
+| Storage | off | Record what the pages on the page sites keep: their `localStorage` and `sessionStorage`, as they are at first and as they change, read about once a second; the schemas of their IndexedDB databases, their stores, indexes and how many records each holds, never the records; and the attributes of the cookies each request sends and each response sets, with those Chrome withheld or refused (see [Browser messages and storage](#browser-messages-and-storage)). With Mask credentials on, a value stored under a credential's name, a card number, and a value typed into a credential field are masked. **Other values, sign-in tokens among them, are recorded as they are**, which the popup says beside the switch: a capture with Storage on is as sensitive as one with cookies. |
 | Reload open tabs at Start | off | Reload the tabs open when recording starts, on the page sites chosen, or with no page stream on every tab recorded, so that their first page is recorded whole, its stylesheets and images included, as a snapshot of it needs. Only a page reached by typing, a bookmark, a search or a link is reloaded; any other, as one a form submitted or the person reloaded, is loaded again at its URL, never submitted again. With Page snapshots on and this off, the popup says that the first page of each tab open is incomplete. |
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
@@ -201,7 +203,8 @@ has answered (see [Reliability](#reliability)).
 | `outlines` | Whether outlines of what the page showed were recorded (**Outlines**; see [Page activity](#page-activity)) |
 | `snapshots`, `screenshots` | Whether snapshots and screenshots of the page were recorded (**Page snapshots**, **Screenshots**; see [Snapshots and screenshots](#snapshots-and-screenshots)): `false` with `off` saying `"server"` when the server did not offer the `blobs` feature at Start, or uploading was off |
 | `reloadAtStart` | Whether the tabs open at Start were reloaded (**Reload open tabs at Start**) |
-| `console`, `storage` | Page activity that later versions record. This version records none of it: each is `"off"` |
+| `console` | Whether the browser's messages were recorded (**Console**): `"browser"`, or `"off"` |
+| `storage` | Whether storage, database schemas and cookie attributes were recorded (**Storage**): `"changes"`, or `"off"` |
 | `pages` | The sites page activity was recorded on (see [Page sites](#page-sites)), or `"all"`. Present only when page activity was |
 | `pageIgnore` | How many selectors of **Never describe elements matching** were applied, at most 100, not the selectors. Present only when page activity was recorded |
 | `off` | What was chosen but not recorded, and why: `"extension"` when this version does not record it, as for a preset of a later version saved in Settings; `"server"` for snapshots and screenshots the server could not store, having no `blobs` feature, or none with uploading off |
@@ -248,6 +251,8 @@ Entries follow HAR 1.2 with additional fields, including:
 | `response.content._bodySkipped` | The body was not kept: `too-large` (over Largest body to keep, or refused with the entry by the server as too large), `too-large-for-server` (larger than the server accepts in one upload, which the extension knew before sending it, or, as a blob, refused by the server as too large), `binary` (a type that is not text, under Text only), `blob-rejected` (refused by the server as a blob), `queue-full` (the blobs waiting in this browser were at their limit) or `write-failed` (this browser could not write its blob to the extension's storage, even after trying again: the request is kept without it); see [Bodies stored once](#bodies-stored-once) |
 | `response.content._blob`, `request.postData._blob` | The body is stored once in the project, as a blob: `{digest, bytes}`, its SHA-256 and its length, in place of its `text`, which reads of the server put back (see [Bodies stored once](#bodies-stored-once)) |
 | `request.postData._encoding` | `base64` when the request body is binary (not valid UTF-8): `text` then holds its bytes in base64, as `response.content.encoding` marks a binary response body. So is a `text/plain` or multipart form that a page in a legacy charset such as windows-1252 submits with letters outside ASCII, whose text Chrome hands over without those bytes; a urlencoded form percent-encodes them, and stays text. A text body has no `_encoding` |
+| `request.cookies`, `response.cookies` | The cookies the request sent and the response set, `{name, value}` and the attributes a `Set-Cookie` line gives (`path`, `domain`, `expires`, `httpOnly`, `secure`). With **Storage** on, those a request sent gain their attributes as Chrome holds them, `expires` as an ISO date and none for a session cookie, with `sameSite` and `partitionKey`; those a response set gain `sameSite`, `partitionKey` when the line is `Partitioned`, and `_blocked`, Chrome's reasons for refusing to store it, such as `["SameSiteNoneInsecure"]`. Values follow **Redact cookies and auth headers** as the headers do: with it on, the cookies keep their names and attributes, their values `[redacted]` |
+| `request._blockedCookies` | With **Storage** on: the cookies Chrome withheld from the request, each with its attributes and `_blocked`, Chrome's reasons (`["NotOnPath"]`, `["SameSiteStrict"]`), and never its value, which was not sent. At most 50 |
 | `request.postData._bodySkipped` | The request body was not kept because the entry was too large to upload: `too-large-for-server` when the extension knew the server's limit before sending it, `too-large` when the server refused it; or, kept as a blob, `blob-rejected`, `too-large-for-server`, `queue-full` or `write-failed`, as for a response body |
 
 ### Live channels
@@ -416,6 +421,13 @@ Whatever the settings say:
 - **The extension's own requests.** Uploads, the capabilities handshake and
   the project list go to the server's origin, from the extension's service
   worker, which is never attached.
+- **What a page's scripts log, and what they throw.** The debugger reports
+  them through its Runtime domain, which pages can tell is enabled. The
+  extension never enables it: **Console** records what the browser itself
+  logs.
+- **What databases and caches hold.** **Storage** records a database's
+  schema, never its records, and nothing of Cache Storage or of the page's
+  service workers.
 
 ## Page activity
 
@@ -424,7 +436,10 @@ With **Actions** on, a capture also records what happens on the page, as
 without any script in the page, and from the [page agent](#the-page-agent), a
 script the extension runs in the pages it records, which the pages cannot
 see. With **Outlines** on, the page agent also records what the page showed,
-as outlines. [docs/events.md](events.md) describes each kind.
+as outlines. With **Console** and **Storage** on, it records what the page
+leaves behind it, the browser's messages and its storage ([Browser messages
+and storage](#browser-messages-and-storage)). [docs/events.md](events.md)
+describes each kind.
 
 - **Navigations**: the page each tab showed when recording started, every
   document loaded, route changes of single-page apps, pages restored from the
@@ -464,6 +479,10 @@ as outlines. [docs/events.md](events.md) describes each kind.
   and styles with every script removed, and its frames, stitched together;
   and **screenshots**, with **Screenshots** on, of the active tab
   ([Snapshots and screenshots](#snapshots-and-screenshots)).
+- **The browser's messages**, with **Console** set to **Browser messages**,
+  and **storage**, with **Storage** on: what the page keeps in Web Storage,
+  the schemas of its databases, and the attributes of its cookies
+  ([Browser messages and storage](#browser-messages-and-storage)).
 - **The recording itself**: a `session` event when it starts and whenever it
   resumes, carrying the [policy](#the-policy), and a `gap` event for what was
   not recorded, as while the service worker restarted.
@@ -480,7 +499,8 @@ Page activity is recorded only in tabs whose top-level page is on the sites
 chosen when recording starts. The network is recorded as **Tabs** and the
 URL filters say, whatever the sites.
 
-- **The Pages line.** With Actions or Outlines on, the popup shows **Pages
+- **The Pages line.** With a page stream on, Actions, Outlines, Page
+  snapshots, Screenshots, Console or Storage, the popup shows **Pages
   on:** and the site of the active tab, its host without a leading `www.`,
   such as `blog.example.com`. **change** opens a box for other sites,
   separated by commas, and **All sites**. The choice is for the next capture
@@ -524,11 +544,11 @@ its operator turns the feature off, is sent no more, with a gap to say so.
 ### The page agent
 
 The agent is a content script: the files `mask.js`, `page/describe.js`,
-`page/outline.js`, `page/snapshot.js` and `page/agent.js`, which Chrome runs in an isolated world
+`page/outline.js`, `page/snapshot.js`, `page/storage.js` and `page/agent.js`, which Chrome runs in an isolated world
 of the extension's own, in every frame, so that the page's scripts cannot see
 it, call it or change what it reads, and it cannot change the page.
 
-- **Registered while recording.** With Actions, Outlines, Page snapshots or Screenshots on, Start
+- **Registered while recording.** With Actions, Outlines, Page snapshots, Screenshots or Storage on, Start
   registers it for every frame of every page, cross-origin, `about:blank`
   and `srcdoc` frames included, but the netcapture server's, and injects it
   into the tabs it attaches, which loaded their pages before. Stop
@@ -983,6 +1003,230 @@ hardware, and the slowed run an estimate: the serializer is still to be
 measured on a mid-range Windows machine, which has to be done before a
 release offers the Full site preset (design risk 3), and has not been yet.
 
+### Browser messages and storage
+
+With **Console** set to **Browser messages**, a capture records the warnings
+and errors the browser itself logs in the pages on the page sites, as `log`
+events. With **Storage** on, it records what those pages keep: their Web
+Storage, as `storage` events, the schemas of their IndexedDB databases, as
+`idb` events ([docs/events.md](events.md#the-background-stream)), and the
+attributes of their cookies, on the entries (see
+[What is recorded](#what-is-recorded)). Both need the server's `events`
+feature for their events, as all page activity does; cookie attributes go
+with the entries to any server.
+
+- **The browser's messages** come from the debugger's Log domain, which is
+  enabled on every session of a recorded tab, its frames' and workers'
+  included. It reports what the browser says, never what the page's
+  scripts log: that, and the errors scripts throw, the debugger reports
+  through its Runtime domain, which pages can tell is enabled, and which
+  the extension never enables. Of each tab, only warnings and errors are
+  kept, at most 10 a second and 2,000 a capture, a `gap` saying what was
+  over; not those Chrome kept from before the tab was attached, which it
+  repeats once the domain is enabled (a frame or a worker attached later
+  is heard from its start), nor those of a page Chrome prerenders until it
+  is shown, nor a failed request's when the request is an entry, which
+  says as much, nor those of an out-of-process frame or a worker the
+  exclude filter leaves out, or that such a frame started, or of the
+  netcapture server. A frame in the page's own process logs on the page's
+  session, which does not say which frame logged: its messages are left
+  out only by the URL they name, and those of a frame inside an element
+  **Never describe** keeps out cannot be told apart from the page's.
+- **Web Storage.** Chrome does not let an extension's debugger use its
+  DOMStorage and IndexedDB domains, so the [page agent](#the-page-agent)
+  reads storage from inside the page, in its isolated world, which shares
+  the frame's origin, and so its storage, with none of the page's scripts.
+  It hooks nothing, and a page cannot tell it is read. Nothing is read in a
+  frame inside an element **Never describe** keeps out, checked again at
+  each read, since a page can move a frame. Once armed, it reads its frame's
+  `localStorage` and `sessionStorage` as a baseline, at most 1,000 keys of
+  each, and then about once a second, sending what changed: less often where
+  a read costs more, so that reading takes at most 0.4% of the main thread,
+  but at least every 10 seconds, and every 10 seconds while the page is
+  hidden; once more as the page is hidden or goes, and at Stop, which waits
+  for it. Local storage is the origin's in every tab, so the service worker
+  keeps what each area held as last read, and records a change two agents
+  see once: each key with a fingerprint of its value, its length and a hash,
+  never the value. A value over 8 KB is recorded by its length and the
+  SHA-256 of what masking left of it; on a server with the `blobs` feature,
+  for a capture whose bodies are stored once, as a blob, which the event
+  refers to, at most once a minute for a key, since a page may write a large
+  value at every change, and only while the blobs waiting in this browser
+  are under their limit and one upload carries it; the digest says why
+  otherwise. At most 50 events a second a tab, after a burst of 100, and
+  10,000 a capture, the schemas counted with them, and at most 500 areas and
+  50 databases an origin told apart; what is over is a `gap` that names the
+  kinds left out.
+- **IndexedDB schemas.** The agent lists its origin's databases and opens
+  each without a version, which never upgrades it, for its stores, their
+  key paths and indexes, and how many records each holds, never a record:
+  the stores from a transaction that makes no request, then each store
+  counted in a read-only transaction of its own. Chrome counts a store by
+  walking every record, and holds the page's writes to it and its
+  upgrades until the count ends, so the agent counts at most 10,000
+  records of a store, walking at most twice as many, and says of one
+  holding more that it does (see
+  [What reading storage costs](#what-reading-storage-costs)). It closes
+  the database once read, at once should the page ask for a newer
+  version, giving up the count under way, and as soon as it opens when
+  the agent gave up waiting for it first (an open waits behind a page's
+  upgrade, at most 1.5 seconds here), so that the page is never held up.
+  It reads them a second after its document has loaded, when the page has
+  opened and upgraded its own, at Stop, and whenever the debugger's
+  Storage domain, which the extension may use, says the list of the
+  page's databases changed, which it says of the storage key of the
+  tab's top frame (Chrome 142 and later give it as `Storage.getStorageKey`,
+  older ones as `Storage.getStorageKeyForFrame`). Should the debugger not
+  say, for any reason, a `gap` of `idb` events, reason `untracked`, says
+  that a database the page creates and deletes between two reads is not
+  recorded. Only the lowest armed frame of an origin in a
+  tab reads them, since the others would read the same. A schema is
+  recorded when it differs from the last recorded for that database, and
+  a database no longer listed as deleted.
+- **Cookies.** Chrome reports with each request the cookies it considered,
+  and with each response those it refused to store. With Storage on, the
+  entries' cookies gain what it says (see
+  [What is recorded](#what-is-recorded)); with Storage off, they are
+  recorded as before, parsed from the headers.
+- **Masking.** With [Mask credentials](#credential-masking) on, a log
+  message's text and URL, and a storage key, are masked as free text: the
+  URLs in them as URLs, then credentials written as `name=value` or
+  `"name": "value"`, card numbers written in groups, and the values typed
+  into credential fields, once the page agents have handed over those
+  typed before, as a request is: the debugger can report a message about
+  a URL a page made of a password before the agent's port has said what
+  was typed. A storage value is masked whole when its key
+  names a credential, when it is a card number, and when it is a value a
+  credential field held, as it was typed, URI-encoded, JSON-escaped or as
+  `JSON.stringify()` writes it, quotes and all; otherwise it is masked as a
+  request body is, a JSON value leaf by leaf, keeping the rest of its
+  bytes, a JSON string by what it holds, and as text by the values typed
+  into credential fields. The page agent masks first, before it sends what
+  it read, by every value a credential field of its document held, which
+  it keeps for as long as the document lives, wherever the masker finds
+  one in a request body: a stored value that is one, however short, as it
+  is, URI-encoded, JSON-escaped or as a JSON string, whole, and a JSON
+  leaf, escapes and all, a field of a form or a query or XML that is one
+  of 4 characters or more, and text that holds one of 6 or more, there,
+  in what a stored JSON string holds too; and whole, a value still
+  holding one of 6 characters or more as typed after that, between
+  characters that are neither letters nor digits, where no reading of
+  the masker reaches it, as XML inside a JSON leaf, JSON three deep or a
+  key, which a request body would keep; a value a page encodes
+  another way, in base64 or URI-encoded twice, is not recognised, in
+  storage as in a request. A page that stores a password field at each input
+  stores each state of it, its first characters too, which any read can
+  catch, and the agent's values outlast a restart of the service worker.
+  This masking runs on the page's main thread, so the agent first looks
+  at a value's escapes, in one pass, and hands the masker only a value
+  that holds a typed value as it is, or an escape that could read as part
+  of one in some reading of the masker's: JSON, markup, forms and URLs
+  full of escapes that cannot are sent as they are, and the agent masks
+  by the values typed alone, leaving the names of credentials and card
+  numbers to the service worker (see
+  [What reading storage costs](#what-reading-storage-costs)).
+  Those include a credential already in a field when the capture starts,
+  or filled in by a password manager, which the agent reads from the
+  page's password, one-time-code and card fields at each read, and hands
+  the service worker as it does one typed, so that the agents of the
+  origin's other tabs, which share its local storage, have it masked too.
+  The service worker masks the rest, by the values typed in every frame in
+  the last minute, once the agents have handed over those typed before. **Sign-in tokens, and any other value a server issued, are kept**,
+  as cookies are: a capture with Storage on is as sensitive as one with
+  cookies, and the popup says so beside the switch.
+
+#### What reading storage costs
+
+A read of an area runs on the page's main thread, in one synchronous call
+of the agent's: the Storage API's `key()` and `getItem()` for each key, and
+a comparison with the last read. Chrome hands the agent the strings its
+storage cache holds already, so a read copies little. The
+`background-stream` browser test
+([test/e2e/README.md](../test/e2e/README.md)) has the agent read pages
+holding 1,000 values of 1,000 characters and 200 of 10,000 for 12 seconds,
+with a change every 3 seconds, as is and with the page's main thread
+slowed four times, as the agent measures each read itself, and times a
+read and its comparison alone, 20 times. A read includes what the agent
+masks of it first, and its look at the page's credential fields (see
+Masking above). On an Apple A18 Pro with Chrome 156 on macOS, over five
+runs on 2026-10-29, the ranges of the five:
+
+| Page | Reads in 12 s | Median, 95th percentile, largest | Share of the main thread | A read and its comparison alone, median | Slowed 4x: median, largest |
+|---|---|---|---|---|---|
+| 1,000 values of 1,000 characters | 10 to 12 | 1.5 to 2.1 ms, 2.4 to 3.7 ms, 2.4 to 3.7 ms | 0.13 to 0.20% | 0.2 to 0.4 ms | 0.8 to 1.0 ms, 1.2 to 2.1 ms |
+| 200 values of 10,000 characters | 12 | 0.2 to 0.5 ms, 0.5 to 1.4 ms, 0.5 to 1.4 ms | 0.03 to 0.06% | 0.1 ms or less | 0.1 to 0.5 ms, 0.4 to 4.2 ms |
+
+The largest read is the first, the baseline, which also sends every value.
+Slowing the main thread did not make reads slower here: they are mostly
+the storage cache's, which runs as fast whatever the throttling, and
+`performance.now()` counts 0.1 ms steps in a page that is not
+cross-origin isolated. A page that keeps its storage under 1,000 keys and
+a few million characters costs well under 1% of its main thread; the agent
+reads a costlier one less often, so that its share stays at 0.4% or less.
+The test checks that the agent reads at most once a second and takes less
+than 2% of the main thread, which a slow machine still holds to.
+
+Once a credential has been typed, a read also masks what the page stores
+by it (see Masking above), on the same thread. The same test has the
+agent read a third page, its password field filled in before Start,
+whose 100 values of 1,000 characters and three of 200,000 full of
+escapes the page writes again at each change: JSON with JSON strings,
+line breaks and URL-encoded URLs in it, HTML with references, and a form
+of URL-encoded URLs whose last field is the password, URL-encoded. The
+agent's look at the escapes passes over the first two, and hands the
+masker the third alone, at most one value a read, which the test checks
+from what the agent says of itself. On the Mac, over two runs on
+2026-10-29, the ranges of the two:
+
+| | Reads in 12 s | A read: median, largest | The value masked: median, largest | Share of the main thread |
+|---|---|---|---|---|
+| As is | 2 to 3 | 17 to 37 ms, 33 to 37 ms | 9.8 to 22 ms, 19 to 22 ms | 0.53 to 0.59% |
+| Main thread slowed 4x | 2 | 87 to 103 ms, 87 to 103 ms | 56 to 65 ms, 56 to 65 ms | 1.3 to 1.4% |
+
+A value that holds a typed value is masked in one call of the masker,
+which takes the longer the longer the value: a page that writes such a
+value at each action has the agent's read, after it, be one task of its
+main thread of that length. The agent then waits longer before its next
+read, up to 10 seconds, which is why the share here is over 0.4%: the
+test checks that it is no more than 0.4% and a read every 10 seconds,
+which no machine's speed changes. A value with no typed value in it costs
+the look alone, one pass over it, a tenth of what the masker costs or
+less.
+
+A schema read runs off the main thread, in the database's own process,
+but holds each store while it counts its records: the page's writes to the
+store, and its upgrades, wait for it. Chrome counts a store by walking
+every record, which takes the longer the more it holds: on the Mac above,
+130 to 180 ms for 300,000 records and 580 ms for 1,000,000. So the agent
+walks at most 20,000 records of a store, and says of one holding more
+than 10,000 that it does (see
+[Browser messages and storage](#browser-messages-and-storage)), which
+holds a store about as long whatever it holds. The same test gives the
+page of 1,000 values a database whose store holds 500,000 records, and
+the page of 200 values one of 20,000, and has the agent read its schemas
+again each time the page creates or deletes a small database, every 3
+seconds; then, with each page's other databases deleted, it has the agent
+read the schemas 10 times, and times how long each count held the store,
+as the agent measures it, and Chrome's own count of the store, 3 times.
+On the Mac, over four runs on 2026-10-29, the ranges of the four:
+
+| | The agent's count of 20,000 records, median | Of 500,000, median | Chrome's own count of 20,000, median | Of 500,000, median |
+|---|---|---|---|---|
+| As is | 2.4 to 3.5 ms | 2.0 to 3.1 ms | 4.3 to 5.0 ms | 114 to 236 ms |
+| Main thread slowed 4x | 4.2 to 5.0 ms | 4.5 to 4.8 ms | 6.8 to 8.7 ms | 213 to 273 ms |
+
+On a GitHub Actions Linux runner (Intel Xeon Platinum 8573C, 2 CPUs,
+Chrome 156), in one run on 2026-10-29, Chrome's own count of the 500,000
+records took a median of 12 ms (31 ms with the main thread slowed), and
+the agent's counts while recording held the store a median of 6.3 ms
+(14.9 ms): half the time Chrome's count took there, where on the Mac it
+was a fiftieth or less. How the agent's count compares with Chrome's
+depends on the machine; that it stops at 10,000 records does not. So the
+test checks what holds on any machine: that the agent says of both
+stores that they hold more than 10,000 records, as it reads them and in
+the capture, and that it holds the store of 500,000 no longer than the
+one of 20,000, a median at most twice that and 1 ms.
+
 ### Value links
 
 With Actions on, the service worker compares what a person committed with
@@ -1092,7 +1336,10 @@ them in headers.
   clipped;
 - with [Actions or Outlines](#page-activity) on, the values typed into
   credential fields on the page, whatever name a request sends them under:
-  see **Typed values** below.
+  see **Typed values** below;
+- with **Console** and **Storage** on, the browser's messages and what the
+  page stores, by the same rules (see
+  [Browser messages and storage](#browser-messages-and-storage)).
 
 The URLs of tabs that could not be attached or detached, which the popup
 lists and the extension keeps with its state, are masked too.
@@ -1555,6 +1802,19 @@ masked.
   is usually missing.
 - Snapshots and screenshots stay out of **Save .har**: their events are in
   `log._events`, naming blobs that only the server keeps.
+- Storage is read about once a second, not as it is written: a key
+  written several times between two reads is recorded as its last value,
+  and one written and removed between them not at all. A frame's own
+  storage, as a payment form's of another origin, is read once its agent
+  is armed, which for a frame inside the page is once a person has acted
+  in it. Chrome refuses an extension's debugger the DOMStorage and
+  IndexedDB domains, which would report each write: `'DOMStorage.enable'
+  wasn't found`.
+- The cookies of a WebSocket's handshake are recorded as its headers give
+  them, without the attributes Storage adds to other requests' cookies.
+- **Console** records the browser's own messages only. Chrome 156 logs a
+  page's `console` calls and uncaught errors only to its Runtime domain,
+  never enabled (see [What is never recorded](#what-is-never-recorded)).
 - Only Chromium-based browsers are supported, from version 125.
 
 ## Source layout
@@ -1569,7 +1829,9 @@ masked.
 | `page/describe.js` | The page agent's target descriptors, and which fields hold credentials, split boxes among them: a classic script in the agent's isolated world, which defines `globalThis.netcaptureDescribe` |
 | `page/outline.js` | Outlines: a frame's visible structure, its landmarks, headings, forms, controls with their values masked, dialogs, live regions and the first rows and items of its tables and lists, within budgets of elements, nodes, bytes and time. A classic script in the agent's isolated world, which defines `globalThis.netcaptureOutline` |
 | `page/snapshot.js` | Snapshots: a frame's document serialized as HTML no script can run in (`snapshot/1`), its resources in the reversible `../w/` layout, its sheets from the CSSOM and cached per capture, its shadow roots declarative, its fields masked, its frames placeholders by index, within budgets of elements, characters and time; and its canvases encoded after. A classic script in the agent's isolated world, which defines `globalThis.netcaptureSnapshot` |
-| `page/agent.js` | The page agent: arming, the listeners, what is typed and when it is committed, live values, when to take an outline and ask for a snapshot, the survey of its frames and its snapshot for the service worker, and the port to it. A classic script run after `mask.js`, `page/describe.js`, `page/outline.js` and `page/snapshot.js` |
+| `page/agent.js` | The page agent: arming, the listeners, what is typed and when it is committed, live values, when to take an outline and ask for a snapshot, the survey of its frames and its snapshot for the service worker, when to read storage, and the port to it. A classic script run after `mask.js`, `page/describe.js`, `page/outline.js`, `page/snapshot.js` and `page/storage.js` |
+| `activity.js` | The background stream: the browser's log messages, the storage and schemas the page agent reads, as `log`, `storage` and `idb` events, masked, with their caps and the gaps they leave. Pure |
+| `page/storage.js` | Web Storage and IndexedDB schemas as the page agent reads them: an area's keys and values, what changed since the last read, and each database's stores, indexes and record counts. A classic script in the agent's isolated world, which defines `globalThis.netcaptureStorage` |
 | `snapshots.js` | Snapshots and screenshots as the service worker records them: which frames a snapshot takes in, their documents stitched by index paths, the assets map and each snapshot's resource map, the screenshot asked of Chrome, and when each is taken, put off or skipped. Pure |
 | `mask.js` | Credential masking: the rules, the live-value rule, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, the page agent loads it first, and the tests load it through `node:vm` |
 | `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time, as every command the page recorder sends |
@@ -1579,7 +1841,7 @@ masked.
 | `upload.js` | Protocol client: handshake, compression, upload, `have` and `blob` |
 | `config.js` | Settings, defaults and project list |
 | `policy.js` | What a capture records: the presets, the recording choice kept in Settings and its migration, and the policy pinned at Start. Pure, so the popup, Settings, the service worker and the CLI share it |
-| `record-controls.js` | The Record, Bodies, Cap, Actions, Outlines, Page snapshots, Screenshots and Reload open tabs at Start controls the popup and Settings share |
+| `record-controls.js` | The Record, Bodies, Cap, Actions, Outlines, Page snapshots, Screenshots, Console, Storage and Reload open tabs at Start controls the popup and Settings share |
 | `baked.js` | Default server address. Empty in source; set in a server download |
 | `popup.*`, `options.*` | User interface |
 | `offscreen.*` | Keeps the service worker alive while recording, and while uploading after Stop; answers **Save .har** with the file `har-export.js` makes |

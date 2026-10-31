@@ -58,9 +58,9 @@ jobs:
           node reference-server/tests/blob-sweep.test.mjs http://127.0.0.1:3000 "$NETCAPTURE_DIR"
 
   browser:
-    # The browser tests in three shards side by side, each a job of its own,
+    # The browser tests in four shards side by side, each a job of its own,
     # so that each stays within an hour even if every run in it hangs.
-    name: browser (${{ matrix.shard }}/3)
+    name: browser (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     # The browser tests' own limit below, with room for the set-up before
     # them and the upload of their logs after.
@@ -69,8 +69,8 @@ jobs:
       # Every shard runs to the end, so that one push shows every failure.
       fail-fast: false
       matrix:
-        # 3, the number of shards, is also in the job's name and E2E_SHARD.
-        shard: [1, 2, 3]
+        # 4, the number of shards, is also in the job's name and E2E_SHARD.
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -104,22 +104,27 @@ jobs:
       - name: Browser tests
         # run.mjs stops a run still going after E2E_TIMEOUT_MIN minutes, kills
         # it 20 s later, and waits at most 5 s more for its output. The
-        # slowest run takes about a minute, so 3 leaves it room. E2E_SHARD
-        # gives each shard the fixture site's test and every third one of the
-        # 39 runs after it (37 scenarios and 2 compatibility runs), so a
-        # shard has at most 14 runs. Even if all 14 hang, that is 14 x 3 min
-        # 25 s, 47 min 50 s, under the step's 50 minutes, so run.mjs prints
-        # its summary within the step's limit.
-        # Every third run added to test/e2e/scenarios adds 3 min 25 s to that
-        # sum: raise this limit and the job's with it, or add a shard. A step
-        # past its limit fails, and the logs are uploaded; a job past its
-        # limit is cancelled.
+        # slowest run, background-stream, takes about 135 to 140 s (140 s
+        # here), 87 s of it fixed waits. A run here has taken up to 1.8 times
+        # as long as on the machine docs/extension.md measures on
+        # (outline-cost, 41 s and 74 s), and only the rest of this one would
+        # grow, so 4 leaves it room. E2E_SHARD gives each shard the fixture
+        # site's test and every fourth one of the 40 runs after it (38
+        # scenarios and 2 compatibility runs), so a shard has at most 11
+        # runs. Even if all 11 hang, that is 11 x 4 min 25 s, 48 min 35 s,
+        # under the step's 50 minutes, so run.mjs prints its summary within
+        # the step's limit.
+        # Every fourth run added to test/e2e/scenarios adds 4 min 25 s to
+        # that sum, and the 41st run after the fixture site's test takes it
+        # past the limit: add a shard then, or raise this limit and the
+        # job's with it. A step past its limit fails, and the logs are
+        # uploaded; a job past its limit is cancelled.
         timeout-minutes: 50
         env:
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
           E2E_OUT: ${{ runner.temp }}/browser-tests
-          E2E_SHARD: ${{ matrix.shard }}/3
-          E2E_TIMEOUT_MIN: 3
+          E2E_SHARD: ${{ matrix.shard }}/4
+          E2E_TIMEOUT_MIN: 4
         run: npm run test:browser
       - name: Logs of the browser tests
         # Also when the job was cancelled, by hand or at its time limit.

@@ -502,6 +502,10 @@ export class Extension {
               snapshots: $('#snapshots') ? $('#snapshots').checked : null,
               screenshots: $('#screenshots') ? $('#screenshots').checked : null,
               reloadAtStart: $('#reloadAtStart') ? $('#reloadAtStart').checked : null,
+              // The background stream; null in a release without it.
+              console: $('#console') ? $('#console').value : null,
+              storage: $('#storage') ? $('#storage').checked : null,
+              storageNote: $('#storageNote') ? visible('#storageNote') : null,
               screenshotNote: visible('#screenshotNote'),
               reloadNote: $('#reloadNote') ? visible('#reloadNote') : null,
               blobsNote: $('#blobsNote') && visible('#blobsNote') ? $('#blobsNote').textContent : null,
@@ -609,22 +613,25 @@ export class Extension {
    * Choose what the next capture records in the popup, as a person does:
    * the Record choice (`preset`, such as 'network' or 'custom'), then
    * Bodies ('text', 'all' or 'none'), then Cap (bytes, or null for No
-   * limit), then Actions (true or false), each one given. Each change is
+   * limit), then Console ('off' or 'browser'), then the switches (true or
+   * false; Storage true for 'changes'), each one given. Each change is
    * saved as it is made; resolves to the record stored once the last one is.
    * Picking Custom saves nothing, since the switches are what make a record
    * Custom: it opens Streams.
    */
-  async chooseRecording({ preset, bodies, cap, actions, outlines, snapshots, screenshots, reloadAtStart } = {}, { page: over } = {}) {
+  async chooseRecording({ preset, bodies, cap, console: consoleLog, actions, outlines, snapshots, screenshots, storage, reloadAtStart } = {}, { page: over } = {}) {
     const page = await this.openPopup(over ? { page: over } : undefined);
     await this.waitForPopup((p) => p.record && !p.record.disabled, { what: 'the Record controls enabled' });
     const steps = [
       ['#preset', preset, (r) => r.preset === preset],
       ['#bodies', bodies, (r) => r.bodies === bodies],
       ['#cap', cap === undefined ? undefined : cap === null ? 'none' : String(cap), (r) => r.maxBodyBytes === cap],
+      ['#console', consoleLog, (r) => r.console === consoleLog],
     ];
     for (const [selector, value, saved] of steps) {
       if (value === undefined) continue;
       await page.select(selector, value);
+      if (selector === '#console') await page.$eval('#streams', (el) => (el.open = true));
       if (value === 'custom') {
         await waitFor(() => page.$eval('#streams', (el) => el.open), { timeout: 5000, what: 'Streams opened by Custom' });
         continue;
@@ -635,13 +642,15 @@ export class Extension {
       }, { timeout: 5000, what: `${selector} ${value} saved` });
     }
     // Each switch is under Streams, which is opened to click it.
-    for (const [name, value] of Object.entries({ actions, outlines, snapshots, screenshots, reloadAtStart })) {
+    for (const [name, value] of Object.entries({ actions, outlines, snapshots, screenshots, storage, reloadAtStart })) {
       if (value === undefined) continue;
       await page.$eval('#streams', (el) => (el.open = true));
       if ((await page.$eval(`#${name}`, (el) => el.checked)) !== value) await page.click(`#${name}`);
+      // Storage is a choice of two values, shown as a checkbox.
+      const saved = name === 'storage' ? (value ? 'changes' : 'off') : value;
       await waitFor(async () => {
         const { record } = await this.getSettings(['record']);
-        return record?.[name] === value;
+        return record?.[name] === saved;
       }, { timeout: 5000, what: `${name} ${value} saved` });
     }
     return (await this.getSettings(['record'])).record;

@@ -3751,6 +3751,117 @@ const message = (capture, id, ts, i, data = JSON.stringify({ i })) =>
   });
 }
 
+// --- cookie attributes (the Storage stream) ------------------------------------
+
+/** A request with its cookies as Chrome reports them on the wire, and the cookies it considered (associatedCookies). */
+async function cookieRequest(capture, { id = 'ck.1', cookieHeader = 'session=abc123; theme=dark', setCookie = ['next=1; Path=/; SameSite=Strict; Secure', 'cross=2; SameSite=None; Secure; Partitioned', 'refused=3; SameSite=None'] } = {}) {
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+    requestId: id,
+    wallTime: 1_756_000_000,
+    timestamp: 1000,
+    type: 'Fetch',
+    request: { url: 'https://blog.example.com/api/me', method: 'GET', headers: {} },
+  });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSentExtraInfo', {
+    requestId: id,
+    headers: { cookie: cookieHeader },
+    associatedCookies: [
+      { blockedReasons: [], exemptionReason: 'None', cookie: { name: 'session', value: 'abc123', domain: 'blog.example.com', path: '/', expires: -1, session: true, httpOnly: true, secure: true, sameSite: 'Lax', size: 13 } },
+      { blockedReasons: [], cookie: { name: 'theme', value: 'dark', domain: '.example.com', path: '/', expires: 1_790_000_000, session: false, httpOnly: false, secure: false, size: 9, partitionKey: { topLevelSite: 'https://example.com', hasCrossSiteAncestor: false } } },
+      { blockedReasons: ['SameSiteStrict', 'not a reason!'], cookie: { name: 'strict', value: 'withheld-value', domain: 'blog.example.com', path: '/', expires: -1, session: true, httpOnly: false, secure: true, sameSite: 'Strict' } },
+    ],
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceived', {
+    requestId: id,
+    type: 'Fetch',
+    hasExtraInfo: true,
+    response: { status: 200, mimeType: 'application/json', headers: { 'content-type': 'application/json' } },
+  });
+  await capture.handleEvent(TAB, 'Network.responseReceivedExtraInfo', {
+    requestId: id,
+    statusCode: 200,
+    headers: { 'content-type': 'application/json', 'set-cookie': setCookie.join('\n') },
+    blockedCookies: [{ blockedReasons: ['SameSiteNoneInsecure'], cookieLine: 'refused=3; SameSite=None', cookie: { name: 'refused', value: '3', domain: 'blog.example.com', path: '/api', expires: -1, session: true, httpOnly: false, secure: false, sameSite: 'None' } }],
+    exemptedCookies: [],
+    cookiePartitionKey: { topLevelSite: 'https://example.com', hasCrossSiteAncestor: false },
+  });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1 });
+}
+
+{
+  const { capture, entries } = makeCapture({}, { 'ck.1': '{}' }, { cookies: true });
+  await cookieRequest(capture);
+  const [entry] = entries;
+  check("with Storage on, each cookie a request sent gains its attributes as Chrome holds it: domain, path, expires, httpOnly, secure, sameSite and partitionKey", () => {
+    assert.deepEqual(entry.request.cookies, [
+      { name: 'session', value: 'abc123', domain: 'blog.example.com', path: '/', httpOnly: true, secure: true, sameSite: 'Lax' },
+      { name: 'theme', value: 'dark', domain: '.example.com', path: '/', expires: new Date(1_790_000_000_000).toISOString(), httpOnly: false, secure: false, partitionKey: { topLevelSite: 'https://example.com', hasCrossSiteAncestor: false } },
+    ]);
+  });
+  check('a cookie Chrome withheld from the request is listed apart, with why, and never its value', () => {
+    assert.deepEqual(entry.request._blockedCookies, [{ name: 'strict', domain: 'blog.example.com', path: '/', httpOnly: false, secure: true, sameSite: 'Strict', _blocked: ['SameSiteStrict'] }]);
+    assert.ok(!JSON.stringify(entry).includes('withheld-value'));
+  });
+  check('each cookie a response set gains its SameSite, its partition when it is partitioned, and why Chrome refused to store it', () => {
+    assert.deepEqual(entry.response.cookies, [
+      { name: 'next', value: '1', path: '/', secure: true, sameSite: 'Strict' },
+      { name: 'cross', value: '2', secure: true, sameSite: 'None', partitionKey: { topLevelSite: 'https://example.com', hasCrossSiteAncestor: false } },
+      { name: 'refused', value: '3', sameSite: 'None', _blocked: ['SameSiteNoneInsecure'] },
+    ]);
+  });
+}
+
+{
+  const { capture, entries } = makeCapture({ redactSecrets: true }, { 'ck.1': '{}' }, { cookies: true });
+  await cookieRequest(capture);
+  const [entry] = entries;
+  check('with Redact cookies and auth headers on, the cookies sent and set keep their names and attributes, their values redacted', () => {
+    assert.deepEqual(
+      entry.request.cookies.map((c) => [c.name, c.value, c.domain]),
+      [
+        ['session', '[redacted]', 'blog.example.com'],
+        ['theme', '[redacted]', '.example.com'],
+      ],
+    );
+    // Every cookie the response set, as the Set-Cookie lines Chrome reports give them, those it stored too.
+    assert.deepEqual(entry.response.cookies, [
+      { name: 'next', value: '[redacted]', path: '/', secure: true, sameSite: 'Strict' },
+      { name: 'cross', value: '[redacted]', secure: true, sameSite: 'None', partitionKey: { topLevelSite: 'https://example.com', hasCrossSiteAncestor: false } },
+      { name: 'refused', value: '[redacted]', sameSite: 'None', _blocked: ['SameSiteNoneInsecure'] },
+    ]);
+    assert.deepEqual(entry.response.headers.filter((h) => h.name === 'set-cookie').map((h) => h.value), ['[redacted]', '[redacted]', '[redacted]']);
+    for (const value of ['abc123', 'dark', 'withheld-value', 'next=1', 'cross=2', 'refused=3']) assert.ok(!JSON.stringify(entry).includes(value), value);
+  });
+}
+
+{
+  // Redacted, a response Chrome reports no Set-Cookie lines of, as without ExtraInfo: those it said it refused.
+  const { capture, entries } = makeCapture({ redactSecrets: true }, { 'ck.1': '{}' }, { cookies: true });
+  await cookieRequest(capture, { setCookie: [] });
+  const [entry] = entries;
+  check('with Redact on and no Set-Cookie line, the cookies a response set are those Chrome said it refused, values redacted', () => {
+    assert.deepEqual(entry.response.cookies, [{ name: 'refused', value: '[redacted]', domain: 'blog.example.com', path: '/api', httpOnly: false, secure: false, sameSite: 'None', _blocked: ['SameSiteNoneInsecure'] }]);
+  });
+}
+
+{
+  const { capture, entries } = makeCapture({}, { 'ck.1': '{}' });
+  await cookieRequest(capture);
+  const [entry] = entries;
+  check('with Storage off, cookies are recorded as in release 1.0: no attributes from Chrome, no SameSite, nothing withheld', () => {
+    assert.deepEqual(entry.request.cookies, [
+      { name: 'session', value: 'abc123' },
+      { name: 'theme', value: 'dark' },
+    ]);
+    assert.equal(entry.request._blockedCookies, undefined);
+    assert.deepEqual(entry.response.cookies, [
+      { name: 'next', value: '1', path: '/', secure: true },
+      { name: 'cross', value: '2', secure: true },
+      { name: 'refused', value: '3' },
+    ]);
+  });
+}
+
 console.log(results.join('\n'));
 console.log(
   process.exitCode

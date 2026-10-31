@@ -317,6 +317,12 @@
    */
   const sentForm = (value) => value.toWellFormed();
 
+  /** A typed value as it is and as sent, each trimmed too. */
+  const typedForms = (value) => {
+    const sent = sentForm(value);
+    return [value, value.trim(), sent, sent.trim()];
+  };
+
   /**
    * The forms in which text of no format may hold `value`: as it is and as
    * sent (see sentForm()), and written as JSON, XML (in text, in either
@@ -1479,7 +1485,7 @@
    * sent as `query`, JSON, or urlencoded fields. Its edits are in the value's
    * own coordinates, or null when it holds none of these.
    */
-  function nestedEdits(value, name, live, bytes) {
+  function nestedEdits(value, name, live, bytes, liveOnly) {
     if (value.length > PARSE_LIMIT) return null;
     let leaves = null;
     if (words(name).includes('query') && GRAPHQL_DOCUMENT.test(value)) leaves = graphqlLeaves(value);
@@ -1487,7 +1493,7 @@
     else if (FORM_SHAPE.test(value)) leaves = formLeaves(value);
     if (!leaves) return null;
     const edits = [];
-    for (const leaf of leaves) maskLeaf(leaf, edits, true, live, bytes);
+    for (const leaf of leaves) maskLeaf(leaf, edits, true, live, bytes, liveOnly);
     return edits;
   }
 
@@ -1497,22 +1503,23 @@
    * parts: what a structure inside it masks, else card numbers written in
    * groups within it. Pushes edits { start, end, text, path, reason }, and
    * `live`, the value, for one the live-value rule made. With `bytes`, the
-   * leaf was read from a body's bytes (see leafHit()).
+   * leaf was read from a body's bytes (see leafHit()); with `liveOnly`, the
+   * live-value rule alone decides.
    */
-  function maskLeaf(leaf, edits, nested, live = null, bytes = false) {
+  function maskLeaf(leaf, edits, nested, live = null, bytes = false, liveOnly = false) {
     const { value } = leaf;
     if (value === '' || MARKER.test(value)) return;
     const whole = (reason, liveValue) => edits.push({ ...wholeEdit(leaf, reason), path: leaf.path, reason, ...(liveValue !== undefined ? { live: liveValue } : {}) });
-    const reason = keyReason(leaf.name, leaf.parent, value);
+    const reason = liveOnly ? null : keyReason(leaf.name, leaf.parent, value);
     if (reason) return whole(reason);
-    const cards = cardsAllowed(leaf.name, leaf.parent);
+    const cards = !liveOnly && cardsAllowed(leaf.name, leaf.parent);
     if (cards && isCardNumber(value)) return whole('card');
     const hit = live ? leafHit(live, leaf, bytes) : null;
     if (hit) return whole(hit.reason, hit.value);
     const view = leaf.view;
     if (leaf.kind !== 'string' || !view) return;
     if (!nested) {
-      const inner = nestedEdits(value, leaf.name, live, bytes);
+      const inner = nestedEdits(value, leaf.name, live, bytes, liveOnly);
       if (inner) {
         for (const e of inner) {
           edits.push({
@@ -1573,8 +1580,8 @@
     return { text: out.text, changed: out.changed, masked: out.hits };
   }
 
-  /** maskText()'s edits, `live` already checked. */
-  function textEdits(text, mimeType, live, bytes) {
+  /** maskText()'s edits, `live` already checked; with `liveOnly`, those of the live-value rule alone. */
+  function textEdits(text, mimeType, live, bytes, liveOnly = false) {
     const type = String(mimeType || '').toLowerCase();
     const boundary = /^\s*multipart\/form-data\b/.test(type) ? boundaryOf(mimeType) : null;
     const parts = [];
@@ -1588,15 +1595,15 @@
     }
     const edits = [];
     if (leaves) {
-      for (const leaf of leaves) maskLeaf(leaf, edits, false, live, bytes);
+      for (const leaf of leaves) maskLeaf(leaf, edits, false, live, bytes, liveOnly);
     } else {
-      for (const leaf of linearLeaves(text)) maskLeaf(leaf, edits, true, live, bytes);
-      for (const [start, end] of groupedCards(text)) edits.push({ start, end, text: marker('card'), path: '', reason: 'card' });
+      for (const leaf of linearLeaves(text)) maskLeaf(leaf, edits, true, live, bytes, liveOnly);
+      if (!liveOnly) for (const [start, end] of groupedCards(text)) edits.push({ start, end, text: marker('card'), path: '', reason: 'card' });
       if (live) liveTextEdits(text, live, edits, bytes);
     }
     for (const part of parts) {
       if (!part.text) continue;
-      for (const e of textEdits(text.slice(part.start, part.end), part.type, live, bytes)) {
+      for (const e of textEdits(text.slice(part.start, part.end), part.type, live, bytes, liveOnly)) {
         edits.push({ ...e, start: part.start + e.start, end: part.start + e.end, path: e.path ? `${part.path}>${e.path}` : part.path });
       }
     }
@@ -1891,6 +1898,386 @@
     return null;
   }
 
+  /**
+   * What the masker reads a value through, when text holds one: JSON's and
+   * GraphQL's escapes (\\), a URL's (% and, for a space, +), XML's and a
+   * form's references (&), XML's CDATA sections and comments (<), and the
+   * tabs and line breaks XML reads as spaces.
+   */
+  const ESCAPING = /[\\%+&<\t\n\r]/;
+
+  /**
+   * The escapes a reading of the masker takes for a character, which
+   * escapeAt() reads where one may begin: %XX and escape()'s %uXXXX (1, 2),
+   * JSON's and GraphQL's (\u{X}, \uXXXX, and a backslash before one of
+   * `"\/bfnrt`: 3, 4, 5), and XML's references (&#N;, &#xH;, &name;: 6, 7,
+   * 8); and what has a reading take text across what lies between, or one
+   * character for another: XML's comments, CDATA sections and processing
+   * instructions, and the characters 0x80 to 0x9F, which windows-1252
+   * reads as its letters and signs. Read from the left, as the readings
+   * read them, none is inside another.
+   */
+  const ESCAPE_AT = /%(?:u([0-9A-Fa-f]{4})|([0-9A-Fa-f]{2}))|\\(?:u\{([0-9A-Fa-f]{1,6})\}|u([0-9A-Fa-f]{4})|(["\\/bfnrt]))|&(?:#0*(\d{1,7})|#[xX]0*([0-9A-Fa-f]{1,6})|([A-Za-z_:][\w.:-]{0,63}));|<!--|<!\[CDATA\[|<\?|[\x80-\x9f]/y;
+  // What an escape reads as when it is not one character it says: a byte
+  // above 0x7F, read as part of a character in UTF-8 or as one in a legacy
+  // charset; any one character (a reference to a name XML does not define,
+  // see wildHit()); markup; a character windows-1252 reads as another.
+  const ANY_BYTE = 1;
+  const ANY_CHARACTER = 2;
+  const MARKUP = 3;
+  const CP1252_BYTE = 4;
+
+  /** The escape escapeAt() read last: what it reads as (`char`: a character, a kind above, or null when no reading takes it for one), whether it is JSON's or GraphQL's, and where it ends. */
+  const unit = { char: null, json: false, end: 0 };
+
+  /**
+   * Whether an escape begins at text[at], read into `unit`: %XX and JSON's
+   * short escapes, the most common, here, the rest by ESCAPE_AT.
+   */
+  function escapeAt(text, at) {
+    const c = text.charCodeAt(at);
+    if (c === 37) {
+      if (hexAt(text, at, text.length)) {
+        const byte = (hexDigit(text.charCodeAt(at + 1)) << 4) | hexDigit(text.charCodeAt(at + 2));
+        unit.char = byte < 0x80 ? String.fromCharCode(byte) : ANY_BYTE;
+        unit.json = false;
+        unit.end = at + 3;
+        return true;
+      }
+      if (text.charCodeAt(at + 1) !== 117) return false;
+    } else if (c === 92) {
+      const e = text[at + 1];
+      if (e === undefined) return false;
+      if (e !== 'u') {
+        if (!Object.prototype.hasOwnProperty.call(JSON_ESCAPES, e)) return false;
+        unit.char = JSON_ESCAPES[e];
+        unit.json = true;
+        unit.end = at + 2;
+        return true;
+      }
+    } else if (c !== 38 && c !== 60 && (c < 0x80 || c > 0x9f)) {
+      return false;
+    }
+    ESCAPE_AT.lastIndex = at;
+    const m = ESCAPE_AT.exec(text);
+    if (!m) return false;
+    unit.json = m[3] !== undefined || m[4] !== undefined || m[5] !== undefined;
+    unit.end = at + m[0].length;
+    if (m[1] !== undefined) unit.char = String.fromCharCode(parseInt(m[1], 16));
+    else if (m[3] !== undefined) unit.char = codePoint(parseInt(m[3], 16));
+    else if (m[4] !== undefined) unit.char = String.fromCharCode(parseInt(m[4], 16));
+    else if (m[6] !== undefined) unit.char = codePoint(parseInt(m[6], 10));
+    else if (m[7] !== undefined) unit.char = codePoint(parseInt(m[7], 16));
+    else if (m[8] !== undefined) unit.char = XML_NAMED.get(m[8]) ?? ANY_CHARACTER;
+    else unit.char = m[0][0] === '<' ? MARKUP : CP1252_BYTE;
+    return true;
+  }
+
+  /** What text[at] reads as: what an escape there reads as (see escapeAt()), the character itself, or '' at the end. */
+  function readAt(text, at) {
+    if (at >= text.length) return '';
+    return escapeAt(text, at) ? unit.char : text[at];
+  }
+
+  /** The value of a hex digit's character code (see isHex()). */
+  const hexDigit = (c) => (c <= 57 ? c - 48 : (c | 32) - 87);
+
+  const ASCII_ALNUM = /^[0-9A-Za-z]$/;
+  /** What a JSON escape is of in text a JSON string holds, which the masker reads as XML too: what begins markup, a reference or a name. */
+  const XML_SYNTAX = /^[<!?\[\]\-:._&#;]$/;
+  /** A reference begun before, which a semicolon read from an escape would end. */
+  const OPEN_REFERENCE = /&(?:#[xX]?)?[\w.:-]{0,64}$/;
+  /** An escape a later reading makes of a character an earlier one read and what follows it as it is: %XX or %uXXXX after %, uXXXX after \\, a numeric reference after &. */
+  const NESTED_PERCENT = /[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}/y;
+  const NESTED_JSON = /u([0-9A-Fa-f]{4})/y;
+  const NESTED_REFERENCE = /#(?:0*(\d{1,7})|[xX]0*([0-9A-Fa-f]{1,6}));/y;
+  const stickyAt = (re, text, at) => {
+    re.lastIndex = at;
+    return re.exec(text);
+  };
+
+  /**
+   * Whether `char`, what such an escape reads as, could be part of a typed
+   * value, `values` as readsAsTyped() has them: one of their units, or an
+   * ASCII character that begins or ends another escape, or is a letter or
+   * a digit. Markup and names: none of these is read before XML is.
+   */
+  function nestedReadsAsTyped(char, values) {
+    if (char === null) return false;
+    for (let i = 0; i < char.length; i++) if (values.units.has(char[i])) return true;
+    const c = char.charCodeAt(0);
+    return c < 128 && (values.ascii[c] === 1 || values.ascii[c] === 2);
+  }
+
+  /**
+   * Whether the escape escapeAt() read last, at text[at], could be part of
+   * a typed value as some reading of the masker gives it (see
+   * mayHoldLive()), `values` the shortest values as shortestValues has
+   * them: the UTF-16 units they hold (`units`) and whether one is above
+   * 0x7F (`wide`). It could when
+   * what it reads as is one of those units, or any character, or a byte
+   * above 0x7F where a value has one; a letter or a digit, which can be
+   * part of an escape read later (%4 then JSON's escape of 1 is %41 once
+   * JSON is read); and what begins or ends another escape there: the first
+   * character of one followed by what one needs (% by a hex digit or u, \
+   * by u or \, or by one of `"\/bfnrt` that reads as a unit of the values,
+   * & by #), or the last character of one begun before it (# after &, ;
+   * after &#65 or &name, { after \u, } after \u{41); or, in a stored JSON
+   * string (`xmlAfterJson`), whose JSON escapes are read before XML is,
+   * what XML reads markup, a reference or a name from. Comments and
+   * processing instructions join text, and names XML does not define read
+   * as any character, only in what the masker reads as XML, text that
+   * begins with < or is a JSON string (`xml`); CDATA sections in any text.
+   */
+  function readsAsTyped(text, at, values, xml, xmlAfterJson) {
+    const { char, json, end } = unit;
+    if (char === null) return false;
+    if (char === MARKUP) return xml || text.startsWith('<![CDATA[', at);
+    if (char === ANY_CHARACTER) return xml;
+    if (char === ANY_BYTE || char === CP1252_BYTE) return values.wide;
+    for (let i = 0; i < char.length; i++) if (values.units.has(char[i])) return true;
+    if (char.charCodeAt(0) > 0x7f) return false;
+    if (ASCII_ALNUM.test(char)) return true;
+    const before = () => text.slice(Math.max(0, at - 72), at);
+    switch (char) {
+      case '%': {
+        const m = stickyAt(NESTED_PERCENT, text, end);
+        if (!m) return false;
+        const code = parseInt(m[0][0] === 'u' ? m[0].slice(1) : m[0], 16);
+        if (m[0][0] !== 'u' && code >= 0x80) return values.wide;
+        return nestedReadsAsTyped(String.fromCharCode(code), values);
+      }
+      case '\\': {
+        const after = readAt(text, end);
+        if (after === '\\') return true;
+        if (after === 'u') {
+          if (text[end] !== 'u') return false;
+          if (text[end + 1] === '{') return true;
+          const m = stickyAt(NESTED_JSON, text, end);
+          return m !== null && nestedReadsAsTyped(String.fromCharCode(parseInt(m[1], 16)), values);
+        }
+        const read = typeof after === 'string' && Object.prototype.hasOwnProperty.call(JSON_ESCAPES, after) ? JSON_ESCAPES[after] : null;
+        return read !== null && values.units.has(read);
+      }
+      case '&': {
+        const after = readAt(text, end);
+        if (after === '#') {
+          const m = text[end] === '#' ? stickyAt(NESTED_REFERENCE, text, end) : null;
+          return m === null || nestedReadsAsTyped(codePoint(m[1] !== undefined ? parseInt(m[1], 10) : parseInt(m[2], 16)), values);
+        }
+        return json && xmlAfterJson && typeof after === 'string' && /^[A-Za-z_:]$/.test(after);
+      }
+      case '#':
+        return text[at - 1] === '&';
+      case ';':
+        return OPEN_REFERENCE.test(before());
+      case '{':
+        return before().endsWith('\\u');
+      case '}':
+        return /\\u\{[0-9A-Fa-f]*$/.test(before());
+      default:
+        return json && xmlAfterJson && XML_SYNTAX.test(char);
+    }
+  }
+
+  /**
+   * By each `live` (liveValues()): the shortest of its values, as they are
+   * and trimmed, none of which holds another (`list`); the UTF-16 units
+   * they hold, whether one is above 0x7F, and whether one holds white space
+   * or a control character; and what readsAsTyped() says of an escape
+   * that reads as each ASCII character (`ascii`): 0 never, 1 always, 2 it
+   * depends on what is around it, 3 when it is JSON's in a stored JSON
+   * string.
+   */
+  const shortestValues = new WeakMap();
+  const SPACE_OR_CONTROL = /[\s\x00-\x1f\x7f]/;
+  /** Where an escape may begin (see escapeAt()). */
+  const ESCAPE_START = /[%\\&<\x80-\x9f]/g;
+
+  /**
+   * Whether maskStored(text, live) could find a live value in `text`:
+   * false only when it cannot, so that a caller with many texts to mask,
+   * as the page agent has of what a page stores, may leave the others as
+   * they are, and miss nothing the masker would find. Each value holds one
+   * of the shortest values (see shortestValues), and a reading that holds
+   * a value holds one of those, each of whose characters is one of the
+   * text's as it is, or one an escape reads as. When none of the escapes
+   * in the text could be part of one (see readsAsTyped()), it holds one
+   * only as it is, between characters as they are. White space is read
+   * from other characters (+, a carriage return, a tab in XML): for a
+   * value that holds some, text that holds none of what escapes a value
+   * (ESCAPING) reads only as itself. One linear pass over the text either
+   * way, its escapes read one by one, which costs a tenth of what the
+   * masker does, or less. Not for the bytes of a body (maskText()'s
+   * `bytes`), which it also reads in other charsets, nor for a body of a
+   * type.
+   */
+  function mayHoldLive(text, live) {
+    const ready = liveOf(live);
+    if (!ready || typeof text !== 'string') return false;
+    let values = shortestValues.get(ready);
+    if (!values) {
+      const all = new Set();
+      for (const { value } of ready.exact.values()) for (const v of typedForms(value)) if (v.length >= LIVE_MIN) all.add(v);
+      const list = [];
+      for (const v of [...all].sort((a, b) => a.length - b.length)) if (!list.some((s) => v.includes(s))) list.push(v);
+      const units = new Set(list.join(''));
+      const ascii = new Uint8Array(128);
+      for (let c = 0; c < 128; c++) {
+        const ch = String.fromCharCode(c);
+        ascii[c] = units.has(ch) || ASCII_ALNUM.test(ch) ? 1 : '%\\&#;{}'.includes(ch) ? 2 : XML_SYNTAX.test(ch) ? 3 : 0;
+      }
+      values = { list, units, ascii, wide: [...units].some((u) => u.charCodeAt(0) > 0x7f), spaced: list.some((v) => SPACE_OR_CONTROL.test(v)) };
+      shortestValues.set(ready, values);
+    }
+    if (values.list.some((s) => text.includes(s))) return true;
+    if (values.spaced) return ESCAPING.test(text);
+    const xml = /^\s*[<"]/.test(text);
+    const xmlAfterJson = /^\s*"/.test(text);
+    const { ascii } = values;
+    ESCAPE_START.lastIndex = 0;
+    while (ESCAPE_START.test(text)) {
+      const at = ESCAPE_START.lastIndex - 1;
+      if (!escapeAt(text, at)) continue;
+      const { char, end } = unit;
+      // The most common, a character none of the values holds, nor any escape: no more to look at.
+      const kind = typeof char === 'string' && char.length === 1 && char.charCodeAt(0) < 128 ? ascii[char.charCodeAt(0)] : -1;
+      if (kind === 1 || (kind === 3 && unit.json && xmlAfterJson) || ((kind === 2 || kind === -1) && readsAsTyped(text, at, values, xml, xmlAfterJson))) return true;
+      ESCAPE_START.lastIndex = end;
+    }
+    return false;
+  }
+
+  // --- what a page stores -------------------------------------------------
+  //
+  // A page that keeps what a credential field holds in its storage at each
+  // input stores each state of it, written as the page writes a value: as
+  // it is, URI-encoded, or as JSON.stringify() writes it, quotes and all,
+  // as a useLocalStorage-style hook does. The page agent masks what a page
+  // stores by every state a credential field of its document held
+  // (page/agent.js), and the worker by those of the last minute
+  // (activity.js), both through storedReason() and maskStored().
+
+  /** By each `live` (liveValues()), the length of its longest value. */
+  const longestLive = new WeakMap();
+
+  /**
+   * A stored value read whole, in each way a page writes a value whole: as
+   * it is, trimmed, and when it is written so, as the string a JSON string
+   * holds (JSON.stringify(), quotes and all), as JSON-escaped text without
+   * its quotes, and URI-encoded, with %20 or + for its spaces; each of those
+   * trimmed too. Only as it is and trimmed when, trimmed, it is longer than
+   * any value of `longest` characters written so: at most 9 characters for
+   * each of a value's (%XX for each of its UTF-8 bytes), in quotes.
+   */
+  function wholeReadings(value, longest) {
+    const s = value.trim();
+    if (s.length > 9 * longest + 2) return [value, s];
+    const readings = new Set([value, s]);
+    const read = (decode) => {
+      try {
+        const r = decode();
+        if (typeof r === 'string') readings.add(r).add(r.trim());
+      } catch {
+        // Not written so.
+      }
+    };
+    if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) read(() => JSON.parse(s));
+    if (s.includes('\\')) read(() => JSON.parse(`"${s}"`));
+    if (s.includes('%')) read(() => decodeURIComponent(s));
+    if (s.includes('+')) read(() => decodeURIComponent(s.replace(/\+/g, ' ')));
+    return readings;
+  }
+
+  /**
+   * The reason a value a page stored is masked for whole, or null: when it
+   * is, read whole in a way a page writes a value (see wholeReadings()), a
+   * live value (`live`, from liveValues()), or, with `states`, a Map from
+   * values to their reasons, one of those however short, as the page agent
+   * keeps every state a credential field of its document held: those of
+   * LIVE_MIN characters or more are to be live values too.
+   */
+  function storedReason(value, live, states = null) {
+    if (typeof value !== 'string' || !value) return null;
+    const ready = liveOf(live);
+    if (!ready && !states?.size) return null;
+    let longest = ready ? longestLive.get(ready) : 0;
+    if (longest === undefined) {
+      longest = 0;
+      for (const hit of ready.exact.values()) longest = Math.max(longest, hit.value.length);
+      longestLive.set(ready, longest);
+    }
+    for (const reading of wholeReadings(value, Math.max(longest, LIVE_MIN - 1))) {
+      const reason = states?.get(reading) ?? ready?.exact.get(reading)?.reason;
+      if (reason) return reason;
+    }
+    return null;
+  }
+
+  /** Where an escape ends that a reading takes as one character: %XX, \\uXXXX, or JSON's \\n and the like. */
+  const ESCAPE_END = /(?:%[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|\\[bfnrt])$/;
+  /** By each `live` (liveValues()), its values of at least LIVE_TEXT_MIN characters, as typedForms() has them: { shortest, all }. */
+  const typedValues = new WeakMap();
+
+  /**
+   * A live value of at least LIVE_TEXT_MIN characters that `text` holds as
+   * typed between characters that are neither letters nor digits, an
+   * escape before it counting as neither (`%3D`, `\\n`), as text of no
+   * format is read (see liveTextEdits()), wherever it is: its hit, or null.
+   * Looked for only when the text holds one of the shortest, which each of
+   * the others holds, so that a text that holds none costs a look for each
+   * of those.
+   */
+  function liveLeft(text, live) {
+    let typed = typedValues.get(live);
+    if (!typed) {
+      const all = new Map();
+      for (const hit of live.exact.values()) for (const v of typedForms(hit.value)) if (v.length >= LIVE_TEXT_MIN && !all.has(v)) all.set(v, hit);
+      const shortest = [];
+      for (const v of [...all.keys()].sort((a, b) => a.length - b.length)) if (!shortest.some((s) => v.includes(s))) shortest.push(v);
+      typed = { shortest, all: [...all] };
+      typedValues.set(live, typed);
+    }
+    const found = typed.shortest.filter((s) => text.includes(s));
+    if (!found.length) return null;
+    for (const [v, hit] of typed.all) {
+      if (!found.some((s) => v.includes(s))) continue;
+      for (let i = text.indexOf(v); i !== -1; i = text.indexOf(v, i + 1)) {
+        const end = i + v.length;
+        const before = i === 0 || !ALNUM.test(text[i - 1]) || ESCAPE_END.test(text.slice(Math.max(0, i - 6), i));
+        if (before && (end === text.length || !ALNUM.test(text[end]))) return hit;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * A value a page stored, masked in parts as a request body of no type is
+   * (see maskText()), by `live` (liveValues()) too; a JSON string, as
+   * JSON.stringify() writes a value, by what it holds read so, JSON, a
+   * form or text, where that is written in it. Returns { text }, what was
+   * found masked and the rest of its bytes as they were, or null when
+   * nothing was; or { masked: reason } when what is left still holds a live
+   * value as typed (see liveLeft()), deeper than the masker reads, in a
+   * key, or in XML inside a JSON leaf, where a request body would keep it.
+   * With `liveOnly`, by the live values alone, as the page agent masks
+   * before the worker masks the rest: the names of credentials and card
+   * numbers, which cost the most to look for, are the worker's.
+   */
+  function maskStored(value, live, { liveOnly = false } = {}) {
+    if (typeof value !== 'string') return null;
+    const ready = liveOf(live);
+    const leaves = value.length <= PARSE_LIMIT && /^\s*"/.test(value) ? jsonLeaves(value) : null;
+    const edits =
+      leaves?.length === 1
+        ? textEdits(leaves[0].value, '', ready, false, liveOnly).map((e) => ({ ...e, ...viewEdit(leaves[0].view, e.start, e.end, e.text) }))
+        : textEdits(value, '', ready, false, liveOnly);
+    const out = splice(value, edits);
+    const left = ready && liveLeft(out.text, ready);
+    if (left) return { masked: left.reason };
+    return out.changed ? { text: out.text } : null;
+  }
+
   /** Types of text: text/*, and JSON, XML, urlencoded forms and GraphQL, also as a suffix (application/soap+xml). */
   const TEXT_TYPE = /^\s*(?:text\/|[\w.+-]+\/(?:[\w.+-]*\+)?(?:json|xml|x-www-form-urlencoded|graphql)\s*(?:;|$))/i;
 
@@ -2118,6 +2505,9 @@
     cardsAllowed,
     cardIn,
     liveValues,
+    mayHoldLive,
+    storedReason,
+    maskStored,
     leavesOf,
     nestedLeaves,
     maskUrl,

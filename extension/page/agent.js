@@ -84,6 +84,17 @@
 // tab's frames (snapInfo()) and has each chosen frame serialize itself
 // (snapshot(), page/snapshot.js), through chrome.scripting, which reaches a
 // frame whether its agent is armed or not, and never through the page.
+//
+// With Storage on, it reads its frame's localStorage and sessionStorage and
+// the schemas of its origin's databases (page/storage.js), which Chrome's
+// debugger cannot reach: a baseline once its port is armed, then what
+// changed, about once a second, as the page is hidden or goes, and at
+// Stop; the schemas a second after its document has loaded, when the
+// worker says the list of databases changed, and at Stop, in the lowest
+// armed frame of its origin in the tab alone. It hooks nothing, so the
+// page cannot tell. The worker masks and
+// records them (activity.js). With Storage alone, it records no action:
+// only those, and the live values of credential fields, which mask them.
 
 (function (root) {
   'use strict';
@@ -114,6 +125,7 @@
   const mask = root.netcaptureMask;
   const outliner = root.netcaptureOutline ?? null;
   const snapshotter = root.netcaptureSnapshot ?? null;
+  const storageReader = root.netcaptureStorage ?? null;
   if (!describe) return;
 
   const PORT_NAME = 'netcapture-page';
@@ -167,6 +179,8 @@
   const TOGGLES = new Set(['class', 'hidden', 'open', 'style', 'aria-hidden', 'aria-expanded']);
   /** Roles of what an outline showing it for the first time makes a snapshot worth taking. */
   const SURFACES = new Set(['dialog', 'alertdialog', 'menu', 'tabpanel', 'listbox']);
+  /** How long Stop waits for the schemas of a frame's databases, within the worker's wait for every agent. */
+  const FINAL_SCHEMAS_MS = 400;
   /** How long a load's snapshot waits for the page's fonts. */
   const FONTS_MS = 1000;
   /** The most frames snapInfo() looks through the document for, and elements it looks at. */
@@ -263,6 +277,13 @@
   let snapNodes = null;
   let heldSnap = null;
   let touched = false;
+  /**
+   * The Storage stream: what this frame's storage held at the last read the
+   * worker was sent, by area, the timer of the next read, how long it waits,
+   * the schema reads (page/storage.js's schemaReads()) and the timer of the
+   * first.
+   */
+  let watching = null;
   const stats = {};
 
   function alive() {
@@ -393,6 +414,11 @@
       outlines: answer.policy?.outlines === true && outliner !== null,
       // Asked for by the top frame alone: a snapshot takes the frames in.
       snapshots: answer.policy?.snapshots === true && snapshotter !== null && isTop,
+      // Web Storage and IndexedDB schemas, read here (page/storage.js);
+      // the schemas only in the lowest armed frame of its origin in the tab.
+      // Not in a frame inside an element never described, of which nothing is recorded.
+      storage: answer.policy?.storage === true && storageReader !== null && answer.frameIgnored !== true,
+      schemas: answer.schemas !== false,
       ignore: describe.ignoreSelectors(answer.ignore),
       // The worker found this frame inside an element never described, in a frame above it.
       frameIgnored: answer.frameIgnored === true,
@@ -434,6 +460,7 @@
     outlineGap = OUTLINE_MS;
     snapNodes = null;
     heldSnap = null;
+    unwatchStorage();
     portReady = false;
     if (port) {
       const gone = port;
@@ -763,6 +790,8 @@
   function onHidden(event) {
     if (event.type === 'visibilitychange' && root.document.visibilityState !== 'hidden') return;
     flushAll();
+    // What the page wrote to its storage before it went, while the port may still deliver it.
+    if (watching) readStorage();
     // A document going away is outlined no more: the next one takes its load.
     if (event.type === 'pagehide') stopOutlines();
   }
@@ -933,7 +962,10 @@
   function live(field, { commit = false } = {}) {
     const f = fieldId(field.el);
     const waiting = liveQueue.get(f);
-    queueLive(f, { field, commit: commit || Boolean(waiting?.commit), at: Date.now() }, isCredential(field));
+    const credential = isCredential(field);
+    // Every state a credential field holds masks what the page stores (see maskStored()).
+    if (credential && config?.storage && masks()) noteTyped(field);
+    queueLive(f, { field, commit: commit || Boolean(waiting?.commit), at: Date.now() }, credential);
   }
 
   /**
@@ -1756,6 +1788,9 @@
         flushBuffer();
         if (heldOutline) sendOutline(heldOutline);
         if (heldSnap) sendSnap(heldSnap);
+        // Storage read afresh: a worker that armed this port knows nothing of what it read before.
+        if (config.storage) watchStorage();
+        else unwatchStorage();
         if (loadOnArm) {
           loadOnArm = false;
           outlineAfter('load');
@@ -1765,14 +1800,26 @@
       case 'disarm':
         disarm();
         return;
-      case 'final':
+      case 'final': {
         flushAll();
         finalOutline();
-        try {
-          from.postMessage({ t: 'flushed' });
-        } catch {
-          // Gone meanwhile.
-        }
+        const flushed = () => {
+          try {
+            from.postMessage({ t: 'flushed' });
+          } catch {
+            // Gone meanwhile.
+          }
+        };
+        // Storage as it is at Stop, and the schemas, which take a moment to read.
+        if (!watching) return flushed();
+        readStorage();
+        if (!config.schemas) return flushed();
+        finalSchemas().then(flushed, flushed);
+        return;
+      }
+      case 'idb':
+        // The debugger said this origin's list of databases changed.
+        if (watching && config.schemas) readSchemas();
         return;
       case 'sync': {
         // What a page sent waits for this in the worker: a credential's live
@@ -2251,6 +2298,212 @@
 
   // --- the namespace ---------------------------------------------------------------------
 
+  // --- storage ---------------------------------------------------------------------
+  //
+  // With Storage on, the agent reads its frame's localStorage and
+  // sessionStorage (page/storage.js) once the port is armed, as a baseline,
+  // and then about once a second, sending only what changed since the last
+  // read the worker was sent; again as the page is hidden or goes, and at
+  // Stop. A read while the port is down is put off, so that nothing read is
+  // lost. It reads the schemas of its origin's databases a second after its
+  // document has loaded, when the page opens and upgrades its own, when the
+  // worker says the list of databases changed, and at Stop: only the lowest
+  // armed frame of its origin in the tab, as the worker says when it arms.
+
+  // With Mask credentials on, what the page stores is masked here first, by
+  // every value a credential field of this document held, as typed, kept
+  // for the document's life, however short: a page that stores a password
+  // field at each input stores each of its states, which a read can catch
+  // at any one, its first characters too, and nothing of them is in the
+  // worker after a restart, nor of what was typed before Start. A stored
+  // value that is one, however short, as it is, URI-encoded, JSON-escaped or
+  // as JSON.stringify() writes it, quotes and all, is sent as { masked:
+  // reason } (mask.storedReason()); one that holds one of at least
+  // mask.LIVE_MIN characters, in any form the masker reads a request body's
+  // values in (a JSON leaf, escapes and all, a form's or a query's field,
+  // XML, text), a JSON string read as JSON, has it masked there by the
+  // masker itself (mask.maskStored()), the rest of its bytes as they were,
+  // and is sent as { text }; one that still holds one of 6 characters or
+  // more as typed, where no reading reaches it (XML in a JSON leaf, JSON
+  // three deep, a key), is masked whole. Either carries the fingerprint of what
+  // was stored (page/storage.js), so that the worker tells one state
+  // written over another. The worker masks the rest as before, by the
+  // values typed in other frames too, and by the names of credentials and
+  // card numbers, which the agent leaves to it. That runs on the page's
+  // main thread: a value goes to the masker only when one linear look at
+  // its escapes says it could hold a typed value (mask.mayHoldLive()), and
+  // each that does is timed, as `storage-mask` in stats().
+
+  /** The values credential fields of this document held, as typed, the latest last: value -> reason. */
+  const typedStates = new Map();
+  /** typedStates as mask.liveValues() makes them, made again when it changes. */
+  let typedLive = null;
+  const TYPED_KEPT = 500;
+
+  /** Keep what a credential field holds now; true when it is a value not kept before. */
+  function noteTyped(field) {
+    const value = valueOf(field);
+    if (!value || value.length > LIVE_CHARS) return false;
+    const reason = reasonOf(field, value);
+    if (!reason) return false;
+    const known = typedStates.has(value);
+    if (typedStates.get(value) === reason) return false;
+    typedStates.delete(value);
+    typedStates.set(value, reason);
+    while (typedStates.size > TYPED_KEPT) typedStates.delete(typedStates.keys().next().value);
+    typedLive = null;
+    return !known;
+  }
+
+  /**
+   * The credentials the page's fields hold now, typed before Start, or
+   * filled in by a password manager: kept, and one not kept before sent to
+   * the worker as a live value too, which masks what the agents of other
+   * tabs of the origin read of the storage they share.
+   */
+  function noteFilled() {
+    for (const input of fillable()) {
+      const field = fieldFrom(input);
+      if (field?.kind === 'text' && noteTyped(field)) live(field);
+    }
+  }
+
+  /** A value the page stored, masked by what credential fields of this document held (see above). */
+  function maskStored(value) {
+    if (typeof value !== 'string' || !typedStates.size || !masks()) return value;
+    // With what tells the worker one state written over another.
+    const masked = (reason) => ({ masked: reason, fingerprint: storageReader.fingerprint(value) });
+    const reason = typedStates.get(value) ?? typedStates.get(value.trim());
+    if (reason) return masked(reason);
+    if (typeof mask?.storedReason !== 'function') return value;
+    typedLive ??= mask.liveValues([...typedStates].map(([v, r]) => ({ value: v, reason: r })));
+    // One however short, URI-encoded, as a JSON string or JSON-escaped.
+    const whole = mask.storedReason(value, typedLive, typedStates);
+    if (whole) return masked(whole);
+    // What the masker would find a typed value in, it masks, however it is
+    // written: the masker says which values those may be, rather than a look
+    // for the values as they were typed, which misses one written encoded.
+    if (!mask.mayHoldLive(value, typedLive)) return value;
+    // By the values typed alone: the worker masks by the names of credentials and card numbers after.
+    const started = performance.now();
+    const r = mask.maskStored(value, typedLive, { liveOnly: true });
+    sample('storage-mask', performance.now() - started);
+    if (r?.masked) return masked(r.masked);
+    return r ? { text: r.text, fingerprint: storageReader.fingerprint(value) } : value;
+  }
+
+  /** Start, or start afresh: a baseline of each area, its schemas once the page has loaded, and a read every so often. */
+  function watchStorage() {
+    if (!storageReader) return;
+    const was = watching;
+    clearTimeout(was?.timer);
+    clearTimeout(was?.schemaTimer);
+    if (was?.onLoad) root.removeEventListener('load', was.onLoad);
+    watching = { last: {}, timer: null, wait: storageReader.LIMITS.pollMs, reads: null, schemaTimer: null, onLoad: null };
+    readStorage();
+    if (config.schemas) schemasAfterLoad();
+  }
+
+  /** The schemas, read LIMITS.schemaDelayMs after the document has loaded. */
+  function schemasAfterLoad() {
+    const w = watching;
+    const later = () => {
+      w.onLoad = null;
+      if (watching === w) w.schemaTimer = setTimeout(readSchemas, storageReader.LIMITS.schemaDelayMs);
+    };
+    if (root.document.readyState === 'complete') return later();
+    w.onLoad = later;
+    root.addEventListener('load', later, { once: true });
+  }
+
+  function unwatchStorage() {
+    if (!watching) return;
+    clearTimeout(watching.timer);
+    clearTimeout(watching.schemaTimer);
+    if (watching.onLoad) root.removeEventListener('load', watching.onLoad);
+    watching = null;
+  }
+
+  /**
+   * Read each area, and send its baseline, or what changed since the last
+   * read sent; then wait for the next. Not while the frame is inside an
+   * element never described, which a page can move it into.
+   */
+  function readStorage() {
+    if (!watching) return;
+    clearTimeout(watching.timer);
+    watching.timer = null;
+    if (port && portReady && !inIgnoredFrame()) {
+      const started = performance.now();
+      const at = Date.now();
+      try {
+        // What a password manager filled in meanwhile, with events of its own.
+        if (masks()) noteFilled();
+        for (const area of storageReader.AREAS) {
+          const now = storageReader.read(area);
+          if (!now) continue;
+          const last = watching.last[area];
+          const item = last ? { at, area, ops: storageReader.diff(last, now) } : { at, area, op: 'baseline', items: storageReader.pairs(now.items), total: now.total };
+          if (item.ops && !item.ops.length) {
+            watching.last[area] = now;
+            continue;
+          }
+          if (item.items) item.items = item.items.map(([key, value]) => [key, maskStored(value)]);
+          else for (const op of item.ops) if (op.op === 'set') op.value = maskStored(op.value);
+          port.postMessage({ t: 'storage', item });
+          watching.last[area] = now;
+        }
+      } catch {
+        // A port gone meanwhile: read again once it is back, from the last sent.
+      }
+      const ms = performance.now() - started;
+      sample('storage', ms);
+      const { pollMs, maxMs, share } = storageReader.LIMITS;
+      watching.wait = Math.min(maxMs, Math.max(pollMs, ms / share));
+    }
+    // Hidden, a page is read less often: it changes its storage less, and timers run late.
+    const wait = root.document.visibilityState === 'hidden' ? storageReader.LIMITS.maxMs : watching.wait;
+    watching.timer = setTimeout(readStorage, wait);
+  }
+
+  /** The schema reads of `w`, made when first wanted: each report sent while `w` is what is watched, the port is up, and the frame is not inside an element never described. */
+  function schemaReadsOf(w) {
+    w.reads ??= storageReader.schemaReads(
+      (report) => {
+        if (watching === w && port && portReady && !inIgnoredFrame()) port.postMessage({ t: 'idb', item: { at: Date.now(), ...report } });
+      },
+      { held: (ms) => sample('schema-hold', ms) },
+    );
+    return w.reads;
+  }
+
+  /** Read the origin's schemas and send them: one read at a time, another after it when asked meanwhile. */
+  function readSchemas() {
+    if (!watching || inIgnoredFrame()) return Promise.resolve();
+    clearTimeout(watching.schemaTimer);
+    watching.schemaTimer = null;
+    return schemaReadsOf(watching).read();
+  }
+
+  /**
+   * At Stop: the schemas as they are, waited for at most FINAL_SCHEMAS_MS.
+   * A read started at once, alongside one under way, which listed the
+   * databases before and may miss the last change.
+   */
+  function finalSchemas() {
+    if (!watching || inIgnoredFrame()) return Promise.resolve();
+    clearTimeout(watching.schemaTimer);
+    watching.schemaTimer = null;
+    const reading = schemaReadsOf(watching).fresh();
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, FINAL_SCHEMAS_MS);
+      reading.then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
   /**
    * What the listeners cost, per listener, and the answers to the worker's
    * syncs (`sync`): calls, mean, median, 95th percentile and largest, in
@@ -2286,6 +2539,7 @@
       frameIgnored: inIgnoredFrame(),
       outlines: Boolean(config?.outlines),
       settling: Boolean(settling),
+      storage: Boolean(watching),
       gap: outlineGap,
     }),
     stats: statsOf,

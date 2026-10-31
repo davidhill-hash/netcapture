@@ -221,6 +221,8 @@ globalThis.chrome = {
       if (method === 'Page.getLayoutMetrics') return reply(done, screenshots.metrics);
       if (method === 'Page.captureScreenshot') return screenshots.answer ? reply(done, screenshots.answer(params)) : void waiting.add({ tabId, done });
       if (method === 'Page.getNavigationHistory') return reply(done, structuredClone(screenshots.history));
+      // The storage key of a tab's page, as Chrome gives a first-party one: its origin and a slash.
+      if (method === 'Storage.getStorageKey') return reply(done, { storageKey: 'https://example.com/' });
       if (method !== 'Network.getResponseBody') return reply(done, {});
       // The page takes a moment to send a body, and a page busy in a script
       // may not send it at all.
@@ -3802,7 +3804,7 @@ const agentPortFrom = async (sender) => {
   await until(() => port.sent.length > 0 || port.disconnected, 'the answer to the port hello');
   return port;
 };
-const AGENT_FILES = ['mask.js', 'page/describe.js', 'page/outline.js', 'page/snapshot.js', 'page/agent.js'];
+const AGENT_FILES = ['mask.js', 'page/describe.js', 'page/outline.js', 'page/snapshot.js', 'page/storage.js', 'page/agent.js'];
 const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20, 60, 24] };
 
 {
@@ -5643,7 +5645,7 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
         t.onerror = () => reject(t.error);
       });
     const room = Buffer.byteLength(REPEATED) * 1.5;
-    await write((s) => s.put({ captureId: filler[0], digest: filler[1], bytes: 1, encoding: 'text', blob: null, size: LOCAL_BLOBS_MAX - room, uses: 1, state: 'pending', have: true }, filler));
+    await write((s) => s.put({ captureId: filler[0], digest: filler[1], bytes: 1, encoding: 'text', size: LOCAL_BLOBS_MAX - room, uses: 1, state: 'pending', have: true }, filler));
     const counted = await store.localBlobBytes();
     server.up = false;
     const { captureId } = await send({ type: 'start', label: 'blobs-near-full', project: 'blog' });
@@ -6467,6 +6469,197 @@ const adding = (name, method) => name === 'entries' && method === 'add';
     assert.deepEqual(scriptCalls.slice(queries).filter((q) => q.func === 'surveyFrame'), []);
     assert.ok(!sentEvents(capture.captureId).some((e) => e.kind === 'snapshot' || e.kind === 'screenshot'));
   });
+  storage.record = null;
+  server.features = null;
+}
+
+// --- the background stream: the browser's log and storage --------------------
+{
+  // Nothing changes for a capture that does not opt in: Network only, Light
+  // and Standard send none of the background stream's commands, on the tab
+  // or on what is attached in it, and arm no agent to read storage.
+  server.features = ['policy', 'events'];
+  for (const [name, record] of [
+    ['Network only', null],
+    ['Light', { ...ACTIONS, preset: 'light' }],
+    ['Standard', { ...ACTIONS, preset: 'standard', outlines: true }],
+  ]) {
+    storage.record = record;
+    const sent = commands.length;
+    const capture = await send({ type: 'start', label: `no-background-${name}`, project: 'blog' });
+    sessions.set('7:NOBG1', { targetId: 'NB1', type: 'iframe', url: 'https://example.com/frame' });
+    listeners.debuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', { sessionId: 'NOBG1', targetInfo: { targetId: 'NB1', type: 'iframe', url: 'https://example.com/frame' } });
+    await until(() => commands.slice(sent).some((c) => c.method === 'Network.enable' && c.target.sessionId === 'NOBG1'), `the frame enabled under ${name}`);
+    const hello = await helloFrom(contentScript());
+    const port = record ? await agentPortFrom(contentScript()) : null;
+    listeners.debuggerEvent({ tabId: 7 }, 'Storage.indexedDBListUpdated', { origin: 'https://example.com', storageKey: 'https://example.com/', bucketId: '1' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await stopAndDrain();
+    sessions.delete('7:NOBG1');
+    const methods = commands.slice(sent).map((c) => c.method);
+    check(`${name} sends no Log.enable, no Storage command and no Runtime.enable, on the tab or on a frame attached in it`, () => {
+      assert.deepEqual(methods.filter((m) => m === 'Log.enable' || m === 'Runtime.enable' || m.startsWith('Storage.') || m.startsWith('DOMStorage.') || m.startsWith('IndexedDB.')), []);
+      assert.ok(capture.policy.console !== 'browser' && capture.policy.storage !== 'changes', JSON.stringify(capture.policy));
+    });
+    check(`${name} arms no agent to read storage, nor asks one for schemas`, () => {
+      if (!record) {
+        assert.equal(hello.arm, false);
+        return;
+      }
+      assert.equal(hello.arm, true);
+      assert.ok(!('storage' in hello.policy), JSON.stringify(hello.policy));
+      const arm = port.sent.find((m) => m.t === 'arm');
+      assert.ok(arm && !('storage' in arm.policy) && !('schemas' in arm), JSON.stringify(arm));
+      assert.ok(!port.sent.some((m) => m.t === 'idb'));
+    });
+  }
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // Console alone: Log is enabled on every session of a recorded tab, and
+  // the browser's warnings and errors are recorded, those it replays from
+  // before the attach left out; no agent is registered for it.
+  server.features = ['policy', 'events'];
+  storage.record = { ...ACTIONS, actions: false, console: 'browser' };
+  const injected = injections.length;
+  const sent = commands.length;
+  const capture = await send({ type: 'start', label: 'console', project: 'blog' });
+  const { captureId } = capture;
+  await until(() => commands.slice(sent).some((c) => c.method === 'Log.enable' && c.target.tabId === 7 && !c.target.sessionId), 'Log enabled on the tab');
+  const enabledAt = Date.now();
+  sessions.set('7:LOGS1', { targetId: 'W1', type: 'worker', url: 'https://example.com/worker.js' });
+  listeners.debuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', { sessionId: 'LOGS1', targetInfo: { targetId: 'W1', type: 'worker', url: 'https://example.com/worker.js' } });
+  await until(() => commands.slice(sent).some((c) => c.method === 'Log.enable' && c.target.sessionId === 'LOGS1'), 'Log enabled on the worker');
+  listeners.debuggerEvent({ tabId: 7 }, 'Log.entryAdded', { entry: { level: 'error', source: 'javascript', text: 'replayed', timestamp: enabledAt - 60_000 } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Log.entryAdded', { entry: { level: 'warning', source: 'deprecation', text: 'Deprecated thing', url: 'https://example.com/app.js?otp=482913', lineNumber: 3, timestamp: Date.now() + 5 } });
+  listeners.debuggerEvent({ tabId: 7, sessionId: 'LOGS1' }, 'Log.entryAdded', { entry: { level: 'error', source: 'worker', text: 'from the worker', timestamp: Date.now() + 5 } });
+  await eventSeen(captureId, (e) => e.kind === 'log' && e.text === 'from the worker', "the worker's message");
+  // The extension's worker restarts. Chrome keeps the page worker's
+  // session, its Log enabled by the old worker, and does not report it
+  // attached again: what it logs after is recorded by the new worker.
+  const handshakes = server.handshakes;
+  const resumedAt = commands.length;
+  await import('../background.js?console-resume');
+  await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  await until(() => commands.slice(resumedAt).some((c) => c.method === 'Log.enable' && c.target.tabId === 7 && !c.target.sessionId), 'Log enabled on the tab again');
+  listeners.debuggerEvent({ tabId: 7, sessionId: 'LOGS1' }, 'Log.entryAdded', { entry: { level: 'error', source: 'worker', text: 'from the worker, after the restart', timestamp: Date.now() + 5 } });
+  await eventSeen(captureId, (e) => e.kind === 'log' && e.text === 'from the worker, after the restart', "the worker's message after the restart");
+  await stopAndDrain();
+  const logs = sentEvents(captureId).filter((e) => e.kind === 'log');
+  check('Console alone enables Log on the tab and on what is attached in it, registers no agent, and pins the console on', () => {
+    assert.equal(capture.policy.console, 'browser');
+    assert.equal(registered.size, 0);
+    assert.equal(injections.length, injected);
+    assert.ok(!commands.slice(sent).some((c) => c.method === 'Runtime.enable'), 'Runtime.enable is never sent');
+  });
+  check("the browser's warnings and errors are recorded as log events, masked, those replayed from before the attach left out", () => {
+    assert.deepEqual(
+      logs.map((e) => [e.text, e.level, e.url, e.worker]),
+      [
+        ['Deprecated thing', 'warning', 'https://example.com/app.js?otp=%5Bmasked%3Aone-time-code%5D', undefined],
+        ['from the worker', 'error', undefined, undefined],
+        ['from the worker, after the restart', 'error', undefined, undefined],
+      ],
+    );
+  });
+  check("after a restart of the extension's worker, a page worker attached before it is still heard, its Log not enabled again", () => {
+    assert.ok(!commands.slice(resumedAt).some((c) => c.method === 'Log.enable' && c.target.sessionId === 'LOGS1'));
+  });
+  sessions.delete('7:LOGS1');
+  storage.record = null;
+  server.features = null;
+}
+
+{
+  // Storage alone: the agent is registered and armed to read storage, which
+  // its port sends; a top frame's page has its databases tracked, and a
+  // change to them asks its agent for the schemas again; cookies gain their
+  // attributes; Stop waits for what the agents read last.
+  server.features = ['policy', 'events'];
+  storage.record = { ...ACTIONS, actions: false, storage: 'changes' };
+  // A card frame, the top frame's first, inside an element Never describe keeps out.
+  storage.pageIgnore = ['.card-frame'];
+  frameAnswers.reports = () => [{ frameId: 0, result: { path: [], ignored: [0] } }];
+  bodies['ck.9'] = '{}';
+  const sent = commands.length;
+  const capture = await send({ type: 'start', label: 'storage', project: 'blog' });
+  const { captureId } = capture;
+  const registeredMeanwhile = new Map(registered);
+  const top = await helloFrom(contentScript());
+  const port = await agentPortFrom(contentScript());
+  // A frame of the same origin, and one of another, armed after the top frame.
+  const same = await agentPortFrom(contentScript({ frameId: 4, url: 'https://example.com/embed' }));
+  const other = await agentPortFrom(contentScript({ frameId: 5, url: 'https://app.example.org/widget', tabUrl: 'https://example.com/' }));
+  const cardFrame = contentScript({ frameId: 6, url: 'https://pay.example.test/card', tabUrl: 'https://example.com/' });
+  const card = fakePort('netcapture-page', cardFrame);
+  listeners.connect(card);
+  card.post({ t: 'hello', url: cardFrame.url, top: false, path: [0], prerendering: false });
+  await until(() => card.sent.length > 0, 'the card frame armed');
+  card.post({ t: 'storage', item: { at: Date.now(), area: 'local', op: 'baseline', total: 1, items: [['cardSession', 'card-frame-secret']] } });
+  card.post({ t: 'idb', item: { at: Date.now(), total: 1, databases: [{ name: 'pay', version: 1, stores: [] }] } });
+  await until(() => commands.slice(sent).some((c) => c.method === 'Storage.trackIndexedDBForStorageKey'), 'the databases tracked');
+  port.post({ t: 'storage', item: { at: Date.now(), area: 'local', op: 'baseline', total: 2, items: [['theme', 'dark'], ['password', 'never-recorded']] } });
+  port.post({ t: 'storage', item: { at: Date.now(), area: 'local', ops: [{ op: 'set', key: 'theme', value: 'light' }] } });
+  port.post({ t: 'idb', item: { at: Date.now(), total: 1, databases: [{ name: 'blog', version: 1, stores: [{ name: 'posts', keyPath: 'id', autoIncrement: true, count: 2, indexes: [] }] }] } });
+  await eventSeen(captureId, (e) => e.kind === 'idb', 'the schema');
+  const asked = port.sent.length;
+  listeners.debuggerEvent({ tabId: 7 }, 'Storage.indexedDBListUpdated', { origin: 'https://example.com', storageKey: 'https://example.com/', bucketId: '1' });
+  await until(() => port.sent.slice(asked).some((m) => m.t === 'idb'), 'the agent asked for the schemas', 3000);
+  // A request whose cookies Chrome describes.
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', { requestId: 'ck.9', wallTime: Date.now() / 1000, timestamp: 1, type: 'Fetch', request: { url: 'https://example.com/api/me', method: 'GET', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSentExtraInfo', { requestId: 'ck.9', headers: { cookie: 'session=abc' }, associatedCookies: [{ blockedReasons: [], cookie: { name: 'session', value: 'abc', domain: 'example.com', path: '/', expires: -1, session: true, httpOnly: true, secure: true, sameSite: 'Lax' } }] });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: 'ck.9', type: 'Fetch', hasExtraInfo: true, response: { status: 200, mimeType: 'application/json', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceivedExtraInfo', { requestId: 'ck.9', statusCode: 200, headers: { 'content-type': 'application/json' } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'ck.9', timestamp: 1.1 });
+  // At Stop, the agent reads its storage once more before it says it is done.
+  const answer = port.postMessage;
+  port.postMessage = (msg) => {
+    answer(msg);
+    if (msg?.t !== 'final') return;
+    setTimeout(() => {
+      port.post({ t: 'storage', item: { at: Date.now(), area: 'local', ops: [{ op: 'remove', key: 'theme' }] } });
+      port.post({ t: 'flushed' });
+    }, 100);
+  };
+  await stopAndDrain();
+  const events = sentEvents(captureId);
+  const entry = chunks(captureId).flatMap((c) => c.entries ?? []).find((e) => e.request.url === 'https://example.com/api/me');
+  check('Storage alone registers the agent, with page/storage.js, and arms it to read storage, recording no action; Stop unregisters it', () => {
+    assert.equal(registeredMeanwhile.size, 1);
+    assert.ok([...registeredMeanwhile.values()][0]?.js?.includes('page/storage.js'), JSON.stringify([...registeredMeanwhile.values()]));
+    assert.equal(registered.size, 0);
+    assert.deepEqual(top.policy, { actions: false, outlines: false, snapshots: false, maskCredentials: true, storage: true });
+    assert.equal(capture.policy.storage, 'changes');
+  });
+  check("what the agent reads of its frame's storage is recorded, masked, a change once, and what it read at Stop too", () => {
+    const changes = events.filter((e) => e.kind === 'storage');
+    assert.deepEqual(changes.map((e) => [e.op, e.key ?? null]), [['baseline', null], ['set', 'theme'], ['remove', 'theme']]);
+    assert.deepEqual(changes[0].detail.items, [{ key: 'theme', value: 'dark' }, { key: 'password', value: { masked: 'password' } }]);
+    assert.ok(!JSON.stringify(events).includes('never-recorded'));
+  });
+  check('a frame inside an element never described is armed as such, and nothing of its storage or its databases is recorded', () => {
+    assert.deepEqual([card.sent[0]?.t, card.sent[0]?.frameIgnored], ['arm', true]);
+    assert.ok(!JSON.stringify(events).includes('card-frame-secret'));
+    assert.ok(!events.some((e) => e.origin === 'https://pay.example.test'));
+  });
+  check('the schemas of an origin are read by its lowest armed frame in the tab alone: a frame of the same origin as one below it is armed without them', () => {
+    assert.deepEqual([port.sent[0]?.t, port.sent[0]?.schemas, other.sent[0]?.t, other.sent[0]?.schemas], ['arm', undefined, 'arm', undefined]);
+    assert.deepEqual([same.sent[0]?.t, same.sent[0]?.schemas], ['arm', false]);
+  });
+  check("a top frame's databases are tracked through the Storage domain, and their schemas recorded", () => {
+    assert.ok(commands.slice(sent).some((c) => c.method === 'Storage.getStorageKey' && c.target.tabId === 7));
+    const idb = events.find((e) => e.kind === 'idb');
+    assert.deepEqual([idb.op, idb.db, idb.stores, idb.records], ['schema', 'blog', 1, 2]);
+  });
+  check('with Storage on, the cookies a request sent carry their attributes', () => {
+    assert.deepEqual(entry?.request.cookies, [{ name: 'session', value: 'abc', domain: 'example.com', path: '/', httpOnly: true, secure: true, sameSite: 'Lax' }]);
+  });
+  check('a capture with Storage finishes counting its storage events', () => assert.equal(finishOf(captureId)?.events, events.length));
+  delete storage.pageIgnore;
+  frameAnswers.reports = () => [{ frameId: 0, result: { path: [], ignored: [] } }];
+  delete bodies['ck.9'];
   storage.record = null;
   server.features = null;
 }

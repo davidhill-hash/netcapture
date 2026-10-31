@@ -12,6 +12,8 @@ const recordControls = {
   outlines: document.getElementById('outlines'),
   snapshots: document.getElementById('snapshots'),
   screenshots: document.getElementById('screenshots'),
+  console: document.getElementById('console'),
+  storage: document.getElementById('storage'),
   reloadAtStart: document.getElementById('reloadAtStart'),
   summary: document.getElementById('recordSummary'),
 };

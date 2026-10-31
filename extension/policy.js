@@ -67,13 +67,12 @@ const PAGE_SWITCHES = Object.freeze(['actions', 'outlines', 'snapshots', 'screen
  * The page switches this version records: actions (what the debugger
  * reports, navigations, tabs and dialogs, and what the page agent sees a
  * person do; see page.js), outlines (page/outline.js), snapshots
- * (page/snapshot.js and snapshots.js) and screenshots, and the reload of
- * the tabs open at Start. The record and the policy hold the others, so
- * that a record saved by a later version keeps them, and a policy says they
- * were off, but nothing in this version records the console or storage. A
- * switch that is on and not built here is pinned off (see resolvePolicy()).
+ * (page/snapshot.js and snapshots.js) and screenshots, the browser's log
+ * messages and storage (activity.js), and the reload of the tabs open at
+ * Start. A switch that is on and not built here, as one a later version
+ * saved, is pinned off (see resolvePolicy()).
  */
-export const BUILT = Object.freeze(['actions', 'outlines', 'snapshots', 'screenshots', 'reloadAtStart']);
+export const BUILT = Object.freeze(['actions', 'outlines', 'snapshots', 'screenshots', 'console', 'storage', 'reloadAtStart']);
 
 /** The page streams, whose events a capture records with the events feature. */
 const PAGE_STREAMS = Object.freeze(['actions', 'outlines', 'snapshots', 'screenshots', 'console', 'storage']);
@@ -166,10 +165,9 @@ export const PRESET_LABELS = Object.freeze({
  * The presets the popup and Settings offer, besides Custom: Network only;
  * Light, which adds Actions, read with `netcapture timeline`; and Standard,
  * which adds Outlines, read with `netcapture outline`. Full site is not
- * offered yet: it switches on the console and storage, which this version
- * does not record, and comes once they and its WACZ additions are built
- * (design 16.2, step 24). Its snapshots and screenshots are offered under
- * Custom meanwhile.
+ * offered yet: it comes once its WACZ additions are built (design 16.2,
+ * step 24). Its snapshots, screenshots, console and storage are offered
+ * under Custom meanwhile.
  */
 export const OFFERED_PRESETS = Object.freeze(['network', 'light', 'standard']);
 

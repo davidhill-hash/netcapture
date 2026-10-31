@@ -2,9 +2,10 @@
 
 A capture can record what happens on the page as well as on the network: its
 **page activity**. The extension records it as **events**, with **Actions**,
-**Outlines**, **Page snapshots** or **Screenshots** on (see
-[docs/extension.md](extension.md#page-activity)), and a server with the
-[`events` feature](protocol.md#events) keeps them with the capture.
+**Outlines**, **Page snapshots**, **Screenshots**, **Console** or
+**Storage** on (see [docs/extension.md](extension.md#page-activity)), and a
+server with the [`events` feature](protocol.md#events) keeps them with the
+capture.
 
 This document describes the events netcapture records. It is not part of the
 protocol: [docs/protocol.md](protocol.md#event-envelope) defines the envelope
@@ -17,6 +18,7 @@ skips a kind it does not know.
 - [Kinds](#kinds)
 - [Actions on the page](#actions-on-the-page)
 - [What the page showed](#what-the-page-showed)
+- [The background stream](#the-background-stream)
 - [Value links](#value-links)
 - [Target descriptors](#target-descriptors)
 - [Joining events to requests](#joining-events-to-requests)
@@ -144,11 +146,11 @@ Something was not recorded.
 
 | Member | Meaning |
 |---|---|
-| `reason` | `cap`: more was found than a capture keeps, as `link` events past their caps (see [Value links](#value-links)). `worker-restart`: the extension's service worker stopped and started again. `extension-reloaded`: the extension was reloaded or updated, or the browser restarted, while recording. `server-unsupported`: the server took a chunk without keeping its events, or no longer offers the events feature after it kept some (see below). `rate-limit`: a tab's actions came faster than 20 a second, after a burst of 100, and those over were not recorded. `queue-full`: the page agent could not reach the extension's service worker, as while it restarted, and held more actions than it keeps meanwhile (200, or 512 KB). `agent-unavailable`: the page agent could not run, because this Chrome cannot keep the extension's storage from content scripts, so no clicks, submits, keys, scrolls, inputs, files, drags or outlines are recorded in the capture. |
+| `reason` | `cap`: more was found than a capture keeps, as `link` events past their caps (see [Value links](#value-links)). `worker-restart`: the extension's service worker stopped and started again. `extension-reloaded`: the extension was reloaded or updated, or the browser restarted, while recording. `server-unsupported`: the server took a chunk without keeping its events, or no longer offers the events feature after it kept some (see below). `rate-limit`: a tab's actions came faster than 20 a second, after a burst of 100, and those over were not recorded. `queue-full`: the page agent could not reach the extension's service worker, as while it restarted, and held more actions than it keeps meanwhile (200, or 512 KB). For the [background stream](#the-background-stream), `rate-limit` is a tab's log messages past 10 a second, or its storage and schema events past 50 a second after a burst of 100, and `cap` those past a capture's 2,000 log messages or 10,000 storage and schema events, the reports of a storage area past the 500 a capture tells apart (`kinds: ["storage"]`), and the databases of an origin past the 50 it tells apart or the agent reads (`["idb"]`); `kinds` says which of `storage` and `idb` were dropped. `untracked`: the debugger could not say when the databases of the tab's page change (`kinds: ["idb"]`), so its schemas are read only as its pages load and at Stop, and a database created and deleted in between is not recorded; said once a tab, until they are tracked again. `agent-unavailable`: the page agent could not run, because this Chrome cannot keep the extension's storage from content scripts, so no clicks, submits, keys, scrolls, inputs, files, drags or outlines are recorded in the capture. |
 | `since` | When it began: for a restart, when the old worker last saved its state, at most about 30 seconds before it stopped; for `server-unsupported`, the earliest of the events the server did not keep; for `rate-limit`, `queue-full` and `cap`, the first not recorded |
-| `kinds` | For `server-unsupported`, `rate-limit`, `queue-full`, `cap` and `agent-unavailable`: the kinds of the events not recorded |
+| `kinds` | For `server-unsupported`, `rate-limit`, `queue-full`, `cap`, `untracked` and `agent-unavailable`: the kinds of the events not recorded |
 | `dropped` | For `rate-limit`, `queue-full` and `cap`: how many |
-| `tab` | For `rate-limit`, `queue-full` and `cap`: the tab they were in |
+| `tab` | For `rate-limit`, `queue-full`, `cap` and `untracked`: the tab they were in |
 
 What the debugger reported while no worker was running, such as a dialog
 opened and closed meanwhile, is not recorded.
@@ -554,6 +556,120 @@ after each outline of it, or with neither when a snapshot would be taken.
 **Screenshots are not masked.** What the tab showed, a credential included,
 is in the image as it was on screen.
 
+## The background stream
+
+What a page leaves behind it rather than does: with **Console** set to
+**Browser messages**, the warnings and errors the browser logs; with
+**Storage** on, what the page keeps in Web Storage and the schemas of its
+IndexedDB databases, and the attributes of its cookies, which go on the
+entries ([docs/extension.md](extension.md#what-is-recorded)). Recorded
+only in tabs whose page is on the page sites, the frames of such a page
+included. `netcapture events --kind log,storage,idb` lists them, and
+`timeline` with the requests; they are no action, and no request is listed
+under one by when it started: a `log` event lists the request it names by
+its `req`, as `exact: log`.
+
+### `log`
+
+A warning or an error the browser itself logged, as Chrome's debugger
+reports it (its Log domain): a request that failed and is not recorded
+otherwise, a deprecation, an intervention, a Content-Security-Policy
+violation, mixed content. Never what the page's scripts log with
+`console`, nor an error a script throws: those reach the debugger only
+through a domain a page can tell is enabled, which the extension never
+enables. Messages the browser kept from before the tab was attached are
+not recorded, nor what a page Chrome prerenders logs before it is shown,
+nor a failed request's message when the request is an entry, which says
+as much. A frame or a worker attached later is heard from its start,
+before the debugger has enabled its Log, which repeats what it logged.
+Nor is anything an out-of-process frame or a worker logs when the exclude
+filter leaves out its URL, or that of the frame that started it, or when
+it is the netcapture server's. A frame in the page's own process logs as
+the page does: its messages are left out only by the URL they name, and
+those of a frame inside an element **Never describe** keeps out are
+recorded as the page's.
+
+```json
+{"id": "q7m2xa.41", "kind": "log", "t": 1789208123017.2, "tab": 3,
+ "url": "https://cdn.example.com/img/hero.png?password=%5Bmasked%3Apassword%5D", "page": "page_5b0e77d1_9",
+ "level": "error", "source": "security",
+ "text": "Loading the image 'https://cdn.example.com/img/hero.png?password=%5Bmasked%3Apassword%5D' violates the following Content Security Policy directive: \"img-src 'self'\". The action has been blocked."}
+```
+
+| Member | Meaning |
+|---|---|
+| `level` | `warning` or `error` |
+| `source` | What logged it, as Chrome names it: `network`, `security`, `deprecation`, `intervention`, `rendering`, `violation`, `worker`, `other` and others |
+| `category` | Chrome's category, when it gives one, such as `cors` |
+| `text` | The message, at most 500 characters, masked as free text (see [What is masked](#what-is-masked)) |
+| `url` | **The URL the message is about**, the resource that failed or was blocked, masked: not the document's, which the `page` names |
+| `line` | Its line, for a message about a script |
+| `req` | The `_requestId` of the request it is about, when it names one |
+| `worker` | `true` for a message of a worker of the page |
+
+### `storage`
+
+What the page keeps in `localStorage` (`area: "local"`) and
+`sessionStorage` (`"session"`), as the page agent reads it from the page,
+about once a second: each area's keys and values first, as a `baseline`,
+then each change. Writes to a key between two reads are recorded as the
+last of them, and a key written and removed between two reads is not
+recorded. Local storage is the origin's in every tab: a change seen in two
+tabs is recorded once, and an area already known from another tab has its
+baseline as changes. A frame's own storage is read once its agent is
+armed: the page's top frame at once, a frame of another origin inside it
+once a person has acted in it; never a frame inside an element **Never
+describe** keeps out, nor its databases.
+
+```json
+{"id": "q7m2xa.44", "kind": "storage", "t": 1789208124001.0, "tab": 3, "frame": "7061181BC43B…",
+ "top": true, "url": "https://blog.example.com/admin/posts/42/edit", "page": "page_5b0e77d1_9",
+ "area": "local", "origin": "https://blog.example.com", "op": "set", "key": "draft:42",
+ "value": "{\"title\":\"Spring update\",\"password\":\"[masked:password]\"}"}
+```
+
+| Member | Meaning |
+|---|---|
+| `area` | `local` or `session` |
+| `origin` | The origin whose storage it is: the frame's, which can be another than the page's |
+| `op` | `baseline`, the area as first read; `set`, a key written; `remove`, a key removed; `clear`, every key removed |
+| `key` | For `set` and `remove`: the key, at most 256 characters, masked as free text |
+| `value` | For `set`: the value, at most 200 characters, `truncated` when it is longer, with the whole of it in `detail.value`; or `{"masked": "<reason>"}` |
+| `bytes` | For a value longer than 8 KB: its length in bytes, of what masking left of it. `detail.valueRef` is then `{bytes, sha256}`, never its text; for a capture whose bodies are stored once on a server with the `blobs` feature, a reference to the text, stored as a blob (`{mimeType, _blob}`), at most once a minute for a key, whose value a page may write again and again: otherwise `{bytes, sha256, skipped}`, `skipped` saying why it is no blob, `rate-limit` (the key's value was one in the last minute), `queue-full` (the blobs waiting in this browser were at their limit) or `too-large-for-server` |
+| `chars` | For a value longer than 1,000,000 characters, which the agent does not read: its length; `detail.valueRef` is `{chars}` |
+| `items`, `total` | For `baseline`: how many keys this event holds, in `detail.items` (`[{key, value}]`, or `{key, valueRef}` for a value too long), and how many the area held, of which the agent reads at most 1,000 |
+| `part`, `parts` | For a baseline larger than one event holds: which part this is, of how many |
+
+### `idb`
+
+The schema of one of the page's IndexedDB databases, as the page agent
+reads it: a second after its document has loaded, whenever Chrome's
+debugger says the page's list of databases changed (a database created,
+upgraded or deleted), and at Stop, in the lowest armed frame of its origin
+in the tab. Recorded when it differs from the schema recorded before for
+that database. **Never its records**: their number only, counted up to
+10,000 a store, since Chrome counts by walking the records and holds the
+page's writes to the store meanwhile; a store holding more is said to.
+
+```json
+{"id": "q7m2xa.45", "kind": "idb", "t": 1789208124310.6, "tab": 3, "top": true,
+ "url": "https://blog.example.com/admin/posts", "page": "page_5b0e77d1_9",
+ "op": "schema", "origin": "https://blog.example.com", "db": "blog", "version": 2, "stores": 2, "records": 3,
+ "detail": {"stores": [
+   {"name": "drafts", "keyPath": null, "autoIncrement": false, "indexes": [], "count": 1},
+   {"name": "posts", "keyPath": "id", "autoIncrement": true, "count": 2,
+    "indexes": [{"name": "by_title", "keyPath": "title", "unique": false, "multiEntry": false}]}]}}
+```
+
+| Member | Meaning |
+|---|---|
+| `op` | `schema`, or `deleted` for a database no longer listed |
+| `origin`, `db`, `version` | Whose database it is, its name (at most 200 characters) and its version |
+| `stores`, `records` | How many object stores it has, and records in all |
+| `recordsOver` | `true` when a store holds more records than the agent counts: `records` then counts such a store as 10,000, and the database holds more |
+| `more` | How many of its stores `detail.stores` leaves out, to keep the event within 16 KB |
+| `detail.stores` | Each store's `name`, `keyPath` (a name, a list of names or `null`), `autoIncrement`, `count` of records, or `countOver: 10000` for a store holding more than 10,000, and `indexes`, each its `name`, `keyPath`, `unique` and `multiEntry`. At most 100 stores, 50 indexes each |
+
 ## Value links
 
 Which value a person entered on the page a request then sent, and where in
@@ -785,6 +901,29 @@ which part of a credential the capture holds in clear. Nor is a value
 shown in clear linked to a place masking replaced, which would say what the
 masked value there is.
 
+In the [background stream](#the-background-stream):
+
+- a log message's `text` is masked as free text: each URL in it as a
+  request URL is, and then `key=value` and `"key": "value"` pairs of
+  credentials, card numbers written in groups, and the values typed into
+  credential fields; its `url` as request URLs are;
+- a storage value is `{"masked": "<reason>"}` when its key names a
+  credential (`password`, `user.pin`, `otp`), when it is a card number, or
+  when it is a value a credential field held as it was typed, however
+  short: a page that stores a field's value at each input is read between
+  two of them. The page agent masks by every value a credential field of
+  its document held, for as long as the document lives, one already in a
+  field at Start or filled in by a password manager among them, and the
+  service worker by those typed in the origin's other frames in the last
+  minute ([docs/extension.md](extension.md#browser-messages-and-storage)).
+  Otherwise it is masked as a request body is: a JSON
+  value leaf by leaf, keeping the rest of its bytes, a URL as a URL, and
+  text by the values typed into credential fields; its key is masked as
+  free text. Values stored under other keys, such as a sign-in token under
+  `authToken`, are kept: a token a server issued is no credential a person
+  typed, as in a request ([docs/extension.md](extension.md#credential-masking));
+- a database's schema holds names, never values, and is kept as it is.
+
 With Mask credentials off, values are recorded as they were typed,
 credentials included.
 
@@ -809,6 +948,15 @@ instructions, and the CLI prints them quoted
 - **Files.** Their names, sizes and types, never their paths or what they
   hold.
 - **Mouse movement, hover, selection and the clipboard.** Never recorded.
+- **What a page's scripts log, and the errors they throw.** The `log` events
+  are what the browser itself says. A page's `console` output and uncaught
+  exceptions reach the debugger only through a domain a page can tell is
+  enabled, which the extension never enables.
+- **Records.** A database's schema is recorded, never what its stores hold;
+  nor what Cache Storage holds, nor the page's service workers.
+- **Every write to storage.** Storage is read about once a second: what a
+  key held between two reads is not recorded, nor a key written and
+  removed between them.
 - **Other sites.** Page activity is recorded only in tabs whose top-level
   page is on the sites chosen when recording started, the policy's `pages`
   ([docs/extension.md](extension.md#page-sites)): a navigation to another

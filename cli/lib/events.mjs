@@ -290,6 +290,47 @@ export function describe(row, ids = null) {
       parts.push(`(${whyTaken(row, ids, 'screenshot').join(', ')})`);
       break;
     }
+    case 'log': {
+      // What the browser logged: its level and source, its text, the URL and line it names, and its request.
+      parts.push([str(row.level) ? token(row.level) : 'log', str(row.source) ? token(row.source) : ''].filter(Boolean).join(' '));
+      if (str(row.text)) parts.push(quote(row.text, TEXT_CHARS));
+      if (str(row.url)) parts.push(`${quote(row.url, TEXT_CHARS)}${num(row.line) ? ` line ${token(row.line, 12)}` : ''}`);
+      if (row.worker) parts.push('(worker)');
+      // The request it is about, as a link names it: its _requestId.
+      if (str(row.req)) parts.push(`req ${token(row.req, 64)}`);
+      break;
+    }
+    case 'storage': {
+      // An area of an origin's storage: what changed, the key and its value, as recorded.
+      parts.push([str(row.area) ? token(row.area) : 'storage', str(row.op) ? token(row.op) : ''].filter(Boolean).join(' '));
+      if (row.op === 'baseline') {
+        if (num(row.items)) {
+          const of = num(row.total) && row.total !== row.items ? ` of ${token(row.total, 12)}` : '';
+          const part = num(row.part) && num(row.parts) ? ` (part ${token(row.part, 12)} of ${token(row.parts, 12)})` : '';
+          parts.push(`${token(row.items, 12)} key${row.items === 1 ? '' : 's'}${of}${part}`);
+        }
+      } else if (str(row.key)) {
+        let said = quote(row.key);
+        if ('value' in row) said += ` = ${value(row.value)}${row.truncated ? ' (truncated)' : ''}`;
+        else if (num(row.bytes)) said += ` = <${size(row.bytes)}>`;
+        else if (num(row.chars)) said += ` = <${token(row.chars, 12)} characters, not read>`;
+        parts.push(said);
+      }
+      if (str(row.origin)) parts.push(plain(row.origin));
+      break;
+    }
+    case 'idb': {
+      // A database's schema, by its name and version, or that it is gone.
+      parts.push(`${str(row.op) ? token(row.op) : 'idb'}${str(row.db) ? ` ${quote(row.db)}` : ''}${num(row.version) ? ` v${token(row.version, 12)}` : ''}`);
+      if (num(row.stores)) {
+        const counts = [`${token(row.stores, 12)} store${row.stores === 1 ? '' : 's'}`];
+        // A store the agent stopped counting holds more records than it says.
+        if (num(row.records)) counts.push(`${row.recordsOver ? 'over ' : ''}${token(row.records, 12)} record${row.records === 1 && !row.recordsOver ? '' : 's'}`);
+        parts.push(`${counts.join(', ')}${num(row.more) && row.more > 0 ? ` (+${token(row.more, 12)} not recorded)` : ''}`);
+      }
+      if (str(row.origin)) parts.push(plain(row.origin));
+      break;
+    }
     case 'link': {
       // What was entered (e<n>), where a request sent it, and how they compare.
       const n = str(row.e) ? ids?.get(row.e) : undefined;
