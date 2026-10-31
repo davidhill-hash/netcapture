@@ -68,14 +68,19 @@ Commands:
                                             A project's screens: titles, visits, forms, links, buttons
   screen "<METHOD> <path>" [--format text|json] [report options]
                                             One screen: what it offered, calls and loads, evidence
-  coverage [--format text|json] [report options]
+  coverage [--resources] [--format text|json] [report options]
                                             What the screens offered that no capture did: links never
-                                            followed, forms never sent, buttons never clicked
+                                            followed, forms never sent, buttons never clicked; with
+                                            --resources, what snapshots named that no capture stored
   export [<id>] --format openapi [--origin <host>] [--out <file>|-] [--examples none|masked] [report options]
                                             A project's API on one origin as an OpenAPI 3.1 document
   export <id> --format wacz [--out <file>|-] [--secrets strip|keep] [--events network|all]
                                             One capture as a WACZ file, to replay offline;
                                             --file <path.har> in place of <id> exports a local HAR
+  export [<id>] --format bundle --out <dir> [--secrets strip|keep] [--examples none|masked] [report options]
+                                            A project's rebuild bundle: a folder a screen with its
+                                            snapshot, screenshot, outline and endpoints, OpenAPI,
+                                            channels, coverage, scripts, styles and assets
   cache [--clear <project>|all]             What the reports' cache holds, or remove it
   import <file.har> [--project <name>] [--label <text>]
                                             Upload an existing HAR file

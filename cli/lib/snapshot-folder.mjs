@@ -33,6 +33,13 @@
 // instead: the links, actions and srcsets the extension moved to data-nc-*
 // attributes are put back, and the resource layout is the absolute URLs it
 // stands for, so that the HTML names the real site.
+//
+// archiveDocuments() gives a snapshot's documents as a WACZ holds them
+// (cli/wacz.mjs): the resource layout made the absolute URLs it stands
+// for, which a replay tool answers from the archive's own records, each
+// part put back where it is named as a data: URL, and each frame named by
+// what the caller calls its document; the links stay in data-nc-*, as
+// recorded, and no URL of the site is made up for what is not the site's.
 
 import { rewriteCssUrls } from './css-urls.mjs';
 
@@ -417,4 +424,74 @@ export async function buildSnapshotFolder(event, { blob, fallback = null, urls =
     missing: gone,
     bytes: files.get(index)?.length ?? 0,
   };
+}
+
+/** Bytes as base64, in pieces, as a part can be megabytes. */
+function base64Of(bytes) {
+  if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(out);
+}
+
+/**
+ * The documents of snapshot `event`, an event as `view=event` gives it, as
+ * a WACZ holds them: [{ path, url, html, text }], the top frame's first,
+ * `path` a frame's index path, `url` its URL as the event names it, and
+ * `text` the document as the snapshot holds it, before its parts are put
+ * back in it, which is what a page's text is read from: a stylesheet part
+ * of megabytes as a data: URL would take all a tokenizer reads.
+ *
+ * In each, every path of the resource layout is the absolute URL it stands
+ * for, its fragment kept; every part (`../b/<hex>.<ext>`) is a data: URL of
+ * its bytes, a stylesheet part's own layout paths made absolute first; and
+ * each frame's `../s/<hex>` is `name(doc)` of the frame whose document it
+ * is, or stays as it is for one whose document is not to be had. `blob` is
+ * as for buildSnapshotFolder(). Resolves to { docs, parts, missing }, `parts`
+ * how many parts were put back and `missing` how many blobs were not to be
+ * had; or null when the top frame's is not, or the event is no snapshot
+ * with a document.
+ */
+export async function archiveDocuments(event, { blob, name }) {
+  if (event?.kind !== 'snapshot') return null;
+  const { docs, parts } = snapshotParts(event);
+  if (!docs.length || docs[0].path.length) return null;
+  const decode = (bytes) => new TextDecoder('utf-8').decode(bytes);
+  const absolute = (text) =>
+    eachLayoutPath(text, (path) => {
+      const url = originalUrl(path);
+      return url ? url[0] + url[1] : null;
+    });
+  let missing = 0;
+  const texts = [];
+  for (const doc of docs) {
+    const bytes = await blob(doc.digest);
+    if (!bytes) {
+      if (!doc.path.length) return null;
+      missing += 1;
+      continue;
+    }
+    texts.push({ ...doc, text: decode(bytes) });
+  }
+  // Each part as the data: URL it is put back as, by its digest's hex.
+  const inline = new Map();
+  for (const part of parts) {
+    if (inline.has(hex(part.digest))) continue;
+    const bytes = await blob(part.digest);
+    if (!bytes) {
+      missing += 1;
+      continue;
+    }
+    const type = part.mimeType.split(';')[0].trim().toLowerCase() || 'application/octet-stream';
+    const data = type === 'text/css' ? encoder.encode(absolute(decode(bytes))) : bytes;
+    inline.set(hex(part.digest), `data:${type};base64,${base64Of(data)}`);
+  }
+  const named = new Map(texts.filter((t) => t.path.length).map((t) => [hex(t.digest), name(t)]));
+  const out = texts.map((doc) => {
+    let html = absolute(doc.text);
+    html = html.replace(/\.\.\/b\/([0-9a-f]{64})\.[a-z0-9]{1,8}/g, (m, digest) => inline.get(digest) ?? m);
+    html = html.replace(/"\.\.\/s\/([0-9a-f]{64})"/g, (m, digest) => (named.has(digest) ? `"${named.get(digest).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : m));
+    return { path: doc.path, url: doc.url, html, text: doc.text };
+  });
+  return { docs: out, parts: inline.size, missing };
 }

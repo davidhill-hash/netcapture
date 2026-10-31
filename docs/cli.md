@@ -3,8 +3,8 @@
 `netcapture` lists, inspects, searches, downloads, imports and deletes captures
 on a netcapture server, reads the page activity they recorded, reports
 a project's endpoints and live channels across its captures, exports a
-capture as a WACZ file, and removes the blobs no capture refers to any
-more. It is a directory of Node.js modules with no
+capture as a WACZ file and a project as a rebuild bundle, and removes the
+blobs no capture refers to any more. It is a directory of Node.js modules with no
 dependencies, run from a clone of the repository, or through `npm link` as
 below. It is not a single file to copy: `cli/netcapture.mjs` runs the
 commands in `cli/commands/`, which share the modules in `cli/lib/`, the
@@ -839,12 +839,13 @@ The project's screens, the pages a person saw, under their origins
 route, and the query that routes it), title (a template of its titles,
 and how many there were), visits, its first form, and how many links and
 buttons it offers. The first line says where the screens were read from:
-page HTML, or page activity alone, as a single-page app's routes are; and
+page HTML, DOM snapshots alone, as a single-page app's routes are with
+Full site, or page activity alone, as those routes are without it; and
 how many targets its links have that no visit showed (see `coverage`).
 
 ```
 $ netcapture screens --project blog
-blog · 9 captures (Sep 1 – Sep 12) · 17 screens (14 from page HTML, 3 from page activity) · 5 more linked but never visited
+blog · 9 captures (Sep 1 – Sep 12) · 17 screens (14 from page HTML, 3 from snapshots) · 5 more linked but never visited
 https://blog.example.com
   GET  /admin/posts                   "Posts – Blog admin"       31 visits  form "Search" (q, status)  42 links  3 buttons
   GET  /admin/posts/new               "New post – Blog admin"     4 visits  form → POST /admin/posts (post[title], post[body], post[cover]:file)  1 link
@@ -891,7 +892,7 @@ outlines  20260912-101500-blog-admin e212  (the latest of each capture)
 evidence 20260909-164200-posts r31 r58 e40 · 20260912-101500-blog-admin r22
 ```
 
-#### `coverage [report flags]`
+#### `coverage [--resources] [report flags]`
 
 What the project's screens offered and its captures never did
 ([Coverage](export.md#coverage)): links never followed, by the template
@@ -917,6 +918,24 @@ never clicked    button "Export CSV" on /admin/posts (outline; no click recorded
 skipped 3 external, 2 mailto:, 1 logout
 ```
 
+`--resources` lists instead what the screens' DOM snapshots named that no
+capture stored, and the source maps their scripts and stylesheets name
+that no capture fetched, by screen, each with why
+([Coverage](export.md#coverage)); it needs a capture that recorded
+snapshots (Full site), and says so without one.
+
+```
+$ netcapture coverage --resources --project blog
+blog · resources never stored, of 17 screens in 9 captures · 6 screens snapshotted
+GET /posts/{slug}  https://blog.example.com
+  https://blog.example.com/fonts/inter.woff2        loaded before Start
+  https://cdn.example.com/img/hero.jpg              a lazy image that never loaded
+  https://blog.example.com/assets/app.js.map        a source map never fetched of https://blog.example.com/assets/app.js
+GET /admin/posts  https://blog.example.com
+  https://blog.example.com/media/intro.mp4          too large
+4 resources: loaded before Start 1 · a lazy image that never loaded 1 · a source map never fetched 1 · too large 1
+```
+
 #### `export [<id>] --format openapi [--origin <host>] [--out <file>|-] [--examples none|masked] [report flags]`
 
 One origin's API endpoints as an OpenAPI 3.1.0 document
@@ -930,21 +949,43 @@ $ netcapture export --project acme-shop --format openapi --origin shop.example.c
 wrote acme-shop.openapi.json (OpenAPI 3.1.0 · 31 paths · 38 operations · examples: none)
 ```
 
+#### `export [<id>] --format bundle --out <dir> [--secrets strip|keep] [--examples none|masked] [report flags]`
+
+A project's rebuild bundle ([Bundle](export.md#bundle)), in a new
+directory: a folder for each screen, with what it showed (its latest
+snapshot as a folder to open, its latest screenshot and outline) and what
+it called and loaded; each origin's OpenAPI document; the channels;
+coverage with the resources never stored; and the scripts and
+stylesheets by their URLs' paths and the other assets by digest, with
+`urls.json`. `--secrets strip`, the default, leaves out the outlines and
+snapshots of captures recorded with Mask credentials off.
+
+```
+$ netcapture export --project blog --format bundle --out blog-bundle
+wrote blog-bundle/ · 17 screens · 2 OpenAPI documents · 3 channels · 412 assets (38.2M) · coverage.json
+  screens    17 folders: 12 snapshots, 12 screenshots, 15 outlines
+  files      41 scripts, 9 stylesheets, 412 assets (52.7M) → urls.json
+```
+
 #### `export <id> --format wacz [--out <file>|-] [--secrets strip|keep] [--events network|all]`
 
 One capture as a WACZ file, which [ReplayWeb.page](https://replayweb.page)
 opens offline ([WACZ](export.md#wacz)): its responses with their bodies,
-as WARC records, an index of them, its pages, its events and a list of
-what was left out, and why. It reads the capture through the server's chunk
+as WARC records, its WebSockets' frames, its DOM snapshots and each page's
+first screenshot as a thumbnail, an index of them, its pages with the text
+their snapshots showed, its events and a list of what was left out, and
+why. It reads the capture through the server's chunk
 views when it offers them, else through its HAR download, a piece at a
-time, and writes the file as it reads; `--file <path.har>` in place of
-`<id>` exports a local HAR, with no server and no secret. It takes none of
+time, a snapshot's and a screenshot's blobs with `view=blob`, and writes
+the file as it reads; `--file <path.har>` in place of
+`<id>` exports a local HAR, with no server and no secret, and so with no
+snapshot or thumbnail, which are blobs of the server. It takes none of
 the other report flags, and caches nothing.
 
 | Flag | |
 |---|---|
 | `--out <file>\|-` | The file, `<id>.wacz` in the directory the CLI runs in by default (a HAR's name for `--file`), written as `<file>.partial-<pid>` and renamed once it is complete; a directory is refused before anything is read. `-` writes it to standard output, unless that is a terminal, and what the CLI says to standard error |
-| `--secrets strip\|keep` | `strip`, the default, leaves out the `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token` and `X-CSRF-Token` headers, masks requests again, and of a capture recorded with Mask credentials off leaves what was typed out of its events; `keep` writes them as recorded |
+| `--secrets strip\|keep` | `strip`, the default, leaves out the `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, `X-API-Key`, `X-Auth-Token` and `X-CSRF-Token` headers, masks requests and the frames a page sent again, and of a capture recorded with Mask credentials off leaves what was typed out of its events and its snapshots out; `keep` writes them as recorded |
 | `--events network\|all` | `network`, the default, writes the page activity netcapture records and leaves out storage, IndexedDB and log events and other recorders'; `all` writes every event |
 
 ```
@@ -952,12 +993,13 @@ $ netcapture export 20260912-101500-blog-admin --project blog --format wacz
 reading 4,212 requests in 31 chunks
 wrote 20260912-101500-blog-admin.wacz (31.4M)
   pages      148 top-level documents with a stored body
-  responses  2,212 with bodies (52 revalidated 304s written as 200) · 31 redirects · 3 with no body by their status
-  skipped    1,966 (failed 41 · preflight 88 · too large 2 · binary (Text only) 1,792 · beacon 23 · WebSocket 6 · not http(s) 14) → netcapture/skipped.jsonl
-  events     2,104 → netcapture/events.jsonl
+  responses  4,018 with bodies (52 revalidated 304s written as 200) · 31 redirects · 3 with no body by their status · 6 WebSocket channels (provisional records)
+  skipped    160 (failed 41 · preflight 88 · too large 2 · beacon 15 · not http(s) 14) → netcapture/skipped.jsonl
+  extras     300 DOM snapshots (urn:netcapture:dom), the text of 148 pages · 148 thumbnails
+  events     2,104 → netcapture/events.jsonl; 312 storage, log or other events left out
   secrets    secret headers removed and requests masked again; storage and log events left out (--events all to include);
              tokens a server issued may still be in requests, responses and URLs
-replayable offline in ReplayWeb.page, with the bodies the capture kept (Bodies: All keeps images and fonts)
+replayable offline in ReplayWeb.page, with the bodies the capture kept (Full site keeps every body)
 ```
 
 A WACZ written with `--secrets keep` or `--events all` holds credentials,

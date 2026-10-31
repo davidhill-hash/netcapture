@@ -16,6 +16,7 @@ const recordControls = {
   storage: document.getElementById('storage'),
   reloadAtStart: document.getElementById('reloadAtStart'),
   summary: document.getElementById('recordSummary'),
+  note: document.getElementById('presetNote'),
 };
 /** What the Record controls show: the saved record, with the changes not saved yet. */
 let draft = null;

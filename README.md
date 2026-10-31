@@ -52,6 +52,14 @@ It consists of three parts:
   action, a route change, and at Stop, a credential's value masked.
   `netcapture outline` prints the page as it was at any moment. The
   **Standard** preset is Actions and Outlines. Off by default.
+- The **Full site** preset records a whole site, to study or rebuild it:
+  every body of every type, and with Standard's streams **Page snapshots**
+  (the page's HTML and styles after its scripts ran, scripts removed),
+  **Screenshots**, the browser's own warnings and errors, and storage. It
+  stores about 50–150 MB an hour, needs a server whose operator enables
+  its `blobs` feature for the snapshots and screenshots, and is never
+  chosen but by a person.
+  `netcapture snapshot` writes a snapshot as a folder to open from disk.
 - Captures upload in compressed chunks while recording. Entries are kept in the
   browser until the server acknowledges them, so a network failure does not
   lose data.
@@ -72,8 +80,13 @@ It consists of three parts:
   clicked. Computed by the CLI, with a local cache, from any server.
 - `netcapture export <id> --format wacz` writes a capture as a WACZ 1.1.1
   file, which ReplayWeb.page opens offline to click through its pages as
-  they were recorded, with cookies and authorization headers left out by
-  default. Written by the CLI, with no dependency, from any server.
+  they were recorded, with its WebSockets' frames, its DOM snapshots, each
+  page's text and a thumbnail, and cookies and authorization headers left
+  out by default. Written by the CLI, with no dependency, from any server.
+  `netcapture export --format bundle` writes a project's rebuild bundle:
+  a folder a screen with its snapshot, screenshot, outline and endpoints,
+  the OpenAPI documents, the channels, coverage, and the scripts,
+  stylesheets and assets its captures stored.
 - One shared secret protects the API. The server rejects every authenticated
   request when no secret is configured.
 

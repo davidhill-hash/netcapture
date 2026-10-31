@@ -8,12 +8,12 @@
 
 /**
  * The flags that take no value, by the command that has them: `gc
- * --dry-run`, `gc --list`. Given to any other command, a switch is a flag
+ * --dry-run`, `gc --list`, `coverage --resources`. Given to any other command, a switch is a flag
  * like any other, which takes the word after it, so that `rm --dry-run <id>`
  * names no capture; the CLI refuses it before it sends anything (see
  * misplacedSwitch()).
  */
-export const SWITCHES = { gc: ['dry-run', 'list'] };
+export const SWITCHES = { gc: ['dry-run', 'list'], coverage: ['resources'] };
 
 /**
  * `argv` (process.argv without node and the script) as { argv, command,

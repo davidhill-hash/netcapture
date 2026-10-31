@@ -2464,7 +2464,11 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
     check(`an untitled page Chrome titles "${title}" keeps its URL, masked, at a navigation and at Start`, () => {
       assert.deepEqual([...new Set(shownAs.pages.map((p) => p.title))], [masked]);
       assert.equal(opened.pages[0].title, masked);
-      assert.ok(!/482913|päss|p%C3%A4ss|hunter22|4321/.test(JSON.stringify([shownAs.pages, opened.pages])));
+      // Every field but the id, which holds no URL, only a random tag of 8
+      // hex digits: one tag in about 13,000 has 4321 in it.
+      const pages = [...shownAs.pages, ...opened.pages];
+      assert.ok(pages.every((p) => /^page_[0-9a-f]{8}_\d+$/.test(p.id)), JSON.stringify(pages.map((p) => p.id)));
+      assert.ok(!/482913|päss|p%C3%A4ss|hunter22|4321/.test(JSON.stringify(pages.map(({ id, ...page }) => page))));
     });
   }
 

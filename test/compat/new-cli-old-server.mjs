@@ -11,13 +11,14 @@
 // server stores what it is sent, the shop walk the browser tests record
 // (cli/tests/fixtures/), and gives it back whole. Run again, the reports
 // read only the listing. `export --format wacz` reads the capture through
-// the same download, and writes what it writes of the HAR read from a file.
-// `gc`, which needs the blobs feature, says the release has none. The
+// the same download, and writes what it writes of the HAR read from a file,
+// and `export --format bundle` the reports, scripts and stylesheets. `gc`,
+// which needs the blobs feature, says the release has none. The
 // release's reference server is exported from its git tag (see
 // test/e2e/lib/release.mjs). No browser; does not need the application
 // built.
 
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as h from '../e2e/lib/index.mjs';
 import { parseCdx, readWacz } from '../../cli/tests/wacz-read.mjs';
@@ -77,8 +78,22 @@ await h.scenario('compat-new-cli-old-server', async (t) => {
       JSON.stringify(facts(old)) === JSON.stringify(facts(file)) &&
       JSON.stringify(old.pages) === JSON.stringify(file.pages) &&
       old.files.get('netcapture/skipped.jsonl').equals(file.files.get('netcapture/skipped.jsonl')) &&
-      old.records.length === 68,
+      // 34 entries' response and request, and 3 WebSockets' handshake pair and frames.
+      old.records.length === 77 &&
+      file.records.length === 77,
     wrote,
+  );
+
+  // The rebuild bundle: the reports through the download, the scripts and stylesheets with view=entry, and nothing the release cannot give.
+  const bundleDir = join(await h.newDir('bundle'), 'shop');
+  const bundled = await cli('export', '--format', 'bundle', '--out', bundleDir);
+  const bundleFiles = await readdir(bundleDir, { recursive: true }).catch(() => []);
+  t.check(
+    'export --format bundle reads the reports through the download and the stylesheets and scripts with view=entry, and says the release keeps no page activity',
+    /^wrote .* · \d+ screens? · 2 OpenAPI documents · \d+ channels? · 0 assets \(0B?\) · coverage\.json$/m.test(bundled) &&
+      bundled.includes('note       the server keeps no page activity (no "events" feature): no outline, snapshot or screenshot') &&
+      bundleFiles.some((f) => /^styles[\\/]/.test(f)) && bundleFiles.some((f) => /^scripts[\\/]/.test(f)) && bundleFiles.includes('coverage.json'),
+    `${bundled.trim()} | ${bundleFiles.filter((f) => !f.startsWith('screens')).join(', ')}`,
   );
 
   // The release keeps no blob, and its handshake says so: gc asks nothing of it.

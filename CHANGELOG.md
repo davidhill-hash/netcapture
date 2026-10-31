@@ -225,14 +225,23 @@ project uses [Semantic Versioning](https://semver.org/).
   Upgrades).
 - The popup chooses what to **Record**: Network only, Light, which adds
   **Actions** (below), Standard, which adds **Outlines** (below) to Light,
-  or Custom, with **Streams** for the body settings, Bodies (Text, All or
-  None) and Cap (1 MB, 2 MB, 10 MB, 32 MB or No limit), Actions,
-  Outlines, Page snapshots, Screenshots, Console (Off or Browser
+  Full site, or Custom, with **Streams** for the body settings, Bodies
+  (Text, All or None) and Cap (1 MB, 2 MB, 10 MB, 32 MB or No limit),
+  Actions, Outlines, Page snapshots, Screenshots, Console (Off or Browser
   messages), Storage and Reload open tabs at Start (all below). Each
   change is saved at once, and while recording the controls show what the
-  capture started with. Settings has the same choice. The preset that
-  records more of the page, Full site, comes in a later version, once its
-  WACZ additions are built.
+  capture started with. Settings has the same choice. **Full site** keeps
+  every body, of every type and with no size limit, and is Standard with
+  Page snapshots, Screenshots, Console (Browser messages), Storage and
+  Reload open tabs at Start, to study or rebuild a site; under it the
+  popup says it stores about 50–150 MB an hour of use, that screenshots
+  are not masked and that storage often holds sign-in tokens, which are
+  not either, and before Start, when uploading is off, that snapshots and
+  screenshots are not recorded, since the browser keeps them only on their
+  way to the server, or when the server does not offer blobs, that it
+  stores none and how large a body it takes. Network only stays the
+  default, and no setting, of release 1.0 or since, is made Full site but
+  by choosing it.
 - The extension pins a policy when recording starts: what the capture
   records, resolved from Settings, and what the server offered. It is sent
   with the capture's `start` to a server that offers the `policy` feature,
@@ -915,10 +924,16 @@ project uses [Semantic Versioning](https://semver.org/).
   pages' top-level documents, never a frame's or a redirect's, in a capture
   of release 1.0.0 and a HAR of another tool too, with a
   hand-written tokenizer that is linear in the size of the body, through
-  the `data-nc-*` attributes of a DOM snapshot, from outlines, and with
-  page activity from navigations, a single-page app's routes included,
-  clicks and submits. What a page wrote is masked and printed quoted and
-  escaped. `endpoints --format json` names a static file's `sourceMaps`.
+  the `data-nc-*` attributes of a DOM snapshot, an HTML body that is one
+  and the document of each snapshot event of a top frame, read from its
+  blob with `view=blob` within `--max-body`, so that a single-page app's
+  route shows the forms, links and buttons its script drew, from
+  outlines, and with page activity from navigations, a single-page app's
+  routes included, clicks and submits; `screens` says how many were read
+  from page HTML, from snapshots alone and from page activity alone. What
+  a page wrote is masked and printed quoted and escaped. `endpoints
+  --format json` names a static file's `sourceMaps`. The reports' digests
+  are of algorithm 5, and those cached before are read again once.
 - `netcapture coverage` says what a project's screens offered and its
   captures never did ([docs/export.md](docs/export.md#coverage)): links
   never followed, by the template of their target and the names of its
@@ -931,8 +946,15 @@ project uses [Semantic Versioning](https://semver.org/).
   downloads never fetched. Logouts, links to other sites, `mailto:` and
   `tel:` are counted as skipped, and a target or a button that deletes is
   marked `⚠ destructive`, never suggested. What was clicked is known only from
-  captures that recorded page activity (Light and Standard), on their page
-  sites, and `coverage` says so when none did.
+  captures that recorded page activity (Light, Standard and Full site), on
+  their page sites, and `coverage` says so when none did. `coverage
+  --resources` lists instead, by screen, what its snapshots named, in their
+  documents and stylesheet parts, that no capture of the project stored,
+  and the source maps its scripts and stylesheets name that none fetched,
+  each with why: loaded before Start, the body unavailable, too large, a
+  redirect without a target, a lazy image that never loaded, a source map
+  never fetched, or what else became of its fetch, its URL masked, here
+  and in each screen's `references`, which `screen --format json` gives.
 - `netcapture export --format openapi` writes one origin of a project as an
   OpenAPI 3.1.0 document: its path templates with their parameters, JSON,
   form and multipart bodies, responses by status with a redirect's
@@ -954,12 +976,35 @@ project uses [Semantic Versioning](https://semver.org/).
   binary one as its bytes. What a replay tool would read wrongly, as a body
   that was not kept, a failed request, a preflight or a beacon, is listed in
   `netcapture/skipped.jsonl` with why, instead of written, and so is each
-  live channel, its handshake and segments as one line: this version writes
-  no records for WebSockets or event streams. By default
+  event stream, its handshake and segments as one line. A WebSocket whose
+  handshake was answered, its segments joined or recorded as one entry, as
+  release 1.0.0 and Chrome DevTools record one, is written as its
+  handshake's response and request at the `http(s)://` URL it was made
+  to, the response marked `WARC-Truncated: payloadNotAvailable`, and a
+  `resource` record of its frames at its `ws(s)://` URL,
+  `application/jsonl; format="cdp"`, a line `{ts, type, opcode,
+  payloadData}` a frame across its segments, `ts` null for release
+  1.0.0's, which is no time of day, one cut short flagged `truncated`, one
+  left out to fit an upload `dropped`
+  (provisional, after IIPC's proposal #115), which ReplayWeb.page serves
+  but does not play back. Each DOM snapshot of a top frame is a `resource`
+  record of each of its documents at `urn:netcapture:dom:<url>`, its
+  resources named by their absolute URLs again, so that a replay tool
+  answers them from the archive, its stylesheet and canvas parts put back
+  as `data:` URLs and its frames' documents records of their own at
+  `urn:netcapture:frame:<path>:<url>`, which the top one names, its links
+  left inert; the text the latest snapshot of a page showed is that
+  page's `text` in `pages.jsonl`, which ReplayWeb.page searches, and the
+  first screenshot of each page its thumbnail, at `urn:thumbnail:<url>`.
+  Snapshots and screenshots are read with `view=blob`, from a server that
+  serves it, each checked against its digest; a local HAR holds none, and
+  the summary says so. By default
   it leaves out cookies, authorization and other secret headers, masks
-  the credentials a person types in requests again, their URLs, headers and
+  the credentials a person types in requests and in the frames a page
+  sends again, their URLs, headers and
   bodies, but not the tokens a server issued, leaves what was typed out
-  of the events of a capture recorded with Mask credentials off, and leaves
+  of the events, and the snapshots out, of a capture recorded with Mask
+  credentials off, and leaves
   out storage and log events
   (`--secrets keep` and `--events all` keep them, and say the file is then a
   credential); the `x-netcapture-secret` header is never written. It reads
@@ -968,8 +1013,31 @@ project uses [Semantic Versioning](https://semver.org/).
   piece at a time, or a local HAR with `--file`, writes as it reads, and
   gives the same bytes for the same capture under `SOURCE_DATE_EPOCH`. `--out -` writes it
   to standard output. CI checks the files it writes with py-wacz's `wacz
-  validate` and `warcio check`, in a job of their own that does not block a
-  merge.
+  validate` and `warcio check`, and opens two in ReplayWeb.page 2.5.3,
+  one of them of a Full-site capture the extension made in real Chrome,
+  fetched from the npm registry and checked against its integrity, never
+  a dependency (`npm run test:replay`), in jobs of their own that do not
+  block a merge.
+- `netcapture export --format bundle --out <dir>` writes a project's
+  rebuild bundle ([docs/export.md](docs/export.md#bundle)): a folder for
+  each screen with the screen whole, the endpoints and channels it called
+  and the files it loaded, its latest outline as `outline` prints it, its
+  latest snapshot as `snapshot` writes it and its latest screenshot; each
+  origin's OpenAPI document, named by its scheme and host; the channels; coverage with the resources
+  never stored; the scripts and stylesheets the captures stored, each
+  known by Chrome's type of it, or by its MIME type in a HAR of another
+  tool, which gives none, by their URLs' paths, a query told apart by a
+  hash, as is a path that is also another's directory, the other assets stored as
+  blobs by digest, and `urls.json` naming each file's URLs and capture.
+  It reads blobs with `view=blob`, every one checked against its digest,
+  and bodies kept in entries from the chunk that holds them, each chunk
+  once, with `view=chunk`, or with `view=entry` from a server without
+  chunk views; with `--secrets strip`,
+  the default, it leaves out the outlines and snapshots of captures
+  recorded with Mask credentials off. From `--file`, the reports, the
+  scripts and stylesheets the HAR holds, each written as it is read, and
+  the outlines its `log._events` hold. The reports' digests name where
+  each script's and stylesheet's body is.
 - `--rules <file>` tells the reports what a project's traffic does not
   show: `path /posts/{slug}`, `literal /posts/archive`, `split POST /rpc by
   body:$.method`, `route /index.php by query:page` and `ignore origin

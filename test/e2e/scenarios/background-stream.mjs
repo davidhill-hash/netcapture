@@ -1,8 +1,8 @@
 // The background stream in real Chrome (design 16.2 step 23): the browser's
 // own log messages, Web Storage, the schemas of IndexedDB databases and the
 // attributes of cookies, chosen as Custom in the popup (Console: Browser
-// messages, and Storage), since the Full site preset stays hidden until step
-// 24, against the reference server.
+// messages, and Storage, without the rest of the Full site preset), against
+// the reference server.
 //
 //   node test/e2e/scenarios/background-stream.mjs
 //
@@ -68,8 +68,8 @@ await h.scenario('background-stream', async (t) => {
   await ext.chooseRecording({ console: 'browser', storage: true });
   const chosen = await ext.waitForPopup((p) => p.record?.storage === true && p.record.console === 'browser', { what: 'Console and Storage chosen' });
   t.check(
-    'the popup offers Console and Storage under Custom, says beside Storage that tokens stored there are not masked, and offers no Full site yet',
-    chosen.record.preset === 'custom' && chosen.record.storageNote === true && chosen.record.summary.endsWith('console, storage') && !chosen.record.presets.includes('full'),
+    'the popup offers Console and Storage under Custom, says beside Storage that tokens stored there are not masked, and gives no preset note for Custom',
+    chosen.record.preset === 'custom' && chosen.record.storageNote === true && chosen.record.summary.endsWith('console, storage') && chosen.record.presetNote === null,
     JSON.stringify(chosen.record),
   );
   const started = await ext.startCapture({ label: 'background', project: PROJECT });

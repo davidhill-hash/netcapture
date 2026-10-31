@@ -395,7 +395,8 @@ export class Extension {
     // Counted each time the toggle is enabled again, which is the end of its
     // click handler (it disables the button before awaiting and enables it in
     // finally); and every runtime message the popup sends, with whether its
-    // reply arrived, so a click on Push now or Save .har can be awaited.
+    // reply arrived and the error it carried, so a click on Push now or Save
+    // .har can be awaited, and a click the worker refused told apart.
     // popup.js looks chrome.runtime.sendMessage up on each call, so wrapping
     // it here works.
     await page.evaluate(() => {
@@ -407,10 +408,12 @@ export class Extension {
       window.__ncMessages = [];
       const original = chrome.runtime.sendMessage.bind(chrome.runtime);
       chrome.runtime.sendMessage = (msg, ...rest) => {
-        const row = { type: msg?.type, done: false };
+        const row = { type: msg?.type, done: false, error: null };
         window.__ncMessages.push(row);
         const result = original(msg, ...rest);
-        Promise.resolve(result).finally(() => (row.done = true));
+        Promise.resolve(result)
+          .then((reply) => (row.error = typeof reply?.error === 'string' ? reply.error : null), (err) => (row.error = String(err)))
+          .finally(() => (row.done = true));
         return result;
       };
     });
@@ -508,7 +511,10 @@ export class Extension {
               storageNote: $('#storageNote') ? visible('#storageNote') : null,
               screenshotNote: visible('#screenshotNote'),
               reloadNote: $('#reloadNote') ? visible('#reloadNote') : null,
-              blobsNote: $('#blobsNote') && visible('#blobsNote') ? $('#blobsNote').textContent : null,
+              // Shown, and not inside a closed <details>, as Streams is until it is opened.
+              blobsNote: $('#blobsNote') && visible('#blobsNote') && !$('#blobsNote').closest('details:not([open])') ? $('#blobsNote').textContent : null,
+              // The note under a preset that has one, Full site's; null in a release without it, or when hidden.
+              presetNote: $('#presetNote') && visible('#presetNote') && !$('#presetNote').closest('details:not([open])') ? $('#presetNote').textContent : null,
               summary: $('#recordSummary').textContent,
               disabled: $('#preset').disabled && $('#bodies').disabled && $('#cap').disabled && ($('#actions')?.disabled ?? true) && ($('#outlines')?.disabled ?? true),
               streamsOpen: $('#streams').open,
@@ -700,7 +706,11 @@ export class Extension {
 
   /**
    * Click Snapshot now in the popup, with `text` typed in the note, and wait
-   * for the worker's answer; resolves to what the popup shows then.
+   * for the worker's answer; resolves to what the popup shows then. The
+   * popup is the toolbar popup over `page`, or else over the page last
+   * opened (see openPopup()). Throws when the worker refused the click, as
+   * it does over a tab the capture does not record: nothing was taken, and
+   * no outline or snapshot of it will come.
    */
   async snapshotNow(text = '', { page: over } = {}) {
     const page = await this.openPopup(over ? { page: over } : undefined);
@@ -711,14 +721,16 @@ export class Extension {
     }
     const before = await page.evaluate(() => window.__ncMessages.filter((m) => m.type === 'snapshot').length);
     await page.click('#snapshot');
-    await page.waitForFunction(
+    const answer = await page.waitForFunction(
       (n) => {
         const sent = window.__ncMessages.filter((m) => m.type === 'snapshot');
-        return sent.length > n && sent[sent.length - 1].done;
+        return sent.length > n && sent[sent.length - 1].done ? { error: sent[sent.length - 1].error } : null;
       },
       { polling: 50, timeout: 15_000 },
       before,
     );
+    const { error } = await answer.jsonValue();
+    if (error) throw new Error(`Snapshot now was refused, in the popup ${this.popupOver ? 'over a page' : 'in a window of its own, over no tab'}: ${error}`);
     return this.readPopup();
   }
 

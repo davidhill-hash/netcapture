@@ -47,19 +47,38 @@
 
 import { normaliseEntry } from '../lib/normalise.mjs';
 import { htmlFacts } from './html.mjs';
-import { maskedValue } from './mask.mjs';
+import { maskedUrl, maskedValue } from './mask.mjs';
 import { newNode, observe, observeText, parseBody } from './shapes.mjs';
 import { ruleMatchesPath } from './rules.mjs';
 import { createScreenDigest } from './screens.mjs';
 import { screenSkeleton, shapeOf, skeletonOf, tailOf } from './templates.mjs';
 
-/** The version of what a digest holds: a cached digest of another is read again (3: source maps named in a blob's tail; 4: the assets stored as blobs). */
-export const ALGORITHM = 4;
-/** The most assets one chunk's digest names. */
+/**
+ * The version of what a digest holds: a cached digest of another is read
+ * again (3: source maps named in a blob's tail; 4: the assets stored as
+ * blobs; 5: what DOM snapshots offered and named, and what became of each
+ * static file fetched).
+ */
+export const ALGORITHM = 5;
+/** The most assets one chunk's digest names, and static files whose body is not a blob. */
 const ASSETS_MAX = 2000;
-/** What a snapshot's page uses: Chrome's types, or the MIME type of one it gave none. */
-const ASSET_TYPES = new Set(['Stylesheet', 'Font', 'Image', 'Media']);
-const ASSET_MIME = /^(?:text\/css|font\/|image\/|audio\/|video\/)/i;
+const FETCHED_MAX = 2000;
+/** What a snapshot's page uses, and the scripts a rebuild bundle writes: Chrome's types, or the MIME type of one it gave none. */
+const ASSET_TYPES = new Set(['Stylesheet', 'Font', 'Image', 'Media', 'Script']);
+const ASSET_MIME = /^(?:text\/css|font\/|image\/|audio\/|video\/|(?:text|application)\/(?:x-)?javascript)/i;
+/** The kinds of static file a rebuild bundle writes by their URL's path (export --format bundle). */
+const CODE_TYPES = new Set(['script', 'stylesheet']);
+/**
+ * Which of CODE_TYPES a static file is: Chrome's type of it, or, for an
+ * entry of none, as a HAR of another tool holds, its response's MIME type
+ * (bodyKind()); null for any other.
+ */
+function codeType(entry) {
+  const type = String(entry._resourceType ?? '').toLowerCase();
+  if (type) return CODE_TYPES.has(type) ? type : null;
+  const kind = bodyKind(entry.response?.content?.mimeType);
+  return kind === 'js' ? 'script' : kind === 'css' ? 'stylesheet' : null;
+}
 /**
  * On a response's content that holds no text, the end of the text it
  * stands for, as a string: the reader (reader.mjs) puts the end of a
@@ -388,6 +407,34 @@ function multipartParts(text, mime) {
   return parts;
 }
 
+/** What became of a fetch, the best first: what `fetched` keeps of a URL fetched more than once. */
+export const FETCH_RANK = Object.freeze(['stored', 'redirect', 'too-large', 'unavailable', 'not-modified', 'skipped', 'no-body', 'failed']);
+
+/** What became of a static file's fetch, `entry` normalised: its body stored, or why not (see noteFetched()). */
+export function fetchState(entry) {
+  const response = isObject(entry.response) ? entry.response : {};
+  const content = isObject(response.content) ? response.content : {};
+  const status = Number(response.status);
+  if (entry._error !== undefined && entry._error !== null) return { s: 'failed' };
+  if (!Number.isFinite(status) || status <= 0) return { s: 'failed' };
+  if (status >= 300 && status < 400 && status !== 304) {
+    let to = null;
+    try {
+      to = new URL(String(header(response.headers, 'location') ?? response.redirectURL ?? ''), entry.request.url).href.split('#')[0];
+    } catch {
+      /* led nowhere it says */
+    }
+    return to && /^https?:/i.test(to) && to.length <= 2048 ? { s: 'redirect', to: maskedUrl(to) } : { s: 'redirect' };
+  }
+  if (content._bodySkipped !== undefined) {
+    const why = String(content._bodySkipped);
+    return why === 'too-large' || why === 'too-large-for-server' ? { s: 'too-large' } : { s: 'skipped', why: clip(why, 40) };
+  }
+  if (content._bodyUnavailable) return { s: 'unavailable' };
+  if ((typeof content.text === 'string' && content.text !== '') || isObject(content._blob) || Number(content.size) === 0) return status === 304 && !(typeof content.text === 'string' && content.text) && !isObject(content._blob) ? { s: 'not-modified' } : { s: 'stored' };
+  return { s: status === 304 ? 'not-modified' : 'no-body' };
+}
+
 /**
  * A digester of one chunk, or of a HAR read as one: add its pages, events
  * and entries, in order, then finish(). `rules` are the --rules
@@ -397,8 +444,34 @@ function multipartParts(text, mime) {
  * next while it is read.
  */
 export function createDigester({ rules, state = null, offset = 0, sources = createSources() }) {
-  const digest = { v: ALGORITHM, entries: 0, span: null, endpoints: dict(), channels: dict(), pages: dict(), screens: dict(), activity: null, assets: dict() };
+  const digest = { v: ALGORITHM, entries: 0, span: null, endpoints: dict(), channels: dict(), pages: dict(), screens: dict(), activity: null, assets: dict(), fetched: dict() };
   let assets = 0;
+  let fetched = 0;
+  /**
+   * What became of a static file this chunk fetched whose body is no blob
+   * of the project (those are its assets): by its URL, the best of its
+   * fetches (FETCH_RANK), the URL and where a redirect led masked as a
+   * report prints them (mask.mjs maskedUrl()), for `coverage --resources`
+   * to say why what a snapshot named was not stored, and for a script's or
+   * a stylesheet's body kept in its entry, its entry's `n` and its type
+   * (`t`), which `export --format bundle` reads: `stored`, `redirect` with
+   * where it led (`to`), `too-large`, `unavailable`, `not-modified`,
+   * `skipped` with why (`why`), `no-body` or `failed`.
+   */
+  function noteFetched(entry, n) {
+    const url = String(entry.request?.url ?? '').split('#')[0];
+    if (!/^https?:\/\//i.test(url) || url.length > 2048 || own(digest.assets, url)) return;
+    const state = fetchState(entry);
+    // A script's or a stylesheet's body kept in its entry: where it is, for the rebuild bundle.
+    const type = codeType(entry);
+    if (state.s === 'stored' && type) Object.assign(state, { n, t: type });
+    const key = maskedUrl(url);
+    const was = own(digest.fetched, key);
+    if (was && FETCH_RANK.indexOf(was.s) <= FETCH_RANK.indexOf(state.s)) return;
+    if (!was && fetched >= FETCHED_MAX) return;
+    if (!was) fetched += 1;
+    setOwn(digest.fetched, key, state);
+  }
   /**
    * A stylesheet, font, image or media body stored as a blob, by its URL:
    * { digest, bytes, mimeType }, for `netcapture snapshot` to find what a
@@ -415,7 +488,8 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!/^https?:\/\//i.test(url) || url.length > 2048) return;
     if (!own(digest.assets, url) && assets >= ASSETS_MAX) return;
     if (!own(digest.assets, url)) assets += 1;
-    setOwn(digest.assets, url, { digest: blob.digest, bytes: blob.bytes, mimeType: String(content.mimeType ?? '').slice(0, 100) });
+    const type = codeType(raw);
+    setOwn(digest.assets, url, { digest: blob.digest, bytes: blob.bytes, mimeType: String(content.mimeType ?? '').slice(0, 100), ...(type ? { type } : {}) });
   }
   // Where a tab's requests are filed: its routes, from events, and its pages' documents.
   const routes = new Map(Object.entries(state?.routes ?? {}).map(([tab, route]) => [tab, [route]]));
@@ -536,6 +610,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
     if (!r) return;
     const { entry, start, end, kind } = r;
     span(start, end);
+    if (kind === 'static') noteFetched(entry, n);
     if (kind !== 'skip' && kind !== 'channel') screens.document(entry, n, entry.pageref ? pageStarts.get(entry.pageref) : undefined, kind);
     if (kind === 'skip') return;
     if (kind === 'channel') return addChannel(entry, n, start, end);

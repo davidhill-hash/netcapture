@@ -34,6 +34,7 @@ import {
   pageIgnoreList,
   policyLine,
   presetLabel,
+  presetNote,
   presetRecord,
   recordFromLegacy,
   recordsPageActivity,
@@ -41,6 +42,7 @@ import {
   pagesLabel,
   recordSummary,
   resolvePolicy,
+  shotsNote,
   siteOf,
   usesBlobs,
   withSwitches,
@@ -104,7 +106,7 @@ check('Light adds actions, Standard outlines, Full site everything with no body 
   });
 });
 
-check('Network only, Light and Standard are offered: Full site records streams this version does not', () => assert.deepEqual(OFFERED_PRESETS, ['network', 'light', 'standard']));
+check('every preset is offered, Full site last, once its WACZ additions are built (design 16.2, step 24)', () => assert.deepEqual(OFFERED_PRESETS, ['network', 'light', 'standard', 'full']));
 
 check('every preset and Custom has a label', () =>
   assert.deepEqual(PRESET_LABELS, { network: 'Network only', light: 'Light', standard: 'Standard', full: 'Full site', custom: 'Custom' }));
@@ -155,8 +157,8 @@ check('Custom keeps its own switches, and is Custom only when they match no pres
   assert.deepEqual(normalizeRecord(custom), custom);
   // As Custom picked in the popup with Network only's switches saves it.
   assert.deepEqual(normalizeRecord({ preset: 'custom', ...PRESETS.network }), presetRecord('network'));
-  // Full site is not offered yet: its switches are Custom's.
-  assert.deepEqual(normalizeRecord({ preset: 'custom', ...PRESETS.full }), { preset: 'custom', ...PRESETS.full });
+  // Full site is offered: its switches are Full site's, whatever name they were saved with.
+  assert.deepEqual(normalizeRecord({ preset: 'custom', ...PRESETS.full }), presetRecord('full'));
 });
 
 check("Actions switched on over Network only is Light, and a record saved as Custom with Light's switches reads as Light", () => {
@@ -179,9 +181,34 @@ check("Outlines switched on over Light is Standard, off again Light, and a recor
   assert.deepEqual(normalizeRecord({ preset: 'standard' }), presetRecord('standard'));
 });
 
-check("Full site's switches are Custom until Full site is offered", () => {
-  const full = normalizeRecord({ ...PRESETS.full, preset: 'custom' });
-  assert.deepEqual(full, { ...PRESETS.full, preset: 'custom' });
+check("Full site's switches are Full site, any one of them changed is Custom, and changed back is Full site again", () => {
+  assert.deepEqual(normalizeRecord({ ...PRESETS.full, preset: 'custom' }), presetRecord('full'));
+  for (const [name, value] of Object.entries({ bodies: 'text', maxBodyBytes: 32_000_000, actions: false, outlines: false, snapshots: false, screenshots: false, console: 'off', storage: 'off', reloadAtStart: false })) {
+    const changed = withSwitches(presetRecord('full'), { [name]: value });
+    assert.equal(changed.preset, 'custom', name);
+    assert.deepEqual(withSwitches(changed, { [name]: PRESETS.full[name] }), presetRecord('full'), name);
+  }
+  assert.equal(resolvePolicy({ record: { ...PRESETS.full, preset: 'custom' } }).preset, 'full');
+});
+
+check('no setting of release 1.0, and no record without a preset, is made Full site: it is chosen, never given', () => {
+  for (const bodies of ['text', 'all', 'none', undefined]) {
+    for (const maxBodyBytes of [null, undefined, 0, 2_000_000, 32_000_000, 33_554_432]) {
+      assert.notEqual(recordFromLegacy({ bodies, maxBodyBytes }).preset, 'full', JSON.stringify({ bodies, maxBodyBytes }));
+    }
+  }
+  assert.deepEqual(normalizeRecord({}), presetRecord('network'));
+  assert.equal(normalizeRecord({ preset: 'custom', bodies: 'all', maxBodyBytes: null }).preset, 'custom');
+});
+
+check("Full site's note says what it costs, and that screenshots and storage are not masked; no other preset has one", () => {
+  const note = presetNote(presetRecord('full'));
+  assert.match(note, /about 50–150 MB stored per hour of use/i);
+  assert.match(note, /screenshots are not masked/i);
+  assert.match(note, /storage/i);
+  for (const name of ['network', 'light', 'standard']) assert.equal(presetNote(presetRecord(name)), null, name);
+  assert.equal(presetNote({ ...PRESETS.full, preset: 'custom' }), null);
+  assert.equal(presetNote(null), null);
 });
 
 check('a preset this version does not know is read as Custom, its switches kept', () => {
@@ -838,6 +865,43 @@ check('the summary under the Record choice', () => {
   assert.equal(recordSummary(withSwitches(presetRecord('network'), { bodies: 'text', maxBodyBytes: null })), 'Requests and responses, text bodies with no size limit');
   assert.equal(recordSummary(withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: 10_000_000 })), 'Requests and responses, all bodies up to 10 MB');
   assert.equal(recordSummary(withSwitches(presetRecord('network'), { bodies: 'none' })), 'Requests and responses, no bodies');
+});
+
+check('with uploading off, snapshots and screenshots are said to be off, and why: this browser keeps them only on their way to a server', () => {
+  for (const record of [presetRecord('full'), withSwitches(presetRecord('network'), { screenshots: true })]) {
+    const note = shotsNote(record, { uploadEnabled: false, features: ['policy', 'events', 'blobs'] });
+    assert.match(note, /^Uploading is off: snapshots and screenshots are not recorded/, note);
+    assert.match(note, /only on their way to the server/, note);
+  }
+  // Nothing to say of a record without them, whatever the server.
+  for (const name of ['network', 'light', 'standard']) {
+    assert.equal(shotsNote(presetRecord(name), { uploadEnabled: false, features: [] }), '', name);
+    assert.equal(shotsNote(presetRecord(name), { uploadEnabled: true, features: ['events'], maxChunkBytes: 4_000_000 }), '', name);
+  }
+});
+
+check('a server known to lack blobs is said to store no snapshot or screenshot, and with every body kept, how large a body it takes', () => {
+  const full = presetRecord('full');
+  const vercel = shotsNote(full, { uploadEnabled: true, features: ['policy', 'events'], maxChunkBytes: 4_000_000 });
+  assert.match(vercel, /^This server does not store snapshots or screenshots/, vercel);
+  assert.match(vercel, /bodies are limited to about 3\.9 MB \(2\.9 MB binary\)/, vercel);
+  assert.match(vercel, /the server operator can enable blobs/, vercel);
+  // Its request limit not known: the bodies are not named.
+  assert.doesNotMatch(shotsNote(full, { uploadEnabled: true, features: ['events'] }), /limited/);
+  // A cap under what one request carries needs no word.
+  const capped = withSwitches(full, { maxBodyBytes: 2_000_000 });
+  assert.doesNotMatch(shotsNote(capped, { uploadEnabled: true, features: ['events'], maxChunkBytes: 4_000_000 }), /limited/);
+  assert.match(shotsNote(full, { uploadEnabled: true, features: ['events'], maxChunkBytes: 20_000_000 }), /about 19\.9 MB \(14\.9 MB binary\)/);
+  // Without snapshots or screenshots, nothing is said.
+  const bodies = withSwitches(presetRecord('network'), { bodies: 'all', maxBodyBytes: null });
+  assert.equal(shotsNote(bodies, { uploadEnabled: true, features: ['events'], maxChunkBytes: 4_000_000 }), '');
+  // A server that lists no features, as one of release 1.0 or another's, is not said to have blobs to turn on.
+  const old = shotsNote(full, { uploadEnabled: true, features: [], maxChunkBytes: 4_000_000 });
+  assert.equal(old, 'This server does not store snapshots or screenshots, and bodies are limited to about 3.9 MB (2.9 MB binary).');
+  assert.doesNotMatch(old, /operator|enable/, old);
+  // A server with blobs, or one not asked yet, needs no word.
+  assert.equal(shotsNote(full, { uploadEnabled: true, features: ['policy', 'events', 'blobs'], maxChunkBytes: 4_000_000 }), '');
+  assert.equal(shotsNote(full, { uploadEnabled: true, features: null }), '');
 });
 
 check('the hint over the Record choice in Settings says what each preset it offers records, and what Custom is', () => {

@@ -212,12 +212,12 @@ try {
       'reading 52 requests in 6 chunks',
       `wrote ${NET_ID}.wacz (${(netBytes.length / 1024).toFixed(1)}K)`,
       '  pages      5 top-level documents with a stored body',
-      '  responses  33 with bodies · 1 redirect',
-      '  skipped    12 (binary (Text only) 3 · beacon 3 · event stream 3 · WebSocket 3) → netcapture/skipped.jsonl',
+      '  responses  33 with bodies · 1 redirect · 3 WebSocket channels (provisional records)',
+      '  skipped    9 (binary (Text only) 3 · beacon 3 · event stream 3) → netcapture/skipped.jsonl',
       '  events     none written',
       '  secrets    secret headers removed and requests masked again; storage and log events left out (--events all to include);',
       '             tokens a server issued may still be in requests, responses and URLs',
-      'replayable offline in ReplayWeb.page, with the bodies the capture kept (Bodies: All keeps images and fonts)',
+      'replayable offline in ReplayWeb.page, with the bodies the capture kept (Full site keeps every body)',
     ]);
     assert.equal(net.stderr, '');
   });
@@ -340,7 +340,12 @@ try {
   const early = await outcome(
     within(
       (async () => {
-        for await (const item of readerOf(stallLater.base).items(row, PROJECT, { bodies: () => [] })) if (item.kind === 'entry') break;
+        for await (const item of readerOf(stallLater.base).items(row, PROJECT, { bodies: () => [] })) {
+          if (item.kind !== 'entry') continue;
+          // Until a read ahead reaches the server, which holds it: on a loaded machine the first entry can come before one has.
+          for (let i = 0; i < 100 && stallLater.held.open < 1; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+          break;
+        }
       })(),
       20_000,
     ),
@@ -447,7 +452,7 @@ try {
     assert.equal(said[5][1], `${join(FIXTURES, 'wacz-keys.json')}: not a HAR: it has no log`);
     assert.equal(said[6][0], 1);
     assert.match(said[6][1], /no capture called 20261027-000000-nothing in acme-shop/);
-    assert.deepEqual(said[7], [1, 'export --format bundle is not in this version of netcapture; --format openapi and --format wacz are']);
+    assert.deepEqual(said[7], [1, 'export --format bundle takes --out <dir>, a new directory']);
     assert.equal(said[8][0], 1);
     assert.match(said[8][1], /^--out .*no-such-dir.*: no such directory$/);
   });
@@ -477,6 +482,58 @@ try {
       assert.match(stderr, /^--out .*full(-too)?\.wacz: EFBIG: file too large, write$/);
     }
   });
+  // --- snapshots and screenshots, through view=blob ----------------------------------
+  // A capture of Full site on a server with the blobs feature: its snapshot's
+  // document and its screenshot uploaded as blobs, which its events refer to.
+  const blobbed = await startReferenceServer({ secret: SECRET, name: 'netcapture-wacz-blobs-', env: { NETCAPTURE_FEATURES: 'policy,events,blobs' } });
+  try {
+    const SHOT_ID = '20261027-160000-shop-full';
+    const ingest = async (body) => {
+      const res = await fetch(`${blobbed.base}/api/ingest`, { method: 'POST', headers: { 'x-netcapture-secret': SECRET, 'x-netcapture-protocol': '1' }, body: JSON.stringify({ project: PROJECT, captureId: SHOT_ID, ...body }) });
+      assert.equal(res.status, 200, `${body.op}: ${await res.text()}`);
+    };
+    const ref = async (bytes, encoding) => {
+      const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+      await ingest({ op: 'blob', digest, bytes: bytes.length, ...(encoding === 'base64' ? { data: bytes.toString('base64') } : { text: bytes.toString('utf8') }) });
+      return { digest, bytes: bytes.length };
+    };
+    const document = NETWORK.log.entries.find((e) => e._resourceType === 'Document' && e.response.status === 200);
+    const page = NETWORK.log.pages.find((p) => p.id === document.pageref);
+    const t = Date.parse(document.startedDateTime) + 500;
+    const docRef = await ref(Buffer.from(`<!DOCTYPE html><meta charset="utf-8"><meta name="nc-snapshot" content="1"><html><body><h1>Shop</h1><p>Seen in the snapshot only</p><link rel="stylesheet" href="../w/http/blog.example.test:8790/shop/app.css"></body></html>`));
+    const shotRef = await ref(Buffer.from('RIFF....WEBPVP8 shot-bytes'), 'base64');
+    const events = [
+      { id: 'w.1', kind: 'snapshot', t, tab: document._tabId ?? 1, top: true, url: document.request.url, page: page.id, reason: 'load', detail: { format: 'snapshot/1', doc: { mimeType: 'text/html', _blob: docRef }, resources: [] } },
+      { id: 'w.2', kind: 'screenshot', t: t + 10, tab: document._tabId ?? 1, top: true, url: document.request.url, page: page.id, reason: 'load', w: 10, h: 10, detail: { image: { mimeType: 'image/webp', encoding: 'base64', _blob: shotRef } } },
+    ];
+    await ingest({ op: 'start', label: 'shop full', startedAt: NETWORK.log._capture.startedAt, scope: 'all-tabs', bodies: 'all', redacted: false, policy: { ...NETWORK.log._capture.policy, preset: 'full', maskCredentials: true } });
+    await ingest({ op: 'chunk', seq: 1, pages: NETWORK.log.pages, entries: NETWORK.log.entries, events });
+    await ingest({ op: 'finish', endedAt: NETWORK.log._capture.endedAt, entries: NETWORK.log.entries.length, chunks: 1, events: events.length });
+    const full = await run(['export', SHOT_ID, '--format', 'wacz', '--out', join(dir, 'full.wacz')], { base: blobbed.base });
+    const fullWacz = readWacz(await readFile(join(dir, 'full.wacz')));
+    const urns = fullWacz.index.map(parseCdx).filter((l) => l.json.url.startsWith('urn:'));
+    check("export reads a snapshot's document and a screenshot's image with view=blob, and writes them as the page's DOM record, text and thumbnail", () => {
+      assert.equal(full.code, 0, full.stderr);
+      assert.deepEqual(urns.map((l) => l.json.url).sort(), [`urn:netcapture:dom:${document.request.url}`, `urn:thumbnail:${fullWacz.pages.find((p) => p.id === page.id).url}`].sort());
+      assert.equal(fullWacz.pages.find((p) => p.id === page.id).text, 'Shop Seen in the snapshot only');
+      assert.ok(lines(full.stdout.toString()).includes('  extras     1 DOM snapshot (urn:netcapture:dom), the text of 1 page · 1 thumbnail'), full.stdout.toString());
+      const dom = plainOf(fullWacz).toString('utf8');
+      assert.ok(dom.includes('href="http://blog.example.test:8790/shop/app.css"'));
+    });
+    // Its download, as `get` writes it: entries' bodies put back, events' blobs never.
+    const harText = await (await fetch(`${blobbed.base}/api/captures/${SHOT_ID}?project=${PROJECT}`, { headers: { 'x-netcapture-secret': SECRET } })).text();
+    await writeFile(join(dir, 'full.har'), harText);
+    const fromHar = await run(['export', '--format', 'wacz', '--file', join(dir, 'full.har'), '--out', join(dir, 'full-file.wacz')], { secret: null });
+    const fileUrns = readWacz(await readFile(join(dir, 'full-file.wacz'))).index.map(parseCdx).filter((l) => l.json.url.startsWith('urn:'));
+    check('from a local HAR, which holds no blob, no snapshot or thumbnail is written, and the summary says why', () => {
+      assert.equal(fromHar.code, 0, fromHar.stderr);
+      assert.equal(fileUrns.length, 0);
+      assert.ok(lines(fromHar.stdout.toString()).includes('  extras     1 snapshot and 1 thumbnail not written: they are blobs of the server, which a HAR does not hold; export the capture by its id'), fromHar.stdout.toString());
+    });
+  } finally {
+    await blobbed.stop();
+  }
+
   const left = (await readdir(dir)).filter((f) => f.includes('.partial-'));
   check('no partial file is left behind, after a failure either', () => {
     assert.deepEqual(left, []);

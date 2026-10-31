@@ -15,6 +15,8 @@
 
 import { readFileSync } from 'node:fs';
 
+import { originalUrl } from '../lib/snapshot-folder.mjs';
+
 export const LIMITS = Object.freeze({ chars: 5_000_000, tags: 20_000, valueChars: 4096 });
 
 const RAW_TEXT = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'noscript', 'template', 'plaintext']);
@@ -191,6 +193,134 @@ export function htmlFacts(text) {
     }
   });
   return facts;
+}
+
+// --- what a page shows: its text ----------------------------------------------
+
+/** The elements whose text read as text: raw text but a template's, whose content a shadow root's template shows. */
+const TEXT_RAW = new Set([...RAW_TEXT].filter((name) => name !== 'template'));
+/** Elements whose content is not shown: of the head, and a template that is no shadow root's. */
+const UNSHOWN = new Set(['head', 'select', 'datalist', 'svg', 'math', 'object', 'iframe', 'frame', 'canvas']);
+/** Elements a line breaks at, so that the words of two are never run together. */
+const BLOCKS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd', 'details', 'dialog', 'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure',
+  'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'nav', 'ol', 'p', 'pre', 'section', 'summary', 'table',
+  'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul', 'label', 'button', 'option', 'img', 'input', 'textarea',
+]);
+/** How much text visibleText() gives at most, by default. */
+export const TEXT_MAX = 100_000;
+
+/**
+ * The text a document shows, as a replay tool's search reads it: the text
+ * of its body, a textarea's included, its whitespace collapsed, at most
+ * `max` characters, with nothing of its head, its styles and scripts, a
+ * select's options, an element `hidden`, a template that is no shadow
+ * root's or a comment. A DOM snapshot's declarative shadow roots
+ * (`<template shadowrootmode>`) are shown, so their text is read. Read by
+ * the tokenizer, so as far as its tags and characters go (LIMITS).
+ */
+export function visibleText(input, { max = TEXT_MAX } = {}) {
+  if (typeof input !== 'string' || !input) return '';
+  const pieces = [];
+  let length = 0;
+  // The outermost element not shown, and how deep its name is nested in it.
+  let hidden = null;
+  const add = (text) => {
+    if (length > max) return;
+    pieces.push(text);
+    length += text.length;
+  };
+  tokenize(input, {
+    raw: TEXT_RAW,
+    onStart(name, attrs, inner) {
+      if (hidden) {
+        if (name === hidden.name) hidden.depth += 1;
+        return;
+      }
+      const unshown =
+        UNSHOWN.has(name) ||
+        (name === 'template' && attrs.shadowrootmode === undefined && attrs.shadowroot === undefined) ||
+        (attrs.hidden !== undefined && name !== 'input') ||
+        String(attrs['aria-hidden'] ?? '').toLowerCase() === 'true';
+      if (unshown && !VOID.has(name)) {
+        hidden = { name, depth: 1 };
+        return;
+      }
+      if (BLOCKS.has(name)) add(' ');
+      if (name === 'textarea' && inner !== null) add(` ${decodeEntities(inner)} `);
+      else if (name === 'img' && attrs.alt) add(` ${attrs.alt} `);
+    },
+    onEnd(name) {
+      if (hidden) {
+        if (name === hidden.name && --hidden.depth === 0) hidden = null;
+        return;
+      }
+      if (BLOCKS.has(name)) add(' ');
+    },
+    onText(text) {
+      if (!hidden) add(decodeEntities(text));
+    },
+  });
+  const text = pieces.join('').replace(/\s+/g, ' ').trim();
+  return text.length > max ? text.slice(0, max).replace(/[\ud800-\udbff]$/, '') : text;
+}
+
+// --- what a DOM snapshot names ------------------------------------------------
+
+/** Attributes that name no resource a page loaded: links, actions, a frame not taken in, and a srcset's candidates the browser did not choose. */
+const NOT_LOADED = new Set(['data-nc-href', 'data-nc-action', 'data-nc-formaction', 'data-nc-frame-url', 'data-nc-url', 'data-nc-from', 'data-nc-srcset', 'data-nc-sizes']);
+
+/** The rest of a path of the resource layout: up to where its attribute, CSS string, url() or srcset candidate ends. */
+const LAYOUT_PATH = /[^"'()<>\s\\,]*/y;
+
+/**
+ * Each path of the resource layout in `text`, as the URL it stands for,
+ * without its fragment. The search goes on from where each path ends, as
+ * the snapshot folder's does (snapshot-folder.mjs eachLayoutPath()), so a
+ * run of ../w/ with nothing to end it, which a page's CSS can hold, is
+ * read once: linear in the text.
+ */
+function layoutUrls(text, add) {
+  let at = text.indexOf('../w/');
+  while (at !== -1) {
+    LAYOUT_PATH.lastIndex = at + 5;
+    LAYOUT_PATH.exec(text);
+    const end = LAYOUT_PATH.lastIndex;
+    const url = originalUrl(text.slice(at, end).replace(/&amp;/g, '&'));
+    if (url) add(url[0]);
+    at = text.indexOf('../w/', end);
+  }
+}
+
+/**
+ * The resources a DOM snapshot's document, or one of its stylesheets,
+ * names in the resource layout (`../w/<scheme>/<host><path>`, docs/events.md):
+ * a Map of each URL, without its fragment, to { lazy }, true when only an
+ * image that loads lazily names it. A link's, a form's, a frame's and a
+ * srcset's URLs are not resources it loaded, and are left out. Read by the
+ * tokenizer, as far as it reads (LIMITS); a stylesheet's text (`css`) is
+ * read whole.
+ */
+export function snapshotRefs(input, { css = false } = {}) {
+  const refs = new Map();
+  if (typeof input !== 'string' || !input.includes('../w/')) return refs;
+  const add = (lazy) => (url) => {
+    const was = refs.get(url);
+    if (!was) refs.set(url, { lazy });
+    else if (!lazy) was.lazy = false;
+  };
+  if (css) {
+    layoutUrls(input, add(false));
+    return refs;
+  }
+  tokenize(input, {
+    onStart(name, attrs, inner) {
+      const lazy = add((name === 'img' || name === 'iframe') && String(attrs.loading ?? '').toLowerCase() === 'lazy');
+      for (const [attr, value] of Object.entries(attrs)) if (!NOT_LOADED.has(attr) && value.includes('../w/')) layoutUrls(value, lazy);
+      if (name === 'style' && inner) layoutUrls(inner, add(false));
+    },
+  });
+  return refs;
 }
 
 // --- what a page offers: forms, links and controls -------------------------

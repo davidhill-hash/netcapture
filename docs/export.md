@@ -5,8 +5,9 @@ shows: the endpoints the pages called, with their parameters, the shapes
 of their bodies and where the values they were sent came from, the live
 channels they opened, the screens a person saw, with what each offered,
 and what of that no capture ever did. `export --format openapi` writes one
-origin of them as an OpenAPI 3.1 document, and `export --format wacz` one
-capture as a WACZ file, which replay tools open offline. This document
+origin of them as an OpenAPI 3.1 document, `export --format wacz` one
+capture as a WACZ file, which replay tools open offline, and `export
+--format bundle` all of them, with each screen's snapshot, in one folder. This document
 describes how they are computed, what they keep, and the formats they
 write. [docs/cli.md](cli.md) has the commands.
 
@@ -26,6 +27,7 @@ write. [docs/cli.md](cli.md) has the commands.
 - [Conventions](#conventions)
 - [The inventory format](#the-inventory-format)
 - [OpenAPI](#openapi)
+- [Bundle](#bundle)
 - [WACZ](#wacz)
 
 ## Where reports are computed
@@ -122,8 +124,11 @@ written whole and renamed into place.
   before the first one read are read again for them. A digest also names
   the stylesheets, fonts, images and media its chunk stored as blobs, by
   URL and digest, at most 2,000, which `netcapture snapshot` looks a
-  snapshot's missing resources up in ([docs/cli.md](cli.md)); the
-  algorithm is 4 since, and digests cached before are read again once.
+  snapshot's missing resources up in ([docs/cli.md](cli.md)), and what
+  became of each other static file it fetched: its body kept in its entry,
+  or why not, a redirect with where it led, at most 2,000, which `coverage
+  --resources` reads (below); the algorithm is 5 since, and digests cached
+  before are read again once.
 - **A finished capture** is collapsed into `capture.json`, with the status,
   entries, chunks and bytes of its listing row. While they are what the
   listing says, and the algorithm, the rules that decide what a digest holds
@@ -371,7 +376,15 @@ there:
   A DOM snapshot, a document with `<meta name="nc-snapshot">`, is read
   through the `data-nc-href`, `data-nc-action` and `data-nc-formaction` its
   serializer moved its links to ([docs/events.md](events.md)), so that its
-  facts are those of the page's HTML.
+  facts are those of the page's HTML: an HTML body that is one, and the
+  [`snapshot` events](events.md#snapshot) of a capture, the document of
+  each snapshot of a top frame read from its blob with `view=blob`, on a
+  server that serves it, within `--max-body`, as a document's HTML is
+  ([Reading](#reading)). A single-page app's views, which its page's HTML
+  does not hold, are read so: a route's snapshot gives the forms, links and
+  buttons its script drew, on the screen of the route the snapshot was
+  taken on. `screens` says how many screens were read from page HTML, how
+  many from snapshots alone and how many from page activity alone.
 - **What was done there**, with page activity: its clicks, by the role and
   the name of what was clicked, on the screen of the route the click was on and of the
   document the route is in; and its submits, by method and template.
@@ -421,6 +434,35 @@ never did:
 | partly | A form that was submitted, but some of whose fields no request of it sent, as its query names for a GET, its form or multipart fields for a POST; listed once for a document and its routes |
 | never clicked | A button or a clickable anchor of a screen on which no click of its role and its name was recorded, its numbers and its case set aside: a link's role (a clickable anchor to `#` or `javascript:`) or one pressed (a button, a menu item, a tab, an element a script answers), so that a link and a button named alike are two; an outline's implicit button, which may be either, is the one the page's HTML names alike, else clicked by a click of either. One never clicked on a document's screen and on its routes', whose outlines show the same document, is listed once with each screen it is on; a click counts on the screen it was made on, and on the document's, and one made on the document's own screen counts on its routes too. This needs page activity: without a capture that recorded it, the section says it is not known, and a control seen only on screens visited without it, by captures that recorded none or on a site that was none of their page sites ([docs/events.md](events.md)), is counted as not known |
 | downloads | A link with `download` never fetched |
+
+`coverage --resources` lists instead, by screen, what the snapshots of
+the screen named, in their documents, their frames' and their stylesheet
+parts, by the resource layout (`../w/...`), that their resource map gave
+no body for and no capture of the project stored; and the source map a
+script or a stylesheet the screen loaded names, by its `SourceMap` header
+or its last `sourceMappingURL`, that no capture fetched. Each with why:
+
+| Reason | |
+|---|---|
+| loaded before Start | Never fetched, and every snapshot that named it was of a tab whose document was open when recording started: what it loaded then is not recorded (Reload open tabs at Start reloads it) |
+| body unavailable | Fetched, and Chrome had discarded its body (`_bodyUnavailable`) |
+| too large | Fetched, and its body larger than the capture kept |
+| a redirect without a target | Fetched as a redirect, and where it led was never fetched, or it named nowhere |
+| a lazy image that never loaded | Never fetched, and only images that load lazily (`loading=lazy`) named it |
+| a source map never fetched | A source map no capture fetched: a page loads none of its own, only a person's DevTools does |
+| revalidated, without its body | Fetched as a `304` that carried no body |
+| body not kept | Fetched, and its body left out for another reason, as an image under Text only |
+| no body recorded | Fetched, with no body recorded although it had one |
+| failed | Fetched, and the request failed |
+| never requested | Never fetched, for no reason the capture shows: a stylesheet's rule for a state never shown, or a resource Chrome served from its memory cache without asking the network |
+
+A linked stylesheet's own `url()` and `@import` are not read: its body is
+a static file's, which the reports never read but for its end
+([Reading](#reading)), and what of it the page loaded is in the snapshot's
+resource map. URLs are printed masked: a path segment that is a token,
+and a query value sent under a name that says so, as a signed URL carries
+one. Without a capture that recorded snapshots (Full site does), the list
+is not known, and `coverage --resources` says so.
 
 Links to another origin than the project's pages, unless a request of the
 project reached them, `mailto:` and `tel:` links, and logouts (a path that
@@ -499,7 +541,7 @@ bytes for the same captures and rules whatever order they are read in.
 ```json
 {
   "format": "netcapture-inventory/1",
-  "generator": { "algorithm": 4, "name": "netcapture", "version": "1.2.0" },
+  "generator": { "algorithm": 5, "name": "netcapture", "version": "1.2.0" },
   "project": "acme-shop",
   "captures": [{ "endedAt": "...", "entries": 1204, "id": "20260909-164200-checkout", "startedAt": "...", "status": "finished" }],
   "requests": 18412,
@@ -555,7 +597,7 @@ text, or of its blob, read within `--max-body`.
 | `method`, `origin`, `path`, `routing` | The method its documents were loaded with most, the origin, the path template with its hash route, and the query that routes it (`page=edit`), or null |
 | `visits`, `loads`, `navigations`, `captures`, `visitsWithActions` | Its visits, its documents and its navigations, in how many captures, and the visits of captures that recorded page activity there: on one of their page sites, or with an event recorded on it |
 | `title`, `titles`, `headings` | Its titles' template, its titles and first headings with their counts |
-| `from` | How many documents' HTML (`html`) and outlines (`outlines`) its facts were read from |
+| `from` | How many documents' HTML (`html`), outlines (`outlines`) and DOM snapshots of its top frame (`snapshots`) its facts were read from |
 | `queries` | The query names its visits had, each a sorted list |
 | `forms` | `name`, `method`, `override` (a `_method`'s), `action` (`{ origin, path, query }`), `enctype`, `count`, `inert`, `from`, `fields` (`name`, `type`, `seen`, `required`, `multiple`, `accept`, `options`), `submitters` (`name`, `text`, and a `method` and `action` of their own) and `tokens` |
 | `links` | `method`, `origin`, `path`, `query` (names), `routing` (the query that routes the screen it leads to, `page=settings`, `*` for one of more values than a digest kept, or null), or `scheme` for a `mailto:` or a `tel:`, whose `texts` are always empty; `count` (on every visit), `most` (the most one page held), `captures`, `texts`, `via` (the attribute that made it one), `rel`, `download`, `remote`, `inert`, `from` |
@@ -566,6 +608,7 @@ text, or of its blob, read within `--max-body`.
 | `latest` | The latest outline, snapshot and screenshot of each capture: `{ capture, kind, ref }` |
 | `more` | What a digest did not keep, past its caps, by kind |
 | `evidence` | `{ capture, ref }`, `r<n>` a document that `entry` reads, `e<n>` a navigation that `event` reads |
+| `references` | What its snapshots named, in their documents, their frames' and their stylesheet parts, that their resource map gave no body for: `url`, masked as a report prints it (a path segment that is a token, and a query value sent under a name that says so), `snapshots` (how many named it), `lazy` (true when only images that load lazily did) and `before` (true when every one was of a tab open when recording started), at most 300, more counted in `more.refs`; `coverage --resources` says which no capture stored, and why |
 
 `coverage --format json` prints `{ format, project, coverage }`:
 `captures`, `screens` and `clicksRecorded` (the captures that recorded page
@@ -582,6 +625,18 @@ document's and its routes', `{ origin, path, routing }`); `neverClicked`, each w
 a document's and its routes', `{ origin, path, routing, count }`);
 `controlsNotKnown`; and `skipped`: `external`, `schemes` and `logout`
 counts.
+
+`coverage --resources --format json` prints `{ format, project,
+resources }`: `screens` (how many the project has), `snapshotted` (how
+many of them a snapshot was read for), `captures`, `missing` (how many
+lines in all), `byReason` (those lines by reason) and `resources`, a
+screen with any, each with `method`, `origin`, `path`, `routing`, `more`
+(the references its digest did not keep, when any) and `resources`: `url`,
+masked, `reason` (`before-start`, `body-unavailable`, `too-large`,
+`redirect-without-target`, `lazy`, `source-map`, `not-modified`,
+`not-kept`, `no-body`, `failed` or `never-requested`, in the order of the
+table in [Coverage](#coverage)), and `snapshots` (how many named it), or
+for a source map `of`, the script or the stylesheet that names it.
 
 New members may be added to this format; a reader ignores those it does
 not know. A change to what a member means is a new format name.
@@ -626,12 +681,84 @@ directory the CLI runs in by default, with any character of either that is
 not a letter, a digit, `.`, `_` or `-` written `_`; `--out -` writes it to
 standard output.
 
+## Bundle
+
+`export --format bundle --out <dir>` writes a project's rebuild bundle:
+what the reports know of it, and what its captures stored of what it
+showed and loaded, in one new folder (design 12.5). `<id>` or `--capture`
+limits it to captures, `--origin` to the screens and the API of an origin,
+and the other report flags read as they read for a report.
+
+```
+screens/<screen>/screen.json      the screen whole, as `screen --format json` prints it
+screens/<screen>/endpoints.json   the endpoints it called, the channels it opened, the files it loaded
+screens/<screen>/outline.txt      its latest outline, as `netcapture outline` prints it
+screens/<screen>/snapshot/        its latest snapshot, the folder `netcapture snapshot` writes
+screens/<screen>/screenshot.webp  its latest screenshot
+openapi-<scheme>_<host>.json      each origin's API, as `export --format openapi` writes it
+channels.json                     the live channels, as `channels --format json` prints them
+coverage.json                     coverage, and the resources never stored (`coverage --resources`)
+scripts/<host>/<path>             each script a capture stored, by its URL's path
+styles/<host>/<path>              each stylesheet, the same way
+assets/<hex>.<ext>                each stylesheet, font, image and media file stored as a blob, by digest
+urls.json                         each file of scripts/, styles/ and assets/: its URL, or URLs, and capture
+```
+
+A screen's folder is named by its method, host, path and routing query,
+what is not a letter, a digit, `.`, `_`, `-`, `{` or `}` written `_`
+(`screens/GET_blog.example.com_admin_posts_{postId}_edit`), and an
+OpenAPI document by its origin's scheme and host
+(`openapi-https_api.example.com.json`), so that `http://` and `https://`
+of one host are two documents. A file of
+`scripts/` and `styles/` is named by its URL's path, each segment so, a
+path that ends with `/` as `index`, and a query as `.q` and 8 hex digits of
+its hash; a path that is also a directory of another's, as `/js` is of
+`/js/app.js`, or that another URL's path already is once made a name and
+set in one case, is written beside it as `.~` and 8 hex digits of a hash
+of its URL, which no URL's path makes, so that two URLs are never one file
+and no file is a directory; one URL is written once,
+from the newest capture that stored it. Its latest outline, snapshot and
+screenshot are those of the newest capture that recorded one, read with
+`view=events`, `view=event` and `view=blob`; the snapshot's resources
+missing from its capture are looked up in the project's others, as
+`netcapture snapshot` looks them up. A script or a stylesheet is one by
+Chrome's type of it (`_resourceType`), or, in an entry of no type, as a
+HAR of another tool such as Firefox or Playwright holds, by its response's
+MIME type: `text/css`, or one that names `javascript` or `ecmascript`,
+never by its URL. A script's or a stylesheet's body is
+read from its blob, or, when its entry kept it, from the chunk that holds
+it with `view=chunk`, each chunk once for all the bodies it holds, where
+the reports' digests say it is, or with `view=entry`, which reads a
+capture's chunks from its first up to the entry's, from a server without
+chunk views; every blob is checked against its digest. A run reads the
+reports from the cache, as every report does, and then these again: on
+Vercel Blob, the events of each capture it takes an outline, a snapshot
+or a screenshot from, a chunk read for each chunk that holds a script or
+a stylesheet kept in its entry, and a blob read for each file, snapshot
+document and part and screenshot. With `--secrets strip`, the default, the
+outlines and snapshots of a capture not masked as it was recorded, which
+hold what was typed as it was typed, are left out, and the summary counts
+them; `--secrets keep` takes them. Screenshots, which are never masked,
+are taken either way. `--examples masked` writes the OpenAPI documents'
+masked examples, as `export --format openapi` does.
+
+A server without the `events` feature gives no outline, snapshot or
+screenshot, and one without `blobs` no snapshot, screenshot or asset;
+`--file <path.har>` gives the reports, the scripts and stylesheets the
+HAR holds, a download's bodies put back from their blobs among them, and
+each screen's latest outline from its `log._events`, as a download and the
+extension's Save .har carry them, an outline's nodes being held inline;
+the snapshots and screenshots, which are blobs a server serves, it does
+not give. It reads the file a body at a time, writing each as it reads it.
+A directory that is not empty is refused.
+
 ## WACZ
 
 `export <id> --format wacz` writes one capture as a
 [WACZ 1.1.1](https://specs.webrecorder.net/wacz/1.1.1/) file: its requests
-and responses as WARC/1.1 records, an index a replay tool looks them up
-by, and the list of its pages. [ReplayWeb.page](https://replayweb.page)
+and responses as WARC/1.1 records, its WebSockets' frames, its DOM
+snapshots and a thumbnail of each page, an index a replay tool looks them
+up by, and the list of its pages, with the text each showed. [ReplayWeb.page](https://replayweb.page)
 opens it offline and lets a person click through the pages as they were
 recorded, as far as what was recorded allows ([Replay
 limits](#replay-limits)). Version 1.1.1 and not the 1.2.0 draft, whose
@@ -642,7 +769,8 @@ CRC-32, the records, the index and the package.
 ### What it holds
 
 ```
-archive/data.warc.gz      a response and a request record for each entry written
+archive/data.warc.gz      a response and a request record for each entry written, and resource
+                          records of WebSockets' frames, DOM snapshots and thumbnails
 indexes/index.cdx         the records' CDXJ index; index.cdx.gz and index.idx from 2,048 lines on
 pages/pages.jsonl         the top-level documents loaded with GET
 netcapture/capture.json   the capture's metadata and policy, and what the export did
@@ -675,7 +803,14 @@ a blob reference is read from its blob with `view=blob`, whatever its type
 and size, as its entry comes, at most 4 entries ahead of the one being
 written, and let go of once it is: never all of a chunk's bodies at once.
 One the server lacks is left out as not read, and `skipped.jsonl` says
-its blob is not on the server. A capture's id, which record ids
+its blob is not on the server. A snapshot's documents and parts and a
+screenshot's image, which the events only refer to, are read the same
+way, through the HAR download too, on a server that serves `view=blob`,
+each checked against its digest and read no further than its reference
+says. A local HAR holds none of them, the extension's **Save .har** and
+a server's download alike (a download puts back entries' bodies, never
+events'), so from `--file` no snapshot or thumbnail is written, and the
+summary says so. A capture's id, which record ids
 derive from, is its listing's, or the `_capture.id` of a HAR, wherever
 `_capture` is in its `log` (a server's download gives it before the
 entries, the extension's **Save .har** after them), when it is a name as
@@ -693,6 +828,9 @@ and segments are one entry.
 | An http(s) request answered with a whole body, or with a status that has no body by its definition: 1xx, 204, 205, 3xx (a redirect's hops included) and an answer to HEAD | A `response` record, then a `request` record with the same `WARC-Target-URI` (the URL without its fragment) and `WARC-Date` (to the millisecond), the request's `WARC-Concurrent-To` the response's id |
 | A revalidated `304` with its body | As the `200` it stands for, with `WARC-JSON-Metadata: {"origStatus":304}` |
 | A `206` whose range is the whole body | As a `200`, without its `Content-Range` |
+| A WebSocket whose handshake was answered (`101`), its handshake and segments joined, or its one entry, as release 1.0.0 recorded a socket and Chrome DevTools saves one | Its handshake, as a `response` and a `request` record at the `http(s)://` URL it was made to, the response marked `WARC-Truncated: payloadNotAvailable`; then a `resource` record at its `ws(s)://` URL, `Content-Type: application/jsonl; format="cdp"`, `WARC-Concurrent-To` the handshake's response (below) |
+| A DOM snapshot of a top frame (a [`snapshot` event](events.md#snapshot)) | A `resource` record of each of its documents, `text/html; charset=utf-8`, dated when it was taken: the top frame's at `urn:netcapture:dom:<url>`, and each frame's at `urn:netcapture:frame:<path>:<url>`, its index path in `window.frames` with dots (`1`, `0.0`), since a frame can have its parent's URL, as one a script wrote has, and two records of one URL in one millisecond are one to a replay tool (below) |
+| The first screenshot of each page listed (a [`screenshot` event](events.md#screenshot)) | A `resource` record at `urn:thumbnail:<url>`, the page's URL as `pages.jsonl` gives it, `image/webp`, which ReplayWeb.page shows beside the page in its list |
 | Anything else | Left out, and listed in `skipped.jsonl` ([What is left out](#what-is-left-out)) |
 
 A response record also carries `WARC-Protocol` (`http/1.1`, `h2`, `h3`),
@@ -709,6 +847,49 @@ when its type is compressed already (images but SVG, BMP and icons, audio,
 video, WOFF fonts, archives and PDF), and at its default level otherwise.
 A body that a later record repeats is written again: no `revisit`
 records.
+
+A `resource` record's index line has its URL as its key, its type as
+`mime` and `status` `200`, as a replay tool answers one.
+
+**A WebSocket's frames** are one line each, in the order of its segments,
+as Chrome's debugger reports a frame: `{"ts": 1793110672.933, "type":
+"send", "opcode": 1, "payloadData": "{\"type\":\"subscribe\"}"}`, `ts` in
+seconds since the epoch as the capture recorded it, `type` `send` or
+`receive`, a binary frame's `payloadData` in base64 (`opcode` 2). A frame
+the capture kept cut short says `"truncated": true` and its length,
+`"bytes"`; a frame left out of a segment to fit an upload is
+`{"dropped": true}` in its place, so that line *i* is the channel's
+frame *i*, as `_masked` places count them. A frame whose time is no time
+of day, more than a minute before its segment began, has `ts` null:
+release 1.0.0 recorded Chrome's monotonic clock, seconds since the
+computer started, as the channels report reads it. This record is provisional:
+WARC has no record type of its own for a WebSocket yet, and this follows
+the shape proposed to IIPC (warc-specifications, proposal #115), which a
+later version will follow if it changes. A replay tool does not play it
+back ([Replay limits](#replay-limits)), but it holds the conversation for
+whoever reads the archive. A socket whose handshake no `101` answered is
+left out, and listed.
+
+**A DOM snapshot's documents** are written as
+[`netcapture snapshot`](cli.md) reads them, but for the archive: every
+resource the layout names (`../w/<scheme>/<host><path>`) is the absolute
+URL it stands for again, which a replay tool answers from the archive's
+own records, its query after `?`; every part, a stylesheet of more than
+16 KB or a canvas, is put back where it is named as a `data:` URL, a
+stylesheet's own URLs made absolute first; and a frame's `../s/<hex>` is
+the `urn:netcapture:frame:` URL of its document's record. Links and forms
+stay where the serializer moved them (`data-nc-href`, `data-nc-action`):
+nothing in the record navigates, and no URL of the site is made up for
+what is not the site's. A part or a frame's document the server lacks is
+left as the snapshot named it; a snapshot whose top document it lacks is
+not written, and counted.
+
+The records are written as their entries and events come, but a
+WebSocket's, whose segments come apart, after the last entry: its frames
+wait in a temporary file of their own until then, a segment at a time,
+and its record is written from that file a megabyte at a time, so that a
+socket kept open for an hour is never held whole; thumbnails, which need
+the pages listed, are written last.
 
 ### Headers and bodies
 
@@ -792,8 +973,20 @@ one to a replay tool, which shows one of them.
 "pages", "title": "All Pages", "hasText": false}`, without which a replay
 tool drops the first page, then lists each page of the capture whose
 document was loaded with GET and is written as a `200`: `{ id, url, ts,
-title }`, `id` its HAR page, `ts` its response record's `WARC-Date`, and
-`title` the page's, or its URL. A page's document is the document request
+title, text }`, `id` its HAR page, `ts` its response record's `WARC-Date`,
+`title` the page's, or its URL, and `text` what the latest DOM snapshot
+written of the page showed, its top frame's text and then its frames',
+which ReplayWeb.page searches its pages by; a page with no snapshot has
+none, and the first line says `"hasText": true` when any page has. The
+text is read from the snapshot's documents by the reports' tokenizer
+(`cli/inventory/html.mjs`, `visibleText()`): the text of the body, a
+declarative shadow root's and a textarea's included, without the head,
+styles, a select's options, a template that is no shadow root's, or an
+element `hidden` or `aria-hidden`, its whitespace collapsed, at most
+100,000 characters, and as far as the tokenizer reads, 20,000 tags and
+5 MB a document as the snapshot holds it, before its stylesheet and canvas
+parts are put back in its record as `data:` URLs. What a snapshot holds is masked as it was recorded, so
+its text is too. A page's document is the document request
 filed under it that started when the page did, as the extension and
 DevTools start a page, and when that is a redirect, the document its
 `Location` leads to, hop by hop. In a capture whose entries have no
@@ -831,7 +1024,7 @@ when they started, is not always its place on the server.
 | `partial` | A `206` that is part of a body |
 | `ping` | A beacon, whose answer a page never reads |
 | `eventsource` | An event stream, with how many segments and messages |
-| `websocket` | A WebSocket, with how many segments and frames: this version writes none, as replay cannot play one back |
+| `websocket` | A WebSocket whose handshake was not answered with `101`, with why, and how many segments and frames |
 | `scheme` | What is not http(s), as `data:` and `blob:` |
 | `invalid` | What is not a request: no HTTP method, or no time it started |
 
@@ -871,6 +1064,17 @@ what a capture holds of a person's sessions.
   token or a client secret in the body of a token request, or the token in
   its JSON answer, which a request's masking would not keep out. Response
   bodies are written as recorded.
+- Of a capture whose policy does not say it was masked as it was
+  recorded, `--secrets strip` also leaves out its DOM snapshots, which
+  hold what was typed as it was typed, and so the pages' text; the
+  summary counts them. `--secrets keep` writes them.
+- Screenshots are never masked, whatever Mask credentials says
+  ([docs/extension.md](extension.md#snapshots-and-screenshots)): a page's
+  thumbnail, its first screenshot, shows what its tab showed then, and is
+  written with either flag.
+- A WebSocket's frames the page sent are masked again as request bodies
+  are with `--secrets strip`; the frames it received are written as
+  recorded, as response bodies are.
 - With `--events network`, the default, `events.jsonl` holds the page
   activity netcapture records (`session`, `navigate`, `tab`, `dialog`,
   `mark`, `gap`, the actions, `link`, `outline`, `snapshot`,
@@ -892,7 +1096,8 @@ would run its scripts in the origin that holds the secret.
 ### Replay limits
 
 - Live WebSocket and server-sent updates do not replay: the replay layer
-  stubs WebSocket, and this version writes no records for live channels.
+  stubs WebSocket. A WebSocket's frames are in its record, to read; an
+  event stream's are not written.
 - A single-page app's routes are not pages of their own: one is reached by
   replaying its page and clicking through to it.
 - A page loaded by POST cannot be opened from the page list.
@@ -900,5 +1105,32 @@ would run its scripts in the origin that holds the secret.
   from the live site.
 - A capture replays with the bodies it kept. Network only keeps text
   bodies up to 2 MB, so its pages replay without their fonts, images and
-  large bundles; Custom with Bodies All and No limit keeps every body
-  Chrome gives, up to 32 MiB each.
+  large bundles; Full site, and Custom with Bodies All and No limit, keeps
+  every body Chrome gives, up to 32 MiB each.
+- A DOM snapshot is a record to read, not a page of the list: ReplayWeb.page
+  lists the pages the capture loaded, and serves a snapshot's document
+  when its `urn:netcapture:dom:` URL is asked for.
+
+### ReplayWeb.page
+
+A CI job of its own, which does not block a merge, opens a WACZ the
+export writes in [ReplayWeb.page](https://replayweb.page) 2.5.3, its
+release fetched from the npm registry when the job runs and checked
+against the integrity the registry publishes, never a dependency of
+netcapture and never kept (it is AGPL-3.0): `npm run test:replay`
+(`test/replay/replaywebpage.mjs`), which needs the network and a Chrome.
+ReplayWeb.page must list the page by its title, show its first screenshot
+as its thumbnail, replay it styled from the archive with its image, find
+it by a word only its snapshot's text holds and no page by one none holds,
+serve the snapshot's document and the socket's frames from their records,
+and ask for nothing but the local server. It opens a second WACZ, of a
+capture the extension made in real Chrome, the Full-site walk of the
+browser tests (`test/replay/fixtures/full-site.json`, which
+`FULL_SITE_FIXTURE=1 node test/e2e/scenarios/full-site.mjs` writes again),
+whose snapshot is as the serializer writes one, with frames, an iframe of
+another site and parts inlined as `data:` URLs: it must list its page with
+its thumbnail and serve its snapshot's document and that frame's from
+their records. Its archive information shows
+"2 invalid" under Validation for any WACZ it opens from a URL, ours among
+them: it records the index's and the pages' hashes without checking them
+then; `wacz validate`, in the validators' job, checks every hash.

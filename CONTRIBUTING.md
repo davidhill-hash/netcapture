@@ -101,6 +101,21 @@ extension against this checkout's servers and this checkout's extension
 against release 1.0.0's reference server, need a browser and run with the
 browser tests.
 
+### Replay test
+
+`npm run test:replay` opens a WACZ the CLI writes in ReplayWeb.page, in
+headless Chrome, as CI does in a job that does not block a merge
+([docs/export.md](docs/export.md#replaywebpage)). It downloads the pinned
+ReplayWeb.page release from the npm registry, checks it against the
+integrity the registry publishes, and removes it when it ends: it is
+AGPL-3.0, and never a dependency or a file of this repository.
+`REPLAYWEBPAGE_TGZ=<path>` gives it the tarball already downloaded, which
+it checks all the same; otherwise it needs the network. It finds Chrome as
+the browser tests do. One of the WACZ files it opens is exported from
+`test/replay/fixtures/full-site.json`, a Full-site capture the extension
+made in real Chrome; `FULL_SITE_FIXTURE=1 node test/e2e/scenarios/full-site.mjs`
+records it again, as a change to what a snapshot holds asks for.
+
 ## Protocol changes
 
 The protocol is implemented in four places, which must stay consistent:

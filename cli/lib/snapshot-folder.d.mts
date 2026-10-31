@@ -47,3 +47,12 @@ export declare function buildSnapshotFolder(
     capture?: string | null;
   },
 ): Promise<SnapshotFolder>;
+
+/** A snapshot's documents as a WACZ holds them: the resource layout absolute, parts as data: URLs, frames named by `name`. */
+export declare function archiveDocuments(
+  event: unknown,
+  options: {
+    blob: (digest: string) => Promise<Uint8Array | null>;
+    name: (doc: { path: number[]; url: string; digest: string }) => string;
+  },
+): Promise<{ docs: { path: number[]; url: string; html: string; text: string }[]; parts: number; missing: number } | null>;

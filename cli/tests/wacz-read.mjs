@@ -150,10 +150,10 @@ export function parseHttp(block) {
 
 const sha256 = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
-/** Whether a record's digests are those of its block and payload (the payload being the HTTP message's body for a request or a response). */
+/** Whether a record's digests are those of its block and payload (the payload being the HTTP message's body for a request or a response, and the block itself for a resource). */
 export function digestsHold(record) {
-  const http = parseHttp(record.block);
-  return record.headers.get('warc-block-digest') === sha256(record.block) && record.headers.get('warc-payload-digest') === sha256(http.body);
+  const payload = record.headers.get('warc-type') === 'resource' ? record.block : parseHttp(record.block).body;
+  return record.headers.get('warc-block-digest') === sha256(record.block) && record.headers.get('warc-payload-digest') === sha256(payload);
 }
 
 /**

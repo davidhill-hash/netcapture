@@ -1,13 +1,15 @@
-// A Full-site walkthrough in real Chrome, with snapshots and screenshots:
-// what design 16.2 step 22 records, chosen as Custom in the popup, since the
-// Full site preset stays hidden until its other streams are built (design
-// 16.2, step 24): every body with no limit, Actions, Outlines, Page
-// snapshots, Screenshots and Reload open tabs at Start, against the
-// reference server with the blobs feature.
+// A Full-site walkthrough in real Chrome: the Full site preset chosen in
+// the popup (design 2.2: every body with no limit, Actions, Outlines, Page
+// snapshots, Screenshots, Console, Storage and Reload open tabs at Start),
+// against the reference server with the blobs feature.
 //
 //   node test/e2e/scenarios/full-site.mjs
 //
-// The snapshot cases page of the fixture site (/snapshot/cases) is open
+// The popup offers Full site, says what it records and costs, that
+// screenshots are not masked, and with uploading off that snapshots and
+// screenshots are not recorded; a switch changed makes it Custom, and Full
+// site picked again sets it back. The snapshot cases page of the fixture
+// site (/snapshot/cases) is open
 // before Start, and reloaded by it, so that its first page is recorded
 // whole. Its load is snapshotted once it settles, with a screenshot; a
 // person shows a dialog, which changes what the page shows by removing a
@@ -22,16 +24,36 @@
 // moved to another directory with its image and @import resolved against
 // where it was served from, and a CSP in every document; opened from disk,
 // and served by a local HTTP server, it shows the page styled, the card
-// frame's text inside it, and loads nothing from the network. No credential the
-// page holds, and not the netcapture secret, is anywhere the capture is
-// stored.
+// frame's text inside it, and loads nothing from the network. Exported as a
+// WACZ, each snapshot's documents are records at urn:netcapture:dom:, their
+// resources absolute again, the page's first screenshot its thumbnail and
+// its text what the latest snapshot showed; `screen` reads the page from
+// its snapshots too, `coverage --resources` what they named, and `export
+// --format bundle` writes the page's folder with its snapshot, screenshot
+// and outline, and its stylesheets and images. No credential the page
+// holds, and not the netcapture secret, is anywhere the capture is stored
+// or exported. Then Full site against a server without blobs, as Vercel's
+// default is, with a request limit of 4,000,000 bytes: the popup says it
+// stores no snapshots or screenshots and the body limit that sets, and a
+// capture pins them off, records none, and marks a body over the limit too
+// large for the server, and Snapshot now, clicked over the page while a
+// window opened after it is the current one, as every new window is on
+// Linux, takes the page's outline; and the same with uploading off, its
+// outlines kept in this browser.
+//
+//   FULL_SITE_FIXTURE=1 node test/e2e/scenarios/full-site.mjs
+//
+// also writes test/replay/fixtures/full-site.json, the capture as
+// test/replay/replaywebpage.mjs opens it: its HAR download, its load's
+// snapshot and screenshot and its other events, and those two's blobs.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, readFile, readdir } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { extname, join, normalize, sep } from 'node:path';
+import { dirname, extname, join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parseCdx, plainOf, readWacz, recordAt } from '../../../cli/tests/wacz-read.mjs';
 import * as h from '../lib/index.mjs';
 
 const PROJECT = 'blog';
@@ -49,16 +71,35 @@ await h.scenario('full-site', async (t) => {
   await ready(page);
   const tabId = await ext.tabIdOf(page);
 
-  t.section('Custom, with snapshots');
-  await ext.chooseRecording({ bodies: 'all', cap: null, actions: true, outlines: true, snapshots: true, screenshots: true, reloadAtStart: false });
-  const unreloaded = await ext.waitForPopup((p) => p.record?.snapshots === true && p.record.reloadAtStart === false, { what: 'Snapshots chosen, no reload' });
-  await ext.chooseRecording({ reloadAtStart: true });
-  const chosen = await ext.waitForPopup((p) => p.record?.snapshots === true && p.record.reloadAtStart === true, { what: 'Snapshots chosen' });
+  t.section('Full site');
+  await ext.chooseRecording({ preset: 'full' });
+  const chosen = await ext.waitForPopup((p) => p.record?.preset === 'full' && p.record.presetNote !== null, { what: 'Full site chosen' });
   t.check(
-    'the popup offers Page snapshots, Screenshots and Reload open tabs at Start under Custom, says screenshots are not masked, that the first page of open tabs is incomplete only while the reload is off, and still offers no Full site',
-    chosen.record.preset === 'custom' && chosen.record.screenshots === true && chosen.record.screenshotNote === true && unreloaded.record.reloadNote === true && chosen.record.reloadNote === false &&
-      !chosen.record.presets.includes('full') && chosen.record.summary.includes('snapshots, screenshots, open tabs reloaded at Start'),
-    JSON.stringify({ chosen: chosen.record, unreloaded: unreloaded.record.reloadNote }),
+    'the popup offers Full site, which switches on every stream and the reload with every body kept, and says what it stores an hour and that screenshots are not masked',
+    chosen.record.presets.includes('full') && chosen.record.bodies === 'all' && chosen.record.cap === 'none' && chosen.record.snapshots === true && chosen.record.screenshots === true &&
+      chosen.record.console === 'browser' && chosen.record.storage === true && chosen.record.reloadAtStart === true &&
+      chosen.record.summary === 'Requests and responses, all bodies with no size limit, WebSocket frames up to 1 MiB, actions, outlines, snapshots, screenshots, console, storage, open tabs reloaded at Start' &&
+      /about 50–150 MB stored per hour of use/i.test(chosen.record.presetNote) && /Screenshots are not masked/.test(chosen.record.presetNote) && chosen.record.screenshotNote === true && chosen.record.reloadNote === false && chosen.record.blobsNote === null,
+    JSON.stringify(chosen.record),
+  );
+  // With uploading off, snapshots and screenshots stay off, which the popup says under the Record choice.
+  await ext.setSettings({ uploadEnabled: false });
+  const offline = await ext.waitForPopup((p) => p.record?.blobsNote !== null, { what: 'the note with uploading off' });
+  t.check(
+    'with uploading off, the popup says under Full site that snapshots and screenshots are not recorded, and why',
+    offline.record.preset === 'full' && /^Uploading is off: snapshots and screenshots are not recorded, since this browser keeps them only on their way to the server/.test(offline.record.blobsNote),
+    JSON.stringify({ note: offline.record.blobsNote, streamsOpen: offline.record.streamsOpen }),
+  );
+  await ext.setSettings({ uploadEnabled: true });
+  await ext.waitForPopup((p) => p.record?.preset === 'full' && p.record.blobsNote === null, { what: 'the note gone with uploading on' });
+  await ext.chooseRecording({ reloadAtStart: false });
+  const unreloaded = await ext.waitForPopup((p) => p.record?.preset === 'custom' && p.record.reloadAtStart === false, { what: 'Full site without the reload' });
+  await ext.chooseRecording({ preset: 'full' });
+  const again = await ext.waitForPopup((p) => p.record?.preset === 'full' && p.record.reloadAtStart === true, { what: 'Full site picked again' });
+  t.check(
+    'a switch changed makes the choice Custom, with no preset note, and the reload off says the first page of open tabs is incomplete; Full site picked again sets every switch back',
+    unreloaded.record.presetNote === null && unreloaded.record.reloadNote === true && again.record.reloadNote === false && again.record.presetNote !== null && again.record.blobsNote === null,
+    JSON.stringify({ unreloaded: unreloaded.record, again: again.record }),
   );
   const navigations = [];
   page.on('framenavigated', (frame) => {
@@ -68,8 +109,9 @@ await h.scenario('full-site', async (t) => {
   const { captureId, policy } = started.state;
   await ext.waitForAttached([tabId]);
   t.check(
-    'the capture pins snapshots, screenshots and the reload on the site of the tab, nothing turned off',
-    policy?.snapshots === true && policy.screenshots === true && policy.reloadAtStart === true && policy.server?.blobs === true && !policy.off && h.canonical(policy.pages) === h.canonical(['blog.example.test']),
+    'the capture pins Full site: every body with no limit, snapshots, screenshots, console, storage and the reload on the site of the tab, nothing turned off',
+    policy?.preset === 'full' && policy.bodies === 'all' && policy.maxBodyBytes === null && policy.snapshots === true && policy.screenshots === true && policy.console === 'browser' && policy.storage === 'changes' &&
+      policy.reloadAtStart === true && policy.server?.blobs === true && !policy.off && h.canonical(policy.pages) === h.canonical(['blog.example.test']),
     JSON.stringify(policy),
   );
 
@@ -327,6 +369,110 @@ await h.scenario('full-site', async (t) => {
     sheet?.response?.content?._blob?.digest?.startsWith('sha256:') && sheet.response.content.text?.includes('.plain'),
     JSON.stringify(sheet?.response?.content ?? null).slice(0, 300),
   );
+  // --- the WACZ, the screens and the bundle --------------------------------------------
+  t.section('WACZ');
+  const waczFile = join(await h.newDir('wacz'), 'full.wacz');
+  const waczSaid = await h.cli(['export', captureId, '--project', PROJECT, '--format', 'wacz', '--out', waczFile], { url: ref.url });
+  t.note(waczSaid.trim().split('\n').filter((l) => /extras|responses/.test(l)).join(' | '));
+  const wacz = readWacz(await readFile(waczFile));
+  const urnLines = wacz.index.map(parseCdx).filter((l) => l.json.url.startsWith('urn:'));
+  const pageLine = wacz.pages.find((p) => p.url?.includes('/snapshot/cases'));
+  const loadDom = urnLines.filter((l) => l.json.url === `urn:netcapture:dom:${load.url}`).map((l) => recordAt(wacz.warc, l));
+  const domText = loadDom.map((r) => r.block.toString('utf8')).find((text) => text.includes('Snapshot cases')) ?? '';
+  const taken = events.filter((e) => e.kind === 'snapshot' && !e.skipped && e.top !== false).length;
+  t.check(
+    "the WACZ holds each snapshot's documents at urn:netcapture:dom:, their resources named by their absolute URLs again and the card frame by its record's URN",
+    loadDom.length === taken && urnLines.filter((l) => l.json.url.startsWith('urn:netcapture:dom:')).length === taken &&
+      urnLines.some((l) => /^urn:netcapture:frame:1:http:\/\/pay\.example\.test:\d+\/snapshot\/card/.test(l.json.url)) &&
+      !domText.includes('../w/') && domText.includes(`/snapshot/plain.css?v=3&amp;token=${token}`) && /<iframe [^>]*src="urn:netcapture:frame:1:http:\/\/pay\.example\.test/.test(domText),
+    JSON.stringify({ urns: urnLines.length, taken, dom: loadDom.length, sample: domText.slice(0, 160) }),
+  );
+  const thumb = urnLines.find((l) => pageLine && l.json.url === `urn:thumbnail:${pageLine.url}`);
+  const thumbBytes = thumb ? recordAt(wacz.warc, thumb).block : Buffer.alloc(0);
+  t.check(
+    "the page's first screenshot is its thumbnail, a WebP Chrome encoded, and its line in pages.jsonl has the text its latest snapshot showed",
+    Boolean(thumb) && thumbBytes.subarray(0, 4).toString('latin1') === 'RIFF' && thumbBytes.subarray(8, 12).toString('latin1') === 'WEBP' &&
+      wacz.pages[0].hasText === true && pageLine.text?.includes('Snapshot cases') && pageLine.text.includes('Show details') && /extras {5}\d+ DOM snapshots? \(urn:netcapture:dom\), the text of 1 page · 1 thumbnail/.test(waczSaid),
+    JSON.stringify({ thumb: thumb?.json.url ?? null, text: pageLine?.text?.slice(0, 120) ?? null }),
+  );
+  // The page's own HTML holds its credentials, which a response body keeps as it was (docs/extension.md, What is not masked): they are looked for in what the WACZ adds of the page.
+  const waczPlain = plainOf(wacz).toString('latin1');
+  const added = [
+    ...urnLines.map((l) => recordAt(wacz.warc, l).block.toString('latin1')),
+    ...['pages/pages.jsonl', 'netcapture/events.jsonl', 'netcapture/capture.json'].map((name) => wacz.files.get(name)?.toString('latin1') ?? ''),
+  ].join('\n');
+  const waczEvents = (wacz.files.get('netcapture/events.jsonl')?.toString('utf8') ?? '').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  t.check(
+    'no credential of the page is in its snapshots, thumbnail, text or events in the WACZ, the netcapture secret nowhere, and its events leave out storage and log events',
+    credentials.every((c) => !added.includes(c)) && !waczPlain.includes(h.SECRET) && waczEvents.length > 0 && !waczEvents.some((e) => ['storage', 'idb', 'log'].includes(e.kind)),
+    credentials.filter((c) => added.includes(c)).join(', ') || `${waczEvents.length} events`,
+  );
+
+  // With FULL_SITE_FIXTURE=1, the capture as test/replay/replaywebpage.mjs
+  // exports and opens it in ReplayWeb.page: its HAR download, its events
+  // but for the snapshots and screenshots other than the load's, and the
+  // blobs of those two, by digest, in base64.
+  if (process.env.FULL_SITE_FIXTURE === '1') {
+    const kept = (har.log._events ?? []).filter((e) => !['snapshot', 'screenshot'].includes(e.kind) || e.id === load.id || e.id === loadShot.id);
+    const digests = new Set();
+    for (const e of kept) {
+      const d = e.detail ?? {};
+      for (const holder of [d.doc, ...(d.frames ?? []).map((f) => f.doc), ...(d.parts ?? []), d.image]) if (holder?._blob?.digest) digests.add(holder._blob.digest);
+    }
+    const blobs = {};
+    for (const digest of [...digests].sort()) {
+      const res = await fetch(`${ref.url}/api/captures/${encodeURIComponent(captureId)}?project=${PROJECT}&view=blob&digest=${encodeURIComponent(digest)}`, { headers: { 'x-netcapture-secret': h.SECRET } });
+      if (!res.ok) throw new Error(`blob ${digest}: ${res.status}`);
+      blobs[digest] = Buffer.from(await res.arrayBuffer()).toString('base64');
+    }
+    const fixture = { log: { ...har.log, _events: kept }, blobs };
+    const text = `${JSON.stringify(fixture, null, 1)}\n`;
+    if (text.includes(h.SECRET)) throw new Error('the fixture holds the netcapture secret');
+    const path = join(h.REPO, 'test', 'replay', 'fixtures', 'full-site.json');
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, text);
+    t.log(`wrote ${path}: ${kept.length} events, ${digests.size} blobs, ${(text.length / 1024).toFixed(0)} KB`);
+  }
+
+  t.section('screens and bundle');
+  const screenSaid = await h.cli(['screen', 'GET /snapshot/cases', '--project', PROJECT], { url: ref.url });
+  t.check(
+    "`screen` reads the page from its HTML and from its snapshots' documents, read from their blobs",
+    /read from the HTML of \d+ documents?, \d+ snapshots?/.test(screenSaid) && screenSaid.includes('"Sign in"'),
+    screenSaid.split('\n').slice(0, 4).join(' | '),
+  );
+  const resourcesSaid = await h.cli(['coverage', '--resources', '--project', PROJECT], { url: ref.url });
+  t.note(resourcesSaid.trim().split('\n').slice(0, 6).join(' | '));
+  t.check(
+    '`coverage --resources` reads the snapshots and says what they named that no capture stored, or that every one was',
+    /^blog · resources never stored, of \d+ screens? in \d+ captures? · [1-9]\d* screens? snapshotted$/.test(resourcesSaid.split('\n')[0]) && !credentials.some((c) => resourcesSaid.includes(c)),
+    resourcesSaid.split('\n')[0],
+  );
+  const bundleDir = join(await h.newDir('bundle'), 'blog');
+  const bundleSaid = await h.cli(['export', '--project', PROJECT, '--format', 'bundle', '--out', bundleDir], { url: ref.url });
+  t.note(bundleSaid.trim().split('\n').join(' | '));
+  const bundled = new Map();
+  const walkBundle = async (at, prefix) => {
+    for (const entry of await readdir(at, { withFileTypes: true })) {
+      if (entry.isDirectory()) await walkBundle(join(at, entry.name), `${prefix}${entry.name}/`);
+      else bundled.set(`${prefix}${entry.name}`, await readFile(join(at, entry.name)));
+    }
+  };
+  await walkBundle(bundleDir, '');
+  const caseDir = [...bundled.keys()].find((p) => /^screens\/GET_blog\.example\.test_\d+_snapshot_cases\/screen\.json$/.test(p))?.replace(/screen\.json$/, '');
+  t.check(
+    "the bundle has the page's folder, with its snapshot to open, its screenshot and its outline, the OpenAPI, channels and coverage, its stylesheets by their paths and its images by digest",
+    Boolean(caseDir) && bundled.has(`${caseDir}snapshot/index.html`) && bundled.has(`${caseDir}screenshot.webp`) && bundled.has(`${caseDir}outline.txt`) && bundled.has(`${caseDir}endpoints.json`) &&
+      bundled.has('coverage.json') && bundled.has('channels.json') && bundled.has('urls.json') &&
+      [...bundled.keys()].some((p) => /^styles\/blog\.example\.test_\d+\/snapshot\/plain\.css\.q[0-9a-f]{8}$/.test(p)) && [...bundled.keys()].some((p) => /^assets\/[0-9a-f]{64}\.png$/.test(p)),
+    `${bundled.size} files: ${[...bundled.keys()].filter((p) => !p.includes('/snapshot/')).slice(0, 12).join(', ')}`,
+  );
+  t.check(
+    'no credential of the page is in the bundle, nor the netcapture secret',
+    [...bundled.values()].every((bytes) => credentials.every((c) => !bytes.includes(c)) && !bytes.includes(h.SECRET)),
+    [...bundled].filter(([, b]) => credentials.some((c) => b.includes(c))).map(([p]) => p).join(', ') || 'checked',
+  );
+
   // --- the web UI's Snapshots tab, when the application is built -------------------
   t.section('web UI');
   if (!existsSync(join(h.REPO, '.next', 'BUILD_ID'))) {
@@ -368,6 +514,90 @@ await h.scenario('full-site', async (t) => {
     await ui.close();
     await app.stop?.();
   }
+
+  // --- Full site where snapshots and screenshots cannot be kept ------------------------
+  // A server without blobs, as a Vercel deployment is by default (decision
+  // 6), with a request limit of 4,000,000 bytes, about Vercel's: the popup
+  // says so under Full site, with the body limit that server's limit sets,
+  // and a capture pins snapshots and screenshots off, records none, and
+  // marks a body over the limit, as Network only would against it.
+  t.section('no blobs');
+  const plain = await h.startReferenceServer({ dataDir: await h.newDir('server-plain'), env: { NETCAPTURE_FEATURES: 'policy,events', NETCAPTURE_MAX_CHUNK_BYTES: '4000000' } });
+  await ext.setSettings({ serverBase: plain.url });
+  const plainNote = await ext.waitForPopup((p) => p.record?.preset === 'full' && /^This server/.test(p.record.blobsNote ?? ''), { what: 'the note of a server without blobs' });
+  t.check(
+    'against a server without blobs, the popup says under Full site that it stores no snapshots or screenshots, and the body limit its request limit sets',
+    plainNote.record.blobsNote === 'This server does not store snapshots or screenshots, and bodies are limited to about 3.9 MB (2.9 MB binary); the server operator can enable blobs.',
+    JSON.stringify(plainNote.record.blobsNote),
+  );
+  /**
+   * Start a capture of Full site, walk `path` in the tab until `settled`,
+   * take Snapshot now, wait for its outline (`server` the one it reaches,
+   * or none) and stop: { policy, events, captureId, manual }, `manual` the
+   * event that outline followed and whether another window was current
+   * then. Start and Snapshot now are clicked in the toolbar popup over the
+   * page, as a person clicks them: the page the harness opened last, the
+   * web UI's, is closed, and a popup in a window of its own is over no tab.
+   */
+  const walkWithout = async (label, path, { server = null, recorded = [], settled = (p) => h.pageDone(p, { timeout: 60_000 }) } = {}) => {
+    const begun = await ext.startCapture({ label, project: PROJECT, activePage: page });
+    await ext.waitForAttached([tabId]);
+    await page.goto(site.url(path));
+    await settled(page);
+    if (recorded.length) await ext.waitForAllRecorded(recorded, { server, project: PROJECT, timeout: 30_000 });
+    const where = { server, project: PROJECT };
+    await ext.waitForEvent((e) => e.kind === 'outline' && e.reason === 'load' && e.tab === tabId, { ...where, what: 'the outline of the load', timeout: 30_000 });
+    // Snapshot now, which takes an outline where a snapshot cannot be taken,
+    // while a window opened after the page's is the current one, as every
+    // new window is on Linux: it is taken of the tab the popup was clicked
+    // over, whichever window Chrome calls current. The window is one of the
+    // extension's pages, which no capture records.
+    const other = await ext.evaluate(async (id) => {
+      const opened = await chrome.windows.create({ url: chrome.runtime.getURL('icons/icon16.png'), type: 'popup', focused: true, width: 240, height: 240 });
+      const current = await chrome.windows.getLastFocused();
+      return { id: opened.id, current: current.id === opened.id && current.id !== (await chrome.tabs.get(id)).windowId };
+    }, tabId);
+    await ext.snapshotNow('', { page });
+    const manual = await ext.waitForEvent((e) => e.kind === 'outline' && e.reason === 'manual' && e.tab === tabId, { ...where, what: 'the outline of Snapshot now', timeout: 30_000 });
+    await ext.evaluate((w) => chrome.windows.remove(w), other.id);
+    await ext.stopCapture();
+    const captureId = begun.state.captureId;
+    return { policy: begun.state.policy, captureId, manual: { elsewhere: other.current, of: manual.of ?? null }, events: await ext.capturedEvents({ server, project: PROJECT, captureId }) };
+  };
+  const plainToken = h.token('fs-plain');
+  const bare = await walkWithout('full site, no blobs', `/blobs-page?token=${plainToken}&text=5000000&binary=100&post=100&frame=100`, { server: plain, recorded: [`${plainToken}-text`, `${plainToken}-small`] });
+  const bareHar = await h.cliGetHar(bare.captureId, { url: plain.url, project: PROJECT });
+  const tooLarge = bareHar.log.entries.find((e) => e.request.url.includes(`${plainToken}-text`))?.response.content ?? null;
+  const pinnedOff = (policy) => h.canonical(policy?.off) === h.canonical({ snapshots: 'server', screenshots: 'server' }) && policy.snapshots === false && policy.screenshots === false && policy.bodies === 'all' && policy.maxBodyBytes === null && policy.outlines === true;
+  t.check(
+    'a Full-site Start against it pins snapshots and screenshots off for the server, with its request limit, every body with no limit and outlines on',
+    pinnedOff(bare.policy) && bare.policy.server?.blobs === false && bare.policy.server.maxChunkBytes === 4_000_000,
+    JSON.stringify(bare.policy),
+  );
+  t.check(
+    'Snapshot now, clicked over the page while a window opened after it is the current one, takes the outline of the page, after its mark of the moment',
+    bare.manual.elsewhere && bare.events.some((e) => e.kind === 'mark' && e.id === bare.manual.of && e.tab === tabId),
+    JSON.stringify({ manual: bare.manual, marks: bare.events.filter((e) => e.kind === 'mark').map(({ id, tab }) => ({ id, tab })) }),
+  );
+  t.check(
+    'the capture records no snapshot or screenshot, its outlines reach the server, and a body over the limit is marked too large for it',
+    !bare.events.some((e) => e.kind === 'snapshot' || e.kind === 'screenshot') && bare.events.some((e) => e.kind === 'outline') &&
+      tooLarge?._bodySkipped === 'too-large-for-server' && (tooLarge.text ?? '').length < 1000,
+    JSON.stringify({ kinds: [...new Set(bare.events.map((e) => e.kind))], tooLarge: tooLarge && { ...tooLarge, text: tooLarge.text?.slice(0, 40) } }),
+  );
+
+  // With uploading off, which leaves no server to keep a snapshot's blobs on their way to.
+  t.section('uploading off');
+  await ext.setSettings({ uploadEnabled: false });
+  await ext.waitForPopup((p) => p.record?.preset === 'full' && /^Uploading is off/.test(p.record.blobsNote ?? ''), { what: 'the note with uploading off' });
+  const offToken = h.token('fs-off');
+  const kept = await walkWithout('full site, uploading off', `/snapshot/cases?token=${offToken}`, { settled: ready });
+  t.check(
+    'a Full-site capture with uploading off pins snapshots and screenshots off, with no server, and records none, its outlines kept in this browser',
+    pinnedOff(kept.policy) && kept.policy.server === null && !kept.events.some((e) => e.kind === 'snapshot' || e.kind === 'screenshot') && kept.events.filter((e) => e.kind === 'outline').length >= 2,
+    JSON.stringify({ policy: kept.policy, kinds: [...new Set(kept.events.map((e) => e.kind))] }),
+  );
+  await ext.setSettings({ uploadEnabled: true, serverBase: ref.url });
 
   const ms = events.filter((e) => e.kind === 'snapshot' && typeof e.ms === 'number').map((e) => e.ms);
   t.note(`snapshots ${ms.length}, serializer ms ${ms.join(', ')}; ${stopped.state.uploaded} requests uploaded`);
