@@ -162,7 +162,9 @@ apart:
 - **Links that go nowhere.** No policy stops a click, so the serializer moves
   every `href` and `action` out of the document and removes `<meta
   http-equiv>`, and the viewer renames any it finds in a snapshot from
-  a client that wrote its own.
+  a client that wrote its own. Everything else it serves is an attachment,
+  which what loads it takes no notice of: an SVG is a document too, and
+  opened by itself it is saved, not shown with its links.
 - **A token for one snapshot.** The frame's URL holds a token that reads one
   snapshot event's documents, its parts, and the stylesheets, images, fonts
   and media of its resource map, for 15 minutes, read-only, and nothing else:

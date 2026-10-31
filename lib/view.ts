@@ -30,9 +30,12 @@
 // max-age=900, immutable, as everything is addressed by its digest. A
 // document is served without a <meta http-equiv> or a live link
 // (inertDocument()), a stylesheet of the resource map with the URLs it names
-// in the resource layout (layoutSheet()), and the rest as stored. Fonts load
-// as CORS requests from the sandbox's opaque origin, so every response
-// allows any origin to read it: what it holds is the token's to give anyway.
+// in the resource layout (layoutSheet()), and the rest as stored. All but a
+// document are attachments, which what loads them takes no notice of: opened
+// by itself one is saved, as an SVG, or any type of +xml, is a document too,
+// with links no policy stops. Fonts load as CORS requests from the sandbox's
+// opaque origin, so every response allows any origin to read it: what it
+// holds is the token's to give anyway.
 
 import 'server-only';
 
@@ -325,6 +328,7 @@ export async function viewResponse(req: Request, { store, secret, serves, now = 
     if (target.type.startsWith('text/html')) {
       return new Response(inertDocument((await bytesOf(source)).toString('utf8')), { headers });
     }
+    headers['Content-Disposition'] = 'attachment';
     if (target.sheet) {
       const sheet = await withinLimit(source, LAYOUT_SHEET_BYTES);
       return new Response(Buffer.isBuffer(sheet) ? layoutSheet(sheet.toString('utf8'), target.sheet, `/view/${token}/w/`) : sheet, { headers });
