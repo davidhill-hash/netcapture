@@ -1,4 +1,5 @@
-// The Record, Bodies, Cap, Actions and Outlines controls, which the popup and Settings
+// The Record, Bodies, Cap, Actions, Outlines, Page snapshots, Screenshots and
+// Reload open tabs controls, which the popup and Settings
 // share: showing a record, or a capture's pinned policy, in them, and the
 // record a change to them makes. The rules are policy.js's.
 
@@ -30,8 +31,9 @@ function setOptions(select, options, value) {
 
 /**
  * Show `record`, a record or a capture's pinned policy, in `controls`:
- * { preset, bodies, cap } <select>s, the `actions` and `outlines`
- * checkboxes and an optional `summary` element.
+ * { preset, bodies, cap } <select>s, the `actions`, `outlines`,
+ * `snapshots`, `screenshots` and `reloadAtStart` checkboxes and an optional
+ * `summary` element.
  *
  * Record offers the presets this version offers and Custom, and Cap the caps
  * of policy.js. Each also offers the value shown when it is not one of those,
@@ -56,15 +58,17 @@ export function showRecord(controls, record, { disabled = false } = {}) {
     capValue(record.maxBodyBytes),
   );
   controls.bodies.value = record.bodies;
-  controls.actions.checked = record.actions === true;
-  controls.outlines.checked = record.outlines === true;
+  for (const name of CHECKBOXES) if (controls[name]) controls[name].checked = record[name] === true;
   if (controls.summary) controls.summary.textContent = recordSummary(record);
   for (const control of switchesOf(controls)) control.disabled = disabled;
 }
 
+/** The switches of a record shown as checkboxes, each under its own name. */
+const CHECKBOXES = Object.freeze(['actions', 'outlines', 'snapshots', 'screenshots', 'reloadAtStart']);
+
 /** The controls that change a record, which a change event is listened for on. */
 export function switchesOf(controls) {
-  return [controls.preset, controls.bodies, controls.cap, controls.actions, controls.outlines];
+  return [controls.preset, controls.bodies, controls.cap, ...CHECKBOXES.map((name) => controls[name]).filter(Boolean)];
 }
 
 /**
@@ -83,7 +87,6 @@ export function recordAfter(controls, changed, record) {
   return withSwitches(record, {
     bodies: controls.bodies.value,
     maxBodyBytes: capOf(controls.cap.value),
-    actions: controls.actions.checked,
-    outlines: controls.outlines.checked,
+    ...Object.fromEntries(CHECKBOXES.filter((name) => controls[name]).map((name) => [name, controls[name].checked])),
   });
 }

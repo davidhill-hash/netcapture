@@ -420,20 +420,42 @@ function cutNodes(event, maxBytes, size = () => bytesOf(event)) {
 /**
  * An event cut down to at most `maxBytes` of JSON in UTF-8, as a chunk of
  * a server that takes no larger one has room for: an outline's last nodes
- * left out, as when it is recorded, and, when that is not enough or it is
- * another kind, its detail. The input is not modified; one that fits is
+ * left out, as when it is recorded, a snapshot's last resources, each then
+ * counted as missing, and, when that is not enough or it is another kind,
+ * its detail. The input is not modified; one that fits is
  * returned as it is. See fitBeforeSend() in background.js.
  */
 export function fitEvent(event, maxBytes) {
   if (bytesOf(event) <= maxBytes) return event;
   const out = structuredClone(event);
   if (out.kind === 'outline' && Array.isArray(out.detail?.nodes)) cutNodes(out, maxBytes);
+  // A snapshot gives up its last resources, each then missing, before its documents.
+  if (out.kind === 'snapshot' && Array.isArray(out.detail?.resources)) {
+    let over = bytesOf(out) - maxBytes;
+    const list = out.detail.resources;
+    while (list.length && over > 0) {
+      over -= bytesOf(list.pop()) + 1;
+      out.missing = (out.missing ?? 0) + 1;
+    }
+  }
+  // A snapshot or a screenshot is its detail: without it, it is one not taken.
+  if (bytesOf(out) > maxBytes && (out.kind === 'snapshot' || out.kind === 'screenshot')) return notTaken(out, 'too-large');
   if (bytesOf(out) > maxBytes) delete out.detail;
+  return out;
+}
+
+/** A snapshot or a screenshot event as one not taken, `why`: its envelope, what it followed, and why. */
+function notTaken(event, why) {
+  const out = {};
+  for (const key of ['id', 'kind', 't', 'tab', 'frame', 'top', 'url', 'page', 'reason', 'of']) if (event[key] !== undefined) out[key] = event[key];
+  out.skipped = why;
   return out;
 }
 
 /** Why an outline was taken, and what stopped its walk early. */
 const OUTLINE_REASONS = new Set(['load', 'route', 'action', 'input', 'manual', 'stop']);
+/** Why an agent asks for a snapshot: Snapshot now and Stop are the worker's own. */
+const SNAPSHOT_REASONS = new Set(['load', 'route', 'action']);
 const TRUNCATED = new Set(['elements', 'nodes', 'bytes', 'time']);
 /** The shortest typed value looked for inside an outline's text; a shorter one only as a whole. */
 const LIVE_TEXT_CHARS = 6;
@@ -547,13 +569,16 @@ export class PageRecorder {
    * @param {boolean} [opts.agents]  a page stream the agent records is on (see agentMayArm())
    * @param {boolean} [opts.actions]  the Actions stream is on: its kinds (ACTION_KINDS) are recorded
    * @param {boolean} [opts.outlines]  the Outlines stream is on: the agents' outlines are recorded (see agentOutline())
-   * @param {(tabId: number) => void} [opts.onRoute]  a tab's top-level document recorded moved within itself, for its agent's outline
+   * @param {boolean} [opts.snapshots]  the Snapshots stream is on: the agents' snapshot requests are taken (see agentSnapshot())
+   * @param {(tabId: number, want: object) => Promise<any>} [opts.onSnapshot]  a snapshot of a tab is wanted, { reason, of, at, visible } (see SnapshotRecorder in snapshots.js)
+   * @param {(event: object, visible: boolean) => void} [opts.onOutline]  a top frame's outline was recorded, for its screenshot
+   * @param {(tabId: number) => void} [opts.onRoute]  a tab's top-level document recorded moved within itself, for its agent's outline and snapshot
    * @param {{rate: number, burst: number, gapMs: number}} [opts.limits]  see AGENT_LIMITS
    * @param {object|null} [opts.links]  value links (a ValueLinker of links.js), handed each value committed
    * @param {(tabId: number) => Promise<{url: string, title: string}|null>} [opts.tabInfo]  chrome.tabs.get
    * @param {(target: object, method: string, params?: object) => Promise<any>} [opts.send]
    *        a DevTools command, with a time limit
-   * @param {(event: object) => void} opts.onEvent
+   * @param {(event: object, blobs: object[], stored: ?function) => void} opts.onEvent  an event recorded, with the blobs its detail refers to, and what to call once they are stored
    * @param {() => Promise<void>|null} [opts.synced]
    *        settled once the page agents have handed over every value they
    *        sent before it was asked for, or null when there is none to wait
@@ -576,6 +601,9 @@ export class PageRecorder {
     agents = false,
     actions = true,
     outlines = false,
+    snapshots = false,
+    onSnapshot = async () => null,
+    onOutline = () => {},
     onRoute = () => {},
     limits = AGENT_LIMITS,
     links = null,
@@ -587,7 +615,8 @@ export class PageRecorder {
     waits = TITLE_WAITS,
     tabReadMs = TAB_READ_MS,
   }) {
-    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, onLeave, onEnter, onRoute, links, tabInfo, send, onEvent, synced, now, waits, tabReadMs });
+    Object.assign(this, { boot, maskUrl, mask, pageRef, documentRequest, onServer, excluded, onLeave, onEnter, onRoute, onSnapshot, onOutline, links, tabInfo, send, onEvent, synced, now, waits, tabReadMs });
+    this.snapshots = Boolean(snapshots);
     this.pages = pages === 'all' || Array.isArray(pages) ? pages : 'all';
     this.agents = Boolean(agents);
     this.actions = Boolean(actions);
@@ -656,16 +685,26 @@ export class PageRecorder {
   /**
    * Record an event: give it an id, leave out what is empty, fit its row.
    * One of the Actions stream's kinds is not recorded with Actions off.
+   * `blobs` are those its detail refers to, as a snapshot's are, which are
+   * stored with it, and `stored` is called once it and they are.
    */
-  emit(fields) {
+  emit(fields, blobs = [], stored = null) {
     if (this.closed || (!this.actions && ACTION_KINDS.has(fields.kind))) return null;
     const event = compact({ id: `${this.boot}.${++this.counter}`, ...fields });
     fitRow(event);
     this.stats.events += 1;
     // The navigation a tab's load and route outlines follow.
     if (event.kind === 'navigate' && event.tab != null) this.tab(event.tab).navigated = event.id;
-    this.onEvent(event);
+    this.onEvent(event, blobs, stored);
     return event;
+  }
+
+  /** A page's title as an event carries it: masked like a URL, the values typed into credential fields masked in it too, and clipped. */
+  title(raw) {
+    if (typeof raw !== 'string' || !raw) return undefined;
+    const live = this.mask ? this.liveText() : null;
+    const masked = maskTitle(raw, this.maskUrl);
+    return clip(live ? maskLive(masked, live) : masked, TITLE_MAX_CHARS) || undefined;
   }
 
   /** A URL as an event carries it: masked, and clipped. */
@@ -1721,15 +1760,20 @@ export class PageRecorder {
     return this.secretsCache.list;
   }
 
-  /** secrets() as a map from each value, trimmed too, to its reason. */
+  /**
+   * secrets() as a map from each value, as typed and as sent, trimmed too,
+   * to its reason: a value cut inside an emoji holds a lone surrogate, which
+   * a document, a message and a request write as U+FFFD.
+   */
   secretValues() {
     this.secrets();
     const values = this.secretsCache.values ?? new Map();
     if (!this.secretsCache.trimmed || this.secretsCache.trimmed.from !== values) {
       const trimmed = new Map();
       for (const [value, reason] of values) {
+        const sent = value.toWellFormed();
         trimmed.set(value, reason);
-        if (value.trim()) trimmed.set(value.trim(), reason);
+        for (const form of [value.trim(), sent, sent.trim()]) if (form) trimmed.set(form, reason);
       }
       this.secretsCache.trimmed = { from: values, map: trimmed };
     }
@@ -1876,15 +1920,53 @@ export class PageRecorder {
     this.lastOutlines.delete(frameKey);
     this.lastOutlines.set(frameKey, { id: recorded.id, key });
     if (this.lastOutlines.size > OUTLINE_LIMITS.frames) this.lastOutlines.delete(this.lastOutlines.keys().next().value);
+    // A top frame's outline is what a screenshot follows when snapshots are off.
+    if (top) this.onOutline(recorded, item.visible !== false);
     return recorded;
+  }
+
+  // --- snapshots --------------------------------------------------------------------------
+  //
+  // With Snapshots on, a tab's top-frame agent asks for a snapshot once its
+  // page has settled after a load, a route change, or an action that
+  // changed what it shows (page/agent.js), as { at, url, reason, of,
+  // visible }. It is checked here as an outline is, `of` made the event it
+  // followed, and handed to the snapshot recorder (snapshots.js), which
+  // takes it.
+
+  /**
+   * A snapshot an armed top-frame agent asked for. A load's and a route's
+   * names its navigation, once that is recorded. Resolves to what the
+   * snapshot recorder made of it, or null.
+   */
+  agentSnapshot(source, item) {
+    if (this.closed || !this.snapshots || !source || !isObject(item) || source.frameId !== 0 || !this.recorded.has(source.tabId)) return Promise.resolve(null);
+    const tab = this.tabs.get(source.tabId);
+    const at = agentUrl(item.url) ?? (tab?.url || source.url);
+    const pageUrl = tab?.url || at;
+    if (!this.agentMayArm({ topUrl: pageUrl, frameUrl: at, frameOrigin: source.origin, parentOrigin: source.parent })) return Promise.resolve(null);
+    const reason = SNAPSHOT_REASONS.has(item.reason) ? item.reason : null;
+    if (!reason) return Promise.resolve(null);
+    const t = this.agentTime(item.at);
+    let of;
+    if (reason === 'action' && typeof item.of === 'string' && FIELD_ID.test(item.of)) of = this.actionIds.get(`${source.tabId}:${item.of}`);
+    const waits = tab && (reason === 'load' || reason === 'route') ? tab.pending.map((p) => p.released).filter(Boolean) : [];
+    return this.watch(
+      (async () => {
+        await Promise.all(waits);
+        if (this.closed) return null;
+        if (reason === 'load' || reason === 'route') of = this.tabs.get(source.tabId)?.navigated;
+        return this.onSnapshot(source.tabId, { reason, of, at: t, visible: item.visible !== false });
+      })(),
+    );
   }
 
   /**
    * The values typed into credential fields (secrets()), for an outline's
-   * strings: { exact, within }, `exact` a map of each value, trimmed too, to
-   * its reason, looked for as the whole of a string, `within` those of at
-   * least LIVE_TEXT_CHARS characters, the longest first, looked for inside
-   * text. Null when there are none.
+   * strings: { exact, within }, `exact` secretValues(), looked for as the
+   * whole of a string, `within` those of at least LIVE_TEXT_CHARS
+   * characters, the longest first, looked for inside text. Null when there
+   * are none.
    */
   liveText() {
     const values = this.secretValues();

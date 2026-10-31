@@ -378,7 +378,12 @@ they compare unless exactly (`e6  form:post[title]  req 6120.311
 by request. An outline gives the page's title and how many nodes of how
 many elements it kept, and why it was taken and after what (`"Shipping -
 Acme Shop"  41 nodes of 1208  (action, after e12)`), `skipped (cap)` for one
-not recorded; `outline` prints its nodes.
+not recorded; `outline` prints its nodes. A snapshot gives the page's title,
+its elements and the size of its documents, why it was taken and after
+what, and what cut it short or is missing (`"Spring update – Blog admin"
+5210 nodes  402.6K  (action, after e31, 3 missing)`), and a screenshot its
+size (`1280x800  (action, after e31)`); one not taken says why, as
+`skipped (rate)`. `snapshot` and `screenshot` write them.
 
 - `--kind` keeps the kinds listed, such as `navigate,dialog`; `--tab` the
   events of one tab; `--grep` the lines a case-insensitive regular expression
@@ -521,6 +526,71 @@ A capture that recorded no outlines, as one recorded without
 server must offer the [`events` feature](protocol.md#events), as for
 `events`. Outlines are listed with `events --kind outline`, and are lines
 of `timeline` too.
+
+### `snapshot <id> <e#|r#> [--out <dir>] [--urls folder|original]`
+
+Writes a [snapshot](events.md#snapshot), the page as it stood with its
+scripts removed, as a folder that opens from disk: with `e<n>` of a
+snapshot, that one; with another event (`e29`) or a request (`r618`), the
+next snapshot taken at or after it, in its tab. The folder is `--out`, a
+new directory, or `<id>-e<n>` in the current one; a directory that is not
+empty is refused.
+
+```
+$ netcapture snapshot 20260912-101500-blog-admin e33 --project blog --out snap-e33
+wrote snap-e33/ · s/9f2c…e1.html (412K) · 2 frames · 41 resources · 1 from capture 20260910-091500-new-post · 3 missing (missing.txt)
+open snap-e33/index.html; scripts were removed when the page was recorded
+```
+
+| File | What it is |
+|---|---|
+| `index.html` | A refresh to the top frame's document, where the page was scrolled to (`#nc-scroll`) |
+| `s/<hex>.html` | The frames' documents, by their digests; each frame of the page names its document beside it |
+| `r/<hex>.<ext>` | Every resource the documents name, and every stylesheet part and canvas image, by its digest, its extension from its type |
+| `urls.json` | For each file, the URL it was recorded at (`url`), every URL it stands for when one body served several (`urls`), and the capture it came from when another |
+| `missing.txt` | The URLs the snapshot names that no capture stored a body for, one a line |
+
+Each `../w/…` the snapshot names a resource by is rewritten to its file in
+`r/`, through the snapshot's resource map, and each stylesheet's own
+`url()` and `@import`, resolved against the URL it was served from, past
+its redirects, as a browser resolves them, to theirs: no HTML is
+parsed, and no file name depends on a host, a port or a query. A URL the
+capture has no body for is looked for in the project's other captures,
+newest first, through the reports' cache ([Reports](#reports); the first
+look at a project reads its captures, the next only what is new), and named
+in `urls.json` with the capture that had it. Every document carries a
+Content-Security-Policy of its own, `default-src 'none'` with files of the
+folder, inline styles and `data:` images and fonts allowed, first, where the
+parser puts it in the head even of a page that moved its head after its
+body, and any `<meta http-equiv>` it holds, as a refresh, which no policy
+governs, is taken out: nothing in it loads from the network or runs, even if
+the serializer missed something. Links and forms stay inert, their targets in `data-nc-href`,
+`data-nc-action` and `data-nc-formaction`.
+
+- `--urls original` writes a copy for reading instead, as an agent reads a
+  page: links, actions, formactions and srcsets are put back from their
+  `data-nc-*` attributes, and every resource is its absolute URL, so that
+  the HTML names the real site; resources are not written.
+
+Each blob is checked against its digest before it is written. The server
+must offer the [`events` and `blobs` features](protocol.md#blobs);
+without them it says so and exits 1, as for a snapshot not taken, or none
+after the event named.
+
+### `screenshot <id> <e#|r#> [--out <file>]`
+
+Writes a [screenshot](events.md#screenshot), the WebP image Chrome made of
+the tab: with `e<n>` of a screenshot, that one; with another event or a
+request, the next one at or after it, in its tab. `--out` names the file,
+by default `<id>-e<n>.webp` in the current directory.
+
+```
+$ netcapture screenshot 20260912-101500-blog-admin e31 --project blog
+wrote 20260912-101500-blog-admin-e34.webp (1280x800, 54K, 10:15:22.140, after e31)
+```
+
+A screenshot is not masked: what the tab showed, a credential included, is
+in it.
 
 ### `search <id> <text> [--in url|body|all] [--limit <n>] [--blobs on|off]`
 
@@ -964,6 +1034,8 @@ to. Read it in this order, a little at a time:
 2. `fields <id>`, for what was typed and where each value was sent,
    `outline <id> --at e<n>`, for what the page showed then, and `event <id>
    e<n>`, for one event whole, the description of what it was on included.
+   `snapshot <id> e<n> --urls original` writes the page itself as it stood,
+   to read, and `screenshot <id> e<n>` what it looked like.
 3. `entry <id> <n>`, for one request whole, its headers and bodies
    included.
 

@@ -121,6 +121,8 @@ export const archiveScript = (token) => `document.body.dataset.app = '${token}';
 
 /** A 1x1 transparent PNG. */
 export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+/** The body /snapshot/font.woff2 serves as font/woff2: a WOFF2 signature and bytes no font is made of, which Chrome loads and cannot decode. */
+export const FONT = Buffer.from([0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00, 0, 255, 254, 128, 1, 2, 3, 4]);
 
 /**
  * The types /typed serves a body as, by the name its `as` takes: types of
@@ -2061,6 +2063,289 @@ const pages = {
   },
 
   /**
+   * What a snapshot is checked against, rule by rule
+   * (test/e2e/scenarios/snapshot.mjs): a <base> under which every relative
+   * URL resolves, a linked stylesheet a script changes once called
+   * (window.changeSheet()), one that stays as it is, with a query, one with
+   * no extension, one of another origin, and one a redirect serves from
+   * another directory, its image and @import relative to where it was served
+   * from (window.changeMoved() adds a rule to it), and one that alone names an
+   * @import and a font, each behind a redirect; an inline style a script added
+   * a rule to, with url(), :defined and a string that would close it, one
+   * over 16 KB, and adopted sheets; open and closed shadow roots and a slot;
+   * an undefined custom element; scripts, handlers, javascript: links,
+   * <meta http-equiv>, preloads, integrity, nonce and ping, an object and an
+   * embed, and data-nc-* attributes of the page's own; links, an image map,
+   * a form with an empty action and a button with a formaction, and one with
+   * credentials filled in by script, split one-time-code boxes, a select
+   * named as a PIN and fields named as a form's own properties; images by
+   * srcset, behind a redirect, from a blob: and data: URLs, small and over
+   * 256 KB; canvases drawn, tainted by an image of another origin, and
+   * empty; an element Never describe keeps out (.account), a list of 250
+   * items and a table of 300 rows, a scrolled element inside the page and
+   * the page scrolled; SVG with a use, an image, a link and a style; and
+   * frames: of the same origin, with a frame of its own, the card form on
+   * pay.example.test, srcdoc, about:blank written by script, sandboxed, and
+   * two small ad-like frames on cdn.example.test, one of 1x1; and for a
+   * walkthrough, text styled by the linked sheets and a dialog of 24 items a
+   * button shows by removing a class (data-shown counts it). The frames are
+   * where the page, scrolled by 300 pixels, shows them. Ready when its
+   * body's data-ready is yes.
+   */
+  snapshotCases: ({ token, pay, cdn }) => {
+    const big = Array.from({ length: 600 }, (_, i) => `.big-${i} { color: rgb(${i % 256}, 10, 20); margin-left: ${i}px; }`).join('\n');
+    const items = Array.from({ length: 250 }, (_, i) => `<li>Item ${i + 1}</li>`).join('');
+    const rows = Array.from({ length: 300 }, (_, i) => `<tr><td>Row ${i + 1}</td></tr>`).join('');
+    const boxes = Array.from({ length: 6 }, (_, i) => `<input class="otp" inputmode="numeric" maxlength="1" name="otp${i + 1}" aria-label="Digit ${i + 1}">`).join('');
+    return html(
+      `Snapshot ${token}`,
+      `<main>
+         <h1>Snapshot cases</h1>
+         <p class="plain" id="plain">Styled by a linked sheet</p> <p class="extensionless">Styled by a sheet with no extension</p> <p class="moved" id="moved">Styled by a sheet a redirect moved</p> <p class="fonted" id="fonted">Set in a font a sheet names behind a redirect</p>
+         <button type="button" id="show">Show details</button>
+         <div id="details" class="hidden" role="dialog" aria-label="Details"><h2>Details</h2><ul>${Array.from({ length: 24 }, (_, i) => `<li>Detail ${i + 1}</li>`).join('')}</ul></div>
+         <div style="height:320px"></div>
+         <iframe id="same" src="frame?token=${token}" width="300" height="150"></iframe>
+         <iframe id="pay" src="${pay}/snapshot/card?token=${token}" width="320" height="160"></iframe>
+         <iframe id="srcdoc" srcdoc="<p>srcdoc frame</p>" width="200" height="100"></iframe>
+         <iframe id="blank" width="200" height="100"></iframe>
+         <iframe id="sandboxed" sandbox="" srcdoc="<p>sandboxed frame</p>" width="200" height="100"></iframe>
+         <iframe id="ad1" src="${cdn}/snapshot/ad?token=${token}&amp;n=1" width="120" height="60"></iframe>
+         <iframe id="ad2" src="${cdn}/snapshot/ad?token=${token}&amp;n=2" width="1" height="1"></iframe>
+         <p class="bg quote" id="hello" onclick="alert(1)" data-nc-href="https://evil.example.test/" integrity="sha256-abc" crossorigin="anonymous" nonce="n1" ping="ping">Hello</p>
+         <div id="styled" style="background:url(img/dot.png?v=8);width:4px;height:4px"></div>
+         <p><a id="next" href="next?x=1&amp;token=${token}" ping="ping">Next</a> <a id="js" href="javascript:alert(1)">JS</a></p>
+         <img id="img" src="img/dot.png?v=4" srcset="img/dot.png?v=4 1x, img/dot.png?v=5 2x" sizes="10px" alt="dot" onerror="alert(1)">
+         <img id="redirected" src="/redirect?to=/image.png" alt="redirected">
+         <img id="blobimg" alt="blob"> <img id="small-data" alt="small" src="data:image/png;base64,${PNG.toString('base64')}"> <img id="big-data" alt="big">
+         <map name="m"><area id="area" href="next?area=1" shape="rect" coords="0,0,1,1" alt="area"></map>
+         <form id="search" action="" method="get"><input name="q" id="q"><button id="go" formaction="search?from=button">Go</button></form>
+         <form id="login" action="login?token=${token}" method="post" aria-label="Sign in">
+           <input type="hidden" name="_csrf" value="csrf-${token}">
+           <input type="hidden" name="page" value="cases">
+           <label>Email <input id="email" name="email"></label>
+           <label>Password <input type="password" id="pw" name="password"></label>
+           <label>Note <input id="note" name="note"></label>
+           <input name="children" value="kids"><input name="attributes" value="attrs"><input name="firstChild" value="first">
+           <label><input type="checkbox" id="remember" name="remember"> Remember</label>
+           <select id="plan" name="plan"><option>free</option><option>pro</option></select>
+           <select id="pin" name="pin"><option>1234</option><option>9876</option></select>
+           <textarea id="bio" name="bio">first</textarea>
+           <p>${boxes}</p>
+         </form>
+         <x-later id="later">later</x-later>
+         <open-host id="open-host"><span slot="label">Slotted label</span></open-host>
+         <closed-host id="closed-host"></closed-host>
+         <canvas id="drawn" width="40" height="20"></canvas> <canvas id="tainted" width="10" height="10"></canvas> <canvas id="empty" width="0" height="0"></canvas>
+         <object id="obj" data="movie.swf" width="120" height="60"></object> <embed id="emb" src="clip.swf" width="80" height="40">
+         <p class="account">Account 4412 belongs to Jane</p>
+         <ul id="long">${items}</ul>
+         <table id="rows"><tbody>${rows}</tbody></table>
+         <div id="scroller" style="height:100px;overflow:auto"><div style="height:1000px">tall</div></div>
+         <svg id="svg" width="20" height="20"><defs><symbol id="sym"><rect width="5" height="5"/></symbol></defs><use href="#sym"/><image href="img/dot.png?v=6" width="5" height="5"/><a href="next?svg=1"><text y="10">svg link</text></a><style>.svg-r { fill: red } .amp::after { content: "a&amp;b" }</style></svg>
+         <noscript><p>noscript text</p></noscript>
+       </main>
+       <div style="height:3000px">spacer</div>`,
+      `const $ = (id) => document.getElementById(id);
+       window.headScript = (window.headScript || 0) + 1;
+       window.changeSheet = () => {
+         const sheet = [...document.styleSheets].find((s) => s.href && s.href.includes('/snapshot/site.css') && !s.href.includes('from=cdn'));
+         sheet.insertRule('.inserted-link { color: green; }', sheet.cssRules.length);
+       };
+       window.changeMoved = () => {
+         const sheet = [...document.styleSheets].find((s) => s.href && s.href.includes('/snapshot/moved.css'));
+         sheet.insertRule('.inserted-moved { color: olive; }', sheet.cssRules.length);
+       };
+       $('inline').sheet.insertRule('.inserted-inline { color: blue; }', 0);
+       // A rule whose string would close the element, as only a script can write one.
+       $('inline').sheet.insertRule('.quote::after { content: "</style><script>window.bad = 1<\\/script>"; }', $('inline').sheet.cssRules.length);
+       const docSheet = new CSSStyleSheet();
+       docSheet.replaceSync('.adopted-doc { color: purple; }');
+       document.adoptedStyleSheets = [docSheet];
+       customElements.define('open-host', class extends HTMLElement {
+         constructor() {
+           super();
+           const shadow = this.attachShadow({ mode: 'open', delegatesFocus: true });
+           shadow.innerHTML = '<b>Open shadow</b><slot name="label"></slot>';
+           const sheet = new CSSStyleSheet();
+           sheet.replaceSync('b { color: orange; }');
+           shadow.adoptedStyleSheets = [sheet];
+         }
+       });
+       customElements.define('closed-host', class extends HTMLElement {
+         constructor() { super(); this.attachShadow({ mode: 'closed' }).innerHTML = '<i>Closed shadow</i><style>i { color: navy; }</style>'; }
+       });
+       const drawn = $('drawn').getContext('2d');
+       drawn.fillStyle = 'red';
+       drawn.fillRect(0, 0, 40, 20);
+       const png = Uint8Array.from(atob('${PNG.toString('base64')}'), (c) => c.charCodeAt(0));
+       $('blobimg').src = URL.createObjectURL(new Blob([png], { type: 'image/png' }));
+       $('big-data').src = 'data:image/png;base64,' + 'A'.repeat(300000);
+       $('email').value = 'jane@example.test';
+       $('pw').value = 'Tr0ub4dor&3';
+       $('note').value = '4111 1111 1111 1111';
+       $('remember').checked = true;
+       $('plan').value = 'pro';
+       $('pin').value = '9876';
+       $('bio').value = 'Bio typed';
+       [...document.querySelectorAll('.otp')].forEach((box, i) => (box.value = String(i + 1)));
+       const written = $('blank').contentDocument;
+       written.open();
+       written.write('<p id="written">written frame</p>');
+       written.close();
+       $('scroller').scrollTop = 120;
+       // Details shown by removing a class, which adds no element: an action a snapshot follows.
+       $('show').addEventListener('click', () => {
+         $('details').classList.remove('hidden');
+         document.body.dataset.shown = String(Number(document.body.dataset.shown || 0) + 1);
+       });
+       const frames = [...document.querySelectorAll('iframe[src]')].map((f) => new Promise((resolve) => f.addEventListener('load', resolve, { once: true })));
+       const tainted = new Promise((resolve) => {
+         const image = new Image();
+         image.onload = () => { $('tainted').getContext('2d').drawImage(image, 0, 0); resolve(); };
+         image.onerror = resolve;
+         image.src = '${cdn}/image.png?token=${token}';
+       });
+       Promise.all([...frames, tainted, document.fonts.load('1em NcFonted').catch(() => {}), new Promise((r) => (document.readyState === 'complete' ? r() : addEventListener('load', r, { once: true })))]).then(() => {
+         scrollTo(0, 300);
+         document.body.dataset.ready = 'yes';
+       });`,
+      `<base href="/snapshot/">
+       <link rel="stylesheet" href="site.css?token=${token}">
+       <link rel="stylesheet" href="plain.css?v=3&amp;token=${token}">
+       <link rel="stylesheet" href="style?token=${token}">
+       <link rel="stylesheet" href="${cdn}/snapshot/site.css?token=${token}&amp;from=cdn">
+       <link rel="stylesheet" href="moved.css?token=${token}">
+       <link rel="stylesheet" href="imports.css?token=${token}">
+       <link rel="preload" href="plain.css" as="style"><link rel="prefetch" href="next"><link rel="manifest" href="manifest.json"><link rel="dns-prefetch" href="//cdn.example.test">
+       <meta http-equiv="refresh" content="3600;url=https://other.example.test/">
+       <meta http-equiv="content-security-policy" content="object-src 'none'">
+       <meta name="referrer" content="no-referrer">
+       <meta name="csrf-token" content="meta-${token}">
+       <style id="inline">body { margin: 0 } .hidden { display: none } .bg { background: url("img/dot.png?v=1") } x-later:not(:defined) { opacity: .5 } x-later:defined { opacity: 1 }</style>
+       <style id="big">${big}</style>
+       <script>window.headScript = 1;</script>`,
+    );
+  },
+
+  /**
+   * More of what a snapshot is checked against
+   * (test/e2e/scenarios/snapshot.mjs), each kept apart from the cases page:
+   * elements a script made with createElementNS under names that are not
+   * lower case (an HTML or SVG script, a meta refresh, a base, a noscript, a
+   * form, an object, a frame and a style), which no parser makes and which,
+   * written as they are, parse back as live ones; SVG paint that names
+   * url()s of another origin and of the page; window.makeHuge('text') puts
+   * one text node of 20 million characters into the page, and
+   * makeHuge('attr') an attribute of 9 million, half of them `&`
+   * (window.dropHuge() takes them out); fields only a label says are
+   * passwords, by its `for`, around the field and in a shadow root, and a
+   * field no label masks; a form Never describe keeps out that holds a
+   * field named nodeType; a list whose long runs a paragraph ends and text
+   * stands among; and two frames of the page's origin, one whose field a
+   * script focuses (window.focusFrame()), which no person did, and one for
+   * a person's click. Ready when its body's data-ready is yes.
+   */
+  snapshotMore: ({ token, cdn }) =>
+    html(
+      `Snapshot more ${token}`,
+      `<main>
+         <h1>More snapshot cases</h1>
+         <div id="planted"></div>
+         <svg id="paint" width="20" height="20"><defs><linearGradient id="grad"><stop offset="0"/></linearGradient></defs><rect id="far" width="5" height="5" fill="url(${cdn}/snapshot/sprite.svg#grad)" stroke="url('img/dot.png?v=9')"/><rect id="near" width="5" height="5" fill="url(#grad)" filter="url( #grad )" marker-start="none"/></svg>
+         <div id="huge-box"></div>
+         <div id="labelled">
+           <label for="named-for">Password</label> <input id="named-for" name="f1" value="for-${token}">
+           <label>Password <input id="named-around" name="f2" value="around-${token}"></label>
+           <label-host id="label-host"></label-host>
+           <label for="named-plain">Nickname</label> <input id="named-plain" name="f4" value="plain-${token}">
+         </div>
+         <form class="account" id="kept-out"><input name="nodeType" value="kept-out-${token}"></form>
+         <ul id="runs"></ul>
+         <iframe id="touch" src="frame?token=${token}&amp;depth=2" width="300" height="150"></iframe>
+         <iframe id="click" src="frame?token=${token}&amp;depth=2&amp;n=2" width="300" height="150"></iframe>
+       </main>`,
+      `const $ = (id) => document.getElementById(id);
+       const HTML = 'http://www.w3.org/1999/xhtml';
+       const SVG = 'http://www.w3.org/2000/svg';
+       const plant = (ns, name, attrs = {}, text = '') => {
+         const el = document.createElementNS(ns, name);
+         for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+         if (text) el.textContent = text;
+         return el;
+       };
+       customElements.define('label-host', class extends HTMLElement {
+         constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<label>Password <input id="named-shadow" name="f3" value="shadow-${token}"></label>'; }
+       });
+       const runs = $('runs');
+       const item = (i) => plant(HTML, 'li', { id: 'run-' + i }, 'Item ' + i);
+       for (let i = 0; i < 103; i++) runs.append(item(i));
+       runs.append(plant(HTML, 'p', { id: 'run-stop' }, 'Stop'));
+       for (let i = 103; i < 205; i++) runs.append(item(i));
+       $('run-204').before('Words among the rows');
+       const form = plant(HTML, 'FORM', { id: 'planted-form', action: 'https://other.example.test/steal' });
+       form.append(plant(HTML, 'BUTTON', { id: 'planted-button', formaction: 'https://other.example.test/alt' }, 'Go'));
+       const svg = plant(SVG, 'svg');
+       svg.append(plant(SVG, 'Script', {}, 'window.plantedRan = 3'), plant(SVG, 'SCRIPT', {}, 'window.plantedRan = 4'));
+       $('planted').append(
+         plant(HTML, 'SCRIPT', {}, 'window.plantedRan = 1'),
+         plant(HTML, 'Script', {}, 'window.plantedRan = 2'),
+         plant(HTML, 'META', { 'http-equiv': 'refresh', content: '0; url=https://other.example.test/' }),
+         plant(HTML, 'BASE', { href: 'https://other.example.test/' }),
+         plant(HTML, 'NOSCRIPT', {}, 'planted noscript'),
+         plant(HTML, 'OBJECT', { id: 'planted-object', data: 'https://other.example.test/x.swf', width: '10', height: '10' }),
+         plant(HTML, 'IFRAME', { id: 'planted-frame', src: 'https://other.example.test/' }),
+         plant(HTML, 'STYLE', { id: 'planted-style' }, '.planted { background: url(https://other.example.test/bg.png) }'),
+         form,
+         svg,
+       );
+       window.makeHuge = (kind) => {
+         if (kind === 'text') {
+           const pre = document.createElement('pre');
+           pre.id = 'huge';
+           pre.textContent = 'x'.repeat(20_000_000);
+           $('huge-box').append(pre);
+         } else {
+           const div = document.createElement('div');
+           div.id = 'huge-attr';
+           div.dataset.blob = 'y&'.repeat(4_500_000);
+           $('huge-box').append(div);
+         }
+       };
+       window.dropHuge = () => $('huge-box').replaceChildren();
+       window.focusFrame = () => $('touch').contentDocument.getElementById('city').focus();
+       const loaded = (id) => new Promise((resolve) => ($(id).contentDocument?.readyState === 'complete' && $(id).contentWindow.location.href !== 'about:blank' ? resolve() : $(id).addEventListener('load', resolve, { once: true })));
+       Promise.all([loaded('touch'), loaded('click')]).then(() => (document.body.dataset.ready = 'yes'));`,
+    ),
+
+  /**
+   * A frame of the snapshot cases' own origin, with a frame of its own when
+   * `depth` is 1, its own style, one over 16 KB, which a snapshot hoists as
+   * the top document hoists its own first, and a field.
+   */
+  snapshotFrame: ({ token, depth }) =>
+    html(
+      `Frame ${token} ${depth}`,
+      `<p class="framed">Same-origin frame ${depth}</p><label>City <input id="city" name="city" value="Leeds"></label>${depth < 2 ? `<iframe id="inner" src="frame?token=${token}&amp;depth=2" width="120" height="60"></iframe>` : ''}`,
+      'document.body.dataset.ready = "yes";',
+      `<style>.framed { color: green; }</style>
+       <style id="frame-big">${Array.from({ length: 400 }, (_, i) => `.frame-big-${i} { color: rgb(10, ${i % 256}, 30); padding-left: ${i}px; }`).join('\n')}</style>`,
+    ),
+
+  /** The card form of another origin, its fields filled in by script. */
+  snapshotCard: ({ token }) =>
+    html(
+      `Card ${token}`,
+      `<form aria-label="Card"><p>Pay with card</p><label>Card number <input id="number" name="cardnumber" autocomplete="cc-number"></label><label>CVC <input id="cvc" name="cvc" autocomplete="cc-csc"></label></form>`,
+      `document.getElementById('number').value = '4111111111111111';
+       document.getElementById('cvc').value = '737';
+       document.body.dataset.ready = 'yes';`,
+    ),
+
+  /** A small frame as an advertisement is, numbered. */
+  snapshotAd: ({ token, n }) => html(`Ad ${token} ${n}`, `<p>Ad ${n}</p>`),
+
+  /**
    * A page with the web UI of a netcapture server on 127.0.0.1:`port` in a
    * frame, done once the frame has loaded; with `?frame=root`, the server's
    * `/` instead, the reference server's plain-text page, which, unlike its
@@ -2496,6 +2781,34 @@ function routes(site) {
     if (!['table', 'divs', 'bare'].includes(layout)) throw new BadRequest('bad layout');
     sendHtml(res, pages.outlineStorm({ token: p.text('token', 'storm'), rows: p.int('rows', 3000, { min: 1, max: 30000 }), layout }));
   });
+  // Snapshots (see pages.snapshotCases and the pages it frames). Its <base> is /snapshot/.
+  const snapToken = (url) => params(url).text('token', 'snapshot');
+  r.set('/snapshot/cases', (req, res, url) => sendHtml(res, pages.snapshotCases({ token: snapToken(url), pay: site.origin('pay'), cdn: site.origin('cdn') })));
+  r.set('/snapshot/more', (req, res, url) => sendHtml(res, pages.snapshotMore({ token: snapToken(url), cdn: site.origin('cdn') })));
+  r.set('/snapshot/frame', (req, res, url) => sendHtml(res, pages.snapshotFrame({ token: snapToken(url), depth: params(url).int('depth', 1, { min: 1, max: 2 }) })));
+  r.set('/snapshot/card', (req, res, url) => sendHtml(res, pages.snapshotCard({ token: snapToken(url) })));
+  r.set('/snapshot/ad', (req, res, url) => sendHtml(res, pages.snapshotAd({ token: snapToken(url), n: params(url).int('n', 1, { max: 9 }) })));
+  r.set('/snapshot/next', (req, res, url) => sendHtml(res, html(`Next ${snapToken(url)}`, '<p>next</p>')));
+  /** A stylesheet with a background relative to it and an @import, which the cases' script adds a rule to. */
+  r.set('/snapshot/site.css', (req, res) => send(res, 200, 'text/css', '@import url("imported.css");\n.bg-link { background: url("img/dot.png?v=7"); }\n'));
+  r.set('/snapshot/imported.css', (req, res) => send(res, 200, 'text/css', '.imported { color: teal; }\n'));
+  r.set('/snapshot/plain.css', (req, res) => send(res, 200, 'text/css', '.plain { color: gray; }\n'));
+  /** A stylesheet whose URL has no extension. */
+  r.set('/snapshot/style', (req, res) => send(res, 200, 'text/css', '.extensionless { color: black; }\n'));
+  r.set('/snapshot/img/dot.png', (req, res) => send(res, 200, 'image/png', PNG));
+  /** A stylesheet a redirect serves from another directory, whose image and @import are relative to where it is served from. */
+  r.set('/snapshot/moved.css', (req, res, url) => {
+    res.writeHead(302, { location: `/snapshot/moved/sheet.css${url.search}`, 'cache-control': 'no-store', 'content-length': '0' });
+    res.end();
+  });
+  r.set('/snapshot/moved/sheet.css', (req, res) => send(res, 200, 'text/css', '@import "more.css";\n.moved { background: url("img/dot.png?v=10") no-repeat; }\n'));
+  r.set('/snapshot/moved/more.css', (req, res) => send(res, 200, 'text/css', '.moved { color: maroon; }\n'));
+  r.set('/snapshot/moved/img/dot.png', (req, res) => send(res, 200, 'image/png', PNG));
+  /** A stylesheet that alone names an @import and a font, each behind a redirect, which the page's documents never name. */
+  r.set('/snapshot/imports.css', (req, res) =>
+    send(res, 200, 'text/css', '@import url("moved.css?from=import");\n@font-face { font-family: NcFonted; src: url("/redirect?to=/snapshot/font.woff2") format("woff2"); }\n.fonted { font-family: NcFonted, sans-serif; }\n'),
+  );
+  r.set('/snapshot/font.woff2', (req, res) => send(res, 200, 'font/woff2', FONT));
   /** The activity page's form: a POST answered with a redirect to the next page, as a form that saves does. */
   r.set('/activity-post', async (req, res, url) => {
     await readBody(req);

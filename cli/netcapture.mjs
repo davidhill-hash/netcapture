@@ -22,6 +22,7 @@ import { entry, get, index, list, projects, remove, search } from './commands/ca
 import { gc } from './commands/gc.mjs';
 import { importFile } from './commands/import.mjs';
 import { cache, channels, coverage, endpoint, endpoints, exportReport, screen, screens } from './commands/reports.mjs';
+import { snapshot, screenshot } from './commands/snapshot.mjs';
 import { status, verify } from './commands/status.mjs';
 
 const args = parseArgs(process.argv.slice(2));
@@ -48,6 +49,11 @@ Commands:
                                             The requests that carry values entered on the page, and where
   outline <id> [<e#>] [--at <e#|r#|hh:mm:ss>] [--tab <n>] [--frames top|all] [--format text|json]
                                             What the page showed: an outline, or the page at a moment
+  snapshot <id> <e#|r#> [--out <dir>] [--urls folder|original]
+                                            A snapshot of the page, or the next one after an event or
+                                            a request, as a folder to open, scripts removed
+  screenshot <id> <e#|r#> [--out <file>]    A screenshot, or the next one after an event or a request,
+                                            as its WebP file
   search <id> <text> [--in url|body|all] [--limit <n>] [--blobs on|off]
                                             Search URLs and bodies, and with --blobs on
                                             the text bodies a server keeps as blobs
@@ -101,7 +107,7 @@ Environment:
   NETCAPTURE_PROJECT   Default project for import
 `;
 
-if (!command || !/^(list|projects|index|entry|timeline|events|event|fields|outline|search|get|import|rm|gc|status|verify|endpoints|endpoint|channels|screens|screen|coverage|export|cache)$/.test(command)) {
+if (!command || !/^(list|projects|index|entry|timeline|events|event|fields|outline|snapshot|screenshot|search|get|import|rm|gc|status|verify|endpoints|endpoint|channels|screens|screen|coverage|export|cache)$/.test(command)) {
   console.error(USAGE);
   process.exit(1);
 }
@@ -148,6 +154,8 @@ const run = {
   events: () => events(ctx, a),
   event: () => event(ctx, a, b),
   fields: () => fields(ctx, a),
+  snapshot: () => snapshot(ctx, a, b),
+  screenshot: () => screenshot(ctx, a, b),
   outline: () => outline(ctx, a, b),
   search: () => search(ctx, a, b),
   get: () => get(ctx, a),

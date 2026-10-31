@@ -142,6 +142,16 @@ const mime = (v) => (v.length <= 80 && /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-
 /** A signed whole number, as a drag's distance: +12, -80. */
 const signed = (n) => (n < 0 ? `-${token(-n, 12)}` : `+${token(n, 12)}`);
 
+/** Why an outline, a snapshot or a screenshot was taken, what it was taken after (e<n>), and what cut it short. */
+function whyTaken(row, ids, kind) {
+  const why = [str(row.reason) ? token(row.reason) : kind];
+  const n = str(row.of) ? ids?.get(row.of) : undefined;
+  if (n != null) why.push(`after e${token(n, 12)}`);
+  else if (str(row.of)) why.push(`after ${token(row.of, 64)}`);
+  if (str(row.truncated)) why.push(`cut short (${token(row.truncated)})`);
+  return why;
+}
+
 /**
  * What a row says about itself, after its kind: per kind, and in general
  * for kinds of later versions. `ids` maps event ids to their numbers, for a
@@ -256,12 +266,28 @@ export function describe(row, ids = null) {
       } else if (num(row.nodes)) {
         parts.push(`${token(row.nodes, 12)} node${row.nodes === 1 ? '' : 's'}${num(row.total) ? ` of ${token(row.total, 12)}` : ''}`);
       }
-      const why = [str(row.reason) ? token(row.reason) : 'outline'];
-      const n = str(row.of) ? ids?.get(row.of) : undefined;
-      if (n != null) why.push(`after e${token(n, 12)}`);
-      else if (str(row.of)) why.push(`after ${token(row.of, 64)}`);
-      if (str(row.truncated)) why.push(`cut short (${token(row.truncated)})`);
+      parts.push(`(${whyTaken(row, ids, 'outline').join(', ')})`);
+      break;
+    }
+    case 'snapshot': {
+      // Which page, how much of it, or that it was not taken; why, and what it was taken after.
+      if (str(row.title)) parts.push(quote(row.title));
+      else if (str(row.url)) parts.push(quote(row.url, TEXT_CHARS));
+      if (str(row.skipped)) {
+        parts.push(`skipped (${token(row.skipped)})`);
+      } else {
+        if (num(row.nodes)) parts.push(`${token(row.nodes, 12)} node${row.nodes === 1 ? '' : 's'}`);
+        if (num(row.bytes)) parts.push(size(row.bytes));
+      }
+      const why = whyTaken(row, ids, 'snapshot');
+      if (num(row.missing) && row.missing > 0) why.push(`${token(row.missing, 12)} missing`);
       parts.push(`(${why.join(', ')})`);
+      break;
+    }
+    case 'screenshot': {
+      if (str(row.skipped)) parts.push(`skipped (${token(row.skipped)})`);
+      else if (num(row.w) && num(row.h)) parts.push(`${token(row.w, 12)}x${token(row.h, 12)}`);
+      parts.push(`(${whyTaken(row, ids, 'screenshot').join(', ')})`);
       break;
     }
     case 'link': {

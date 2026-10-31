@@ -123,11 +123,14 @@ codebases or clients apart on a shared server.
 | Ingest secret | empty | The server's `NETCAPTURE_SECRET`. |
 | Project | `default` | Project for new captures. Also selectable in the popup. |
 | Upload while recording | on | When off, nothing is sent to the server. |
-| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Light** is Network only with **Actions**: what happens on the page as well (see [Page activity](#page-activity)), which `netcapture timeline` reads with the requests ([docs/cli.md](cli.md#reading-a-capture)). **Standard** is Light with **Outlines**: what the page showed as well, which `netcapture outline` reads. **Custom** is any other choice of the four settings below; changing one makes the choice Custom, unless the change makes a preset's choice, and picking a preset sets them back. The preset that records more of the page, Full site, comes in a later version. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
+| Record | Network only | What captures record. **Network only** keeps every request and response, with text bodies up to 2 MB. **Light** is Network only with **Actions**: what happens on the page as well (see [Page activity](#page-activity)), which `netcapture timeline` reads with the requests ([docs/cli.md](cli.md#reading-a-capture)). **Standard** is Light with **Outlines**: what the page showed as well, which `netcapture outline` reads. **Custom** is any other choice of the seven settings below; changing one makes the choice Custom, unless the change makes a preset's choice, and picking a preset sets them back. The preset that records more of the page, Full site, comes in a later version, once the console and storage it records are built; its Page snapshots, Screenshots and Reload open tabs at Start are offered under Custom meanwhile. The popup offers the same choice, under **Record** and **Streams**, and saves it at once; an open Settings page shows it, and its **Save** writes this choice only when it was changed there. |
 | Response bodies | Text only | Text only, everything (including images and binaries), or none (headers and timings only). Text is every `text/` type; JSON and JavaScript under each of their names (`application/javascript`, `application/x-javascript`, `application/ecmascript`); XML, urlencoded forms and GraphQL; newline-delimited JSON (`application/x-ndjson`); and every type with a `+json` or `+xml` suffix, such as `application/problem+json`, `application/manifest+json`, `application/atom+xml` and `image/svg+xml`. A body of no type at all, up to 64 KB, is kept when its bytes are text: UTF-8, with no NUL character. Chrome hands such a body over as base64, as it does some bodies of text, such as newline-delimited JSON; those are kept as text too, when their bytes are UTF-8. |
 | Largest body to keep | 2 MB | 1 MB, 2 MB, 10 MB, 32 MB or No limit, in bytes of the decoded body (1 MB is 1,000,000 bytes). A larger body is left out and the entry is marked `_bodySkipped: "too-large"`. No limit keeps what Chrome keeps of a body, up to 32 MiB. With **Response bodies** set to everything and No limit, as for a capture of a whole site, a WebSocket frame or an event stream's message is kept up to 1 MiB (1,048,576 bytes), where otherwise up to 65,536 bytes. A request body is kept whatever the setting, up to what Chrome hands over (see [Limitations](#limitations)). A body larger than the server accepts in one upload, 4,000,000 bytes on Vercel, is left out before the entry is uploaded, and marked `_bodySkipped: "too-large-for-server"` (see [Reliability](#reliability)). |
 | Actions | off | Record page activity: navigations, with the page's title, tabs opened, brought to the front and closed, dialogs and marks, as Chrome's debugger reports them, and clicks, form submits, keys, scrolls, what is typed or chosen, files and drags, each with a description of what it was on, from the page agent; on the page sites chosen at Start (see [Page activity](#page-activity)). What is typed is recorded as values, never keystrokes, a credential's masked with Mask credentials on. |
 | Outlines | off | Record what the page shows, as outlines: its landmarks, headings, forms, the controls it shows with what each holds, its dialogs and status messages, and the first rows of its tables and items of its lists, once the page has settled after it loaded, after a click, a submit or Enter, a route change, a change the page made to answer what was typed, when the popup's **Snapshot now** is clicked, and at Stop; on the page sites chosen at Start (see [Page activity](#page-activity)). A credential's value is masked with Mask credentials on. |
+| Page snapshots | off | Record the page as it stood, as **snapshots**: its HTML and styles after its scripts ran, with every script removed and its links made inert, and its frames, stitched together, once the page has settled after it loaded, a route change, or a click, a submit or Enter that changed what it shows, when the popup's **Snapshot now** is clicked, and at Stop; on the page sites chosen at Start (see [Snapshots and screenshots](#snapshots-and-screenshots)). The stylesheets, fonts, images and media the page loads are kept as blobs at any size, of the types **Response bodies** keeps: with Text only, stylesheets, and fonts and images not at all. Needs a server with the `blobs` feature: without one, or with uploading off, nothing is snapshotted, and the popup says so. A credential's value is masked with Mask credentials on. |
+| Screenshots | off | Record what the active tab shows, as a WebP image, after each snapshot, or with Page snapshots off after each outline, at most one every 2 seconds. **Screenshots are not masked**: whatever is on screen, a credential included, is in them, which the popup says beside the switch. Needs a server with the `blobs` feature, as snapshots do. |
+| Reload open tabs at Start | off | Reload the tabs open when recording starts, on the page sites chosen, or with no page stream on every tab recorded, so that their first page is recorded whole, its stylesheets and images included, as a snapshot of it needs. Only a page reached by typing, a bookmark, a search or a link is reloaded; any other, as one a form submitted or the person reloaded, is loaded again at its URL, never submitted again. With Page snapshots on and this off, the popup says that the first page of each tab open is incomplete. |
 | Tabs | Every tab | Record every tab, including tabs opened later (see [Limitations](#limitations)), or only the tab that is active when recording starts. |
 | Only record URLs matching | empty | One pattern per line. Plain text matches as a substring; `/pattern/flags` is a regular expression. Empty records everything. |
 | Never record URLs matching | empty | Same pattern syntax. Takes precedence over the include list. |
@@ -196,10 +199,12 @@ has answered (see [Reliability](#reliability)).
 | `wsFrameBytes` | The most kept of a WebSocket frame or an event stream's message: 1,048,576 bytes with every body kept with no limit, and otherwise 65,536 |
 | `actions` | Whether what happened on the page was recorded (**Actions**; see [Page activity](#page-activity)) |
 | `outlines` | Whether outlines of what the page showed were recorded (**Outlines**; see [Page activity](#page-activity)) |
-| `snapshots`, `screenshots`, `console`, `storage`, `reloadAtStart` | Page activity that later versions record. This version records none of it: each is `false`, or `"off"` |
+| `snapshots`, `screenshots` | Whether snapshots and screenshots of the page were recorded (**Page snapshots**, **Screenshots**; see [Snapshots and screenshots](#snapshots-and-screenshots)): `false` with `off` saying `"server"` when the server did not offer the `blobs` feature at Start, or uploading was off |
+| `reloadAtStart` | Whether the tabs open at Start were reloaded (**Reload open tabs at Start**) |
+| `console`, `storage` | Page activity that later versions record. This version records none of it: each is `"off"` |
 | `pages` | The sites page activity was recorded on (see [Page sites](#page-sites)), or `"all"`. Present only when page activity was |
 | `pageIgnore` | How many selectors of **Never describe elements matching** were applied, at most 100, not the selectors. Present only when page activity was recorded |
-| `off` | What was chosen but not recorded, and why: `"extension"` when this version does not record it, as for a preset of a later version saved in Settings |
+| `off` | What was chosen but not recorded, and why: `"extension"` when this version does not record it, as for a preset of a later version saved in Settings; `"server"` for snapshots and screenshots the server could not store, having no `blobs` feature, or none with uploading off |
 | `maskCredentials` | **Mask credentials** (see [Credential masking](#credential-masking)). `false` also for a capture begun by release 1.0.1 and resumed after the update, which masks from then on: what it recorded before was not masked |
 | `maskRules` | The version of the masking rules, present when `maskCredentials` is `true`. With it, an entry without `_masked` is one in which those rules found nothing to mask |
 | `redactSecrets`, `scope`, `include`, `exclude` | **Redact cookies and auth headers**, **Tabs**, and the two URL filters |
@@ -293,10 +298,14 @@ every body with no limit (**Response bodies** All, **Largest body to
 keep** No limit, the bodies of a whole site), and whose server offered the
 feature when recording started (its policy's `server.blobs`), keeps each
 response body and request body of 64 KiB or more, in UTF-8 or, for a
-binary body, decoded, as a blob. Every other record, Network only, Light
-and Standard among them, keeps its bodies in its entries on such a server
-too, as on any other: what it stores, and the storage operations it costs
-the server, do not change when the operator lists the feature.
+binary body, decoded, as a blob. A capture that records snapshots also keeps each stylesheet,
+font, image and media body as a blob, at any size, so that its snapshots
+name them by their digests, and its snapshots and screenshots are blobs
+themselves (see [Snapshots and screenshots](#snapshots-and-screenshots)).
+Every other record, Network only, Light and Standard among them, keeps its
+bodies in its entries on such a server too, as on any other: what it
+stores, and the storage operations it costs the server, do not change when
+the operator lists the feature.
 
 - **In the entry**, such a body is a reference: `content` (or `postData`)
   keeps its members but `text`, and gains `_blob: {digest, bytes}`. The
@@ -451,6 +460,10 @@ as outlines. [docs/events.md](events.md) describes each kind.
   does not record that tab or its page is not on the page sites. A frame
   inside the page is outlined once a person has acted in it. `netcapture
   outline` prints them ([docs/events.md](events.md#outline)).
+- **Snapshots**, with **Page snapshots** on: the page as it stood, its HTML
+  and styles with every script removed, and its frames, stitched together;
+  and **screenshots**, with **Screenshots** on, of the active tab
+  ([Snapshots and screenshots](#snapshots-and-screenshots)).
 - **The recording itself**: a `session` event when it starts and whenever it
   resumes, carrying the [policy](#the-policy), and a `gap` event for what was
   not recorded, as while the service worker restarted.
@@ -511,11 +524,11 @@ its operator turns the feature off, is sent no more, with a gap to say so.
 ### The page agent
 
 The agent is a content script: the files `mask.js`, `page/describe.js`,
-`page/outline.js` and `page/agent.js`, which Chrome runs in an isolated world
+`page/outline.js`, `page/snapshot.js` and `page/agent.js`, which Chrome runs in an isolated world
 of the extension's own, in every frame, so that the page's scripts cannot see
 it, call it or change what it reads, and it cannot change the page.
 
-- **Registered while recording.** With Actions or Outlines on, Start
+- **Registered while recording.** With Actions, Outlines, Page snapshots or Screenshots on, Start
   registers it for every frame of every page, cross-origin, `about:blank`
   and `srcdoc` frames included, but the netcapture server's, and injects it
   into the tabs it attaches, which loaded their pages before. Stop
@@ -775,6 +788,201 @@ the outline walk is still to be measured on a mid-range Windows machine,
 which has to be done before a release offers the Standard preset, as this
 version does, and has not been yet; the slowed run is an estimate.
 
+### Snapshots and screenshots
+
+With **Page snapshots** on, the extension records the page as it stood,
+after its scripts ran, as a **snapshot**: one `snapshot` event of a tab,
+whose documents, one a frame, are HTML that opens from disk and that
+nothing in it can run, with the stylesheets, fonts and images it uses named
+by the bodies the capture stored ([docs/events.md](events.md#snapshot)).
+With **Screenshots** on, it records what the tab showed too, as an image.
+Both are kept as blobs, so both need a server whose operator lists the
+[`blobs` feature](protocol.md#blobs); on a server without it, or with
+uploading off, the policy pins them off (`off: {"snapshots": "server"}`),
+and the popup says so before Start. With uploading off this differs from
+the design, whose Full site keeps everything in the browser then (design
+13.5): a snapshot is nothing but references to its blobs, this version
+keeps blobs in the browser only on their way to a server (a capture
+recorded with uploading off keeps its bodies inline in its entries), and
+**Save .har** carries no event's blobs, so a snapshot recorded locally
+could never be read back. Keeping them, and saving them with the HAR, is
+left for when the Full site preset is offered. `netcapture snapshot` writes a
+snapshot as a folder, `netcapture screenshot` a screenshot as its file
+([docs/cli.md](cli.md)), and the web UI's Snapshots tab lists a capture's
+snapshots, each to download as that folder, zipped, while the server serves
+blobs (`view=blob`), every blob checked against its digest: a page that
+cannot hash, one not served over HTTPS or from localhost, saves none.
+Nothing shows a snapshot's HTML: neither the extension nor the web UI
+renders it.
+
+- **When.** A tab's top-frame agent asks for one once its page has settled
+  after it loaded (once the tab is shown, and the page's fonts are ready or
+  a second has passed), after a route change, and after a click, a submit
+  or Enter when the page then shows something else: with Outlines on, an
+  outline 10 nodes or more apart from the one at the last snapshot, or a
+  dialog, a menu, a tab panel or a listbox it did not show; without, 20
+  elements added, a dialog or an alert, or the class, `hidden`, `open`,
+  `style`, `aria-hidden` or `aria-expanded` of an element holding 20 or
+  more changed, as a page that shows a modal by removing a class does. The
+  popup's **Snapshot now** takes one at once, of the tab it was opened
+  over, and **Stop recording** one of each tab recorded, waiting at most 3
+  seconds for them: one not done by then, or whose screenshot is not, is
+  recorded as skipped for the time (`timeout`), and nothing of it after. A
+  tab is snapshotted at most once every 2 seconds, but
+  for those two: one asked for sooner waits for its time, and one asked for
+  meanwhile takes its place, the one it replaced recorded as skipped for
+  the rate. A capture takes at most 600; a snapshot cut short by a budget,
+  or to fit one upload, or too large to store at all, doubles the time
+  before its document's next, and a document cut short
+  twice is snapshotted only at its load and by Snapshot now.
+- **Which frames.** The service worker surveys the tab's frames, each
+  agent saying where it is, its index in `window.frames` of each frame
+  above it from the top, and the size and visibility of its own frames, and
+  takes in at most 8: the top frame, then the frames on its site (its host
+  without `www.`, and every name under that, as the page sites match),
+  those a person clicked or typed in (a focus alone, which a script or an
+  autofocus can make, is not), and the others shown at least 200 by 100 CSS
+  pixels, a frame only when the frame it is in is taken. A frame with no agent of its
+  own, as some `about:blank` and sandboxed ones, is serialized by the frame
+  it is in when that can read it. The others, small frames of other sites
+  as advertisements are, stay placeholders with their URL.
+- **How.** Each chosen frame's agent serializes its own document
+  (`page/snapshot.js`), in one synchronous walk that changes nothing,
+  writing its frames as placeholders that name their index and a nonce the
+  worker drew for the snapshot, so that nothing the page wrote can be taken
+  for one. The worker asks each frame through `chrome.scripting`, which
+  reaches a frame's agent whether it is armed or not and runs nothing in
+  the page's world: no `postMessage` passes between frames, which a page
+  could see. It then waits for the requests under way to be filed, at most
+  3 seconds, stitches the documents from the deepest frame up, each
+  frame's placeholder becoming its document's digest, masks the values
+  typed into credential fields where their text, or an attribute that
+  holds words (a value, a title, an alt, a `data-*` attribute, a link's
+  URL), has one as a word of its own, never in the markup (tag and
+  attribute names, `type`, `for`, `class`, styles, resource paths), so
+  that a password such as "password" leaves `type="password"` as it is,
+  and hashes them. Canvases are
+  encoded to WebP after the walk, off it, at most 16 megapixels in all. A
+  tab that loads another page while its snapshot or screenshot is under
+  way, or whose top frame the survey finds on a page not recorded, records
+  neither.
+- **Resources.** With snapshots on, every stylesheet, font, image and media
+  body is a blob at any size, and the extension keeps a map of what it
+  stored, by URL, redirects included, also across a worker restart. Each
+  snapshot carries its resource map, from it: the body of each resource its
+  documents name, and of each the page loaded, by each URL it was asked for,
+  a redirect's included, as an @import or a font only a stylesheet names,
+  up to 1,000, through up to 5 redirects, with the URL a redirect led to,
+  which a stylesheet's own relative URLs resolve against, and how many it
+  names that the capture has no body for (`missing`), as a stylesheet
+  loaded before recording started, or one this browser could not write. A
+  linked stylesheet a script changed since the agent first saw it is
+  written from its rules, its own URLs resolved where a redirect served it
+  from, which the worker tells the agent from that map, as Chrome tells a
+  page nothing of a redirect. A
+  stylesheet larger than 16 KB is a part of its own, as a canvas is, at
+  most 1,000 a snapshot, so that its event always fits; one the agent
+  wrote before in the capture, unchanged, is named by its digest and
+  neither read nor sent again, once the snapshot that wrote it is stored.
+- **Screenshots** are taken after each snapshot of a tab's top frame, or
+  with Page snapshots off after each of its outlines, or with neither when
+  a snapshot would be, and once for Snapshot now and once for Stop, which
+  take their own whatever their outlines: the debugger's `Page.captureScreenshot`, as WebP at
+  quality 60, of the visual viewport, at most 1,280 pixels across at one
+  pixel per CSS pixel, which Chrome encodes. Only of the active tab of a
+  window that is not minimised, whose page is visible, at most one a tab
+  every 2 seconds, 600 a capture; one not taken is recorded with why
+  (`hidden`, `rate`, `timeout`, `cap`). **Screenshots are not masked.**
+- **Uploading.** A snapshot's documents and screenshots, which rarely
+  recur, are uploaded without asking `have`; its parts and the resources
+  are asked about, and uploaded once a project. The chunk that carries the
+  event goes once the server has them all. A server that stops taking
+  blobs is sent the event without its references, `_blobSkipped` in their
+  place, and a gap says so: nothing under an event's detail is put back
+  inline.
+
+#### What a snapshot costs
+
+A snapshot's walk runs on the page's main thread, in one synchronous call,
+so its time is what the page cannot use meanwhile. It is bounded by its
+budgets: 100,000 elements, 8 million characters (fewer when one upload to
+the server carries less, as on Vercel, where the worker then cuts a document
+still too large where one upload ends) and 250 ms, the clock read
+every 32 nodes passed, before each form field, and every 32 rules of a
+stylesheet read from its rules, past which it stops, closes what is open
+and says so: a stylesheet is cut among its rules, and a run's count ends
+where the walk did. A stylesheet written as a
+part of its own counts toward the characters, and one text, attribute,
+field's value or stylesheet longer than the characters left, as a large
+JSON response Chrome shows in one `<pre>`, is cut where they end, never
+read or escaped whole. Past a long run's first 100
+rows, items or options, the rest are counted as the walk passes them, not
+walked, and a stylesheet
+the capture's agent wrote before, unchanged, is not read again. Nothing
+reads the whole page ahead of the walk, which is what keeps its cost from
+growing with the page past the budget: what Never describe keeps out is
+tested on each element the walk reaches, and a tree's labels are found once,
+not through each field's own list, which walks the whole tree for each
+field whenever the DOM has changed. Canvases
+are encoded after the walk, asynchronously. The `snapshot-cost` browser
+test ([test/e2e/README.md](../test/e2e/README.md)) times `take()` in the
+agent's world, a first call of a capture and 20 after it, as is and with
+the page's main thread slowed four times, `finish()`, which encodes the
+canvases, and the snapshots the agent takes while recording, as it
+measures them itself. On an Apple A18 Pro with Chrome 156 on macOS, over
+three runs on 2026-10-30, the ranges of the three:
+
+| Page | Elements | Written | First call | Then: median, 95th percentile, largest | Slowed 4x: median, largest | While recording |
+|---|---|---|---|---|---|---|
+| A server-rendered admin table of 500 posts (`/admin/posts`) | 10,026 | 2,026 elements, 65 KB | 23 to 42 ms | 6.7 to 9.6 ms, 9 to 17 ms, 17 ms | 22 to 25 ms, 34 ms | 10 to 13 ms |
+| A client-rendered app of 2,000 cards with shadow DOM (`/app`) | 22,010 | 1,410 elements, 44 KB | 23 to 48 ms | 5.4 to 8.1 ms, 8 to 13 ms, 13 ms | 21 to 26 ms, 31 ms | 12 to 13 ms |
+| The same app with 20,000 cards | 220,010 | 1,410 elements, 44 KB | 36 to 98 ms | 17 to 24 ms, 26 to 33 ms, 33 ms | 72 to 95 ms, 104 ms | 25 to 36 ms |
+| A table of 3,000 rows that changes every animation frame (`/outline/storm`) | 21,017 | 717 elements, 14 KB | 15 to 21 ms | 2.2 to 2.6 ms, 4 to 5 ms, 5 ms | 7.6 to 11 ms, 19 ms | 2.7 to 3.3 ms |
+| The storm's rows as bare nested elements, which no long run collapses | 36,011 | 36,011 elements, 530 KB | 134 to 150 ms | 106 to 132 ms, 127 to 158 ms, 158 ms | 254 ms, 258 ms, cut at 250 ms | 107 to 155 ms |
+| The snapshot cases page, with its 7 frames, its linked, inline and adopted stylesheets, one of 34 KB, and canvases (`/snapshot/cases`) | 986 | 440 elements, 13 KB | 30 to 40 ms | 1.7 to 2.2 ms, 4 to 6 ms, 6 ms | 3 to 7 ms, 18 ms | 4 to 7 ms |
+
+A page with long runs is snapshotted in a few milliseconds whatever its
+size, but for the 20,000 cards, where passing the cards to count their run
+and the two queries below take most of the time. The first call of a
+capture costs 15 to 30 ms more on any page, as the serializer runs cold;
+it also reads every stylesheet from its rules, about 4 µs a rule, and makes
+Chrome bring its styles up to date, which the sheet cache spares the next
+ones. A page of nested elements with no structure is walked whole, about 3
+ms a thousand elements, and with the main thread slowed four times reaches
+the time budget and is cut short, as designed. Encoding the cases page's
+canvas took 2 to 6 ms, 3 to 33 ms slowed, after the walk. Slowed 36 times,
+which on this machine is about what four times is on a GitHub runner (an
+AMD EPYC 9V74), no page's median walk went past 275 ms, however large the
+page, each cut short where it reached the budget.
+
+What no look at the clock can stop is one call into Chrome, and three can
+take time with the size of the page, each once a walk. The query for a
+document's labels, as its first field is read, and the query for the
+password fields the walk did not reach, after it and only while the time
+lasts, take about 2.4 ms each on the 220,010 elements. On that page the
+first of them is the longest step between two looks at the clock, which
+the test prints: 3 to 5 ms as is, 13 to 19 ms slowed four times, 105 to
+200 ms slowed 36 times. And the first scroll position read makes Chrome
+bring style and layout up to date. On a page that has rendered since it
+last changed, that is nothing; right after a change to the style of the
+root of the 220,010 elements it is 100 to 160 ms, and 4 to 5 seconds
+slowed 36 times. The page owes that work to its next frame, and the walk
+counts it, so when it takes the whole budget the walk stops at its next
+look, having written little.
+
+The test fails if the median walk goes more than 60 ms past its 250 ms, or
+240 ms slowed, however many times (`SNAPSHOT_COST_SLOWDOWN`, four by
+default), if a clock that jumps runs out among the 20,000 cards and the
+walk does not stop there, if the 20,000 cards
+are written as more than twice the 2,000, if most walks of them or of the
+admin table are cut short, or if a snapshot the agent took while
+recording took more than its budget allows. It judges by the median and
+by most calls, never by one: a shared machine can pause any one call far
+past the budget, so the first call and the largest are notes. These are numbers of fast
+hardware, and the slowed run an estimate: the serializer is still to be
+measured on a mid-range Windows machine, which has to be done before a
+release offers the Full site preset (design risk 3), and has not been yet.
+
 ### Value links
 
 With Actions on, the service worker compares what a person committed with
@@ -1003,6 +1211,7 @@ A value with a lone surrogate, as a field cut inside an emoji by its
 `maxlength` or by the page's script holds, is looked for in each of these
 forms as it is and with U+FFFD in its place, as a form, `fetch`,
 `XMLHttpRequest`, `TextEncoder` and a URL send it (`%EF%BF%BD` in a URL).
+Outlines, titles and snapshots look for it both ways too.
 
 The page sends a value after its agent sent it, but the debugger can report
 the request, the frame or the navigation that carries it before the agent's
@@ -1084,10 +1293,11 @@ masked.
   try each, so that they do not queue up behind the waits. One that fails on
   every try loses only what it was for, and recording goes on: an entry
   whose blob could not be written is kept without that body (`_bodySkipped:
-  "write-failed"`); any other request, and a page or an event, is not kept.
-  The popup says how many of the capture's requests, bodies, pages and
-  events this browser could not keep, and what failed them, and the service
-  worker's console logs each.
+  "write-failed"`), which no snapshot then names; any other request, and a
+  page or an event, is not kept, a snapshot or a screenshot with its blobs,
+  which it means nothing without. The popup says how many of the capture's
+  requests, bodies, pages and events this browser could not keep, and what
+  failed them, and the service worker's console logs each.
 - **Chunked upload.** Entries are uploaded in gzip-compressed batches while
   recording (every 150 requests, 1.5 MB or 30 seconds, whichever comes first;
   with page activity going to the server, also every 200 events, or 10 seconds
@@ -1110,8 +1320,9 @@ masked.
   after the `413` as before, its bodies marked `"too-large"`. An outline, up
   to 262,144 bytes, larger than a chunk may be on its own is cut down the
   same way, before it is sent or after a `413`, its last nodes left out and
-  marked `truncated: "bytes"`; page details go beside an event only when
-  they fit.
+  marked `truncated: "bytes"`, and a snapshot whose resource map does not
+  fit gives up its last resources, each counted in `missing`; page details
+  go beside an event only when they fit.
 - **Timeouts.** A request the server does not answer is given up: the
   handshake and the project list after 10 seconds, an upload after 30 seconds
   plus the time its body takes to send at 256 kbit/s. Uploads given up on are
@@ -1307,6 +1518,43 @@ masked.
   recorded: each frame sees only half of it. A pointer drag in a page that
   moves the dragged element under the pointer ends on that element, and is
   not recorded either when that is where it began.
+- A snapshot shows the page as its rules were when it was taken, not as
+  every detail of it was: rules Chrome could not parse are not in its
+  stylesheet rules, so not in the snapshot; a change a script made in place
+  to a rule's style, rather than by adding or removing rules, is not seen,
+  nor any change to a linked stylesheet before the agent first saw it;
+  fonts a page loads with the FontFace API, `CSS.registerProperty`, the top
+  layer of a modal or a popover shown by script, `:state()`, `:hover` and
+  `:focus`, and where elements inside the page were scrolled to (they say
+  it, in `data-nc-scroll`, but do not open there) are lost; rows past a long
+  run's first 100 are left out. A stylesheet of another origin whose rules
+  the extension cannot read stays a link to its captured body. The
+  stylesheets, fonts and images a page loaded before a worker restart are
+  in its later snapshots' resource maps only by the URLs their documents
+  name: an @import or a font only a stylesheet names is missing, and a
+  stylesheet a redirect moved, once a script changed it, has its own URLs
+  resolved against the URL the page linked. A closed
+  shadow root is entered only on a custom element or an element a shadow
+  root can be attached to. A page in quirks mode is written without a
+  doctype, which would lay it out otherwise.
+- A snapshot of a tab open when recording started, whose stylesheets and
+  images loaded before the debugger attached, names resources the capture
+  has no body for (`missing`): **Reload open tabs at Start** loads them
+  again. How a tab's current page was reached is read from Chrome's
+  navigation history, which says how (typed, a link, a form, a reload) but
+  not with which method: only a page reached by typing, a bookmark, a
+  search or a link is reloaded, without the cache; any other, a page a form
+  submitted or one the person reloaded since among them, is loaded again at
+  its URL, never sent again, as DevTools' reload would send a POST again
+  with no prompt. Such a page is loaded with the cache, so a stylesheet or
+  an image served from Chrome's memory cache may still have no body.
+- A canvas the page drew from another origin's image cannot be read
+  (`data-nc-canvas="tainted"`), and is empty in the snapshot; one larger
+  than the 16 megapixels a snapshot encodes in all is left so
+  (`"skipped"`). A video or audio's media, which Chrome rarely hands over,
+  is usually missing.
+- Snapshots and screenshots stay out of **Save .har**: their events are in
+  `log._events`, naming blobs that only the server keeps.
 - Only Chromium-based browsers are supported, from version 125.
 
 ## Source layout
@@ -1320,16 +1568,18 @@ masked.
 | `links.js` | Value links: reads what each request and frame sends, compares it with what was committed, and makes `link` events. Pure, in memory only |
 | `page/describe.js` | The page agent's target descriptors, and which fields hold credentials, split boxes among them: a classic script in the agent's isolated world, which defines `globalThis.netcaptureDescribe` |
 | `page/outline.js` | Outlines: a frame's visible structure, its landmarks, headings, forms, controls with their values masked, dialogs, live regions and the first rows and items of its tables and lists, within budgets of elements, nodes, bytes and time. A classic script in the agent's isolated world, which defines `globalThis.netcaptureOutline` |
-| `page/agent.js` | The page agent: arming, the listeners, what is typed and when it is committed, live values, when to take an outline, and the port to the service worker. A classic script run after `mask.js`, `page/describe.js` and `page/outline.js` |
+| `page/snapshot.js` | Snapshots: a frame's document serialized as HTML no script can run in (`snapshot/1`), its resources in the reversible `../w/` layout, its sheets from the CSSOM and cached per capture, its shadow roots declarative, its fields masked, its frames placeholders by index, within budgets of elements, characters and time; and its canvases encoded after. A classic script in the agent's isolated world, which defines `globalThis.netcaptureSnapshot` |
+| `page/agent.js` | The page agent: arming, the listeners, what is typed and when it is committed, live values, when to take an outline and ask for a snapshot, the survey of its frames and its snapshot for the service worker, and the port to it. A classic script run after `mask.js`, `page/describe.js`, `page/outline.js` and `page/snapshot.js` |
+| `snapshots.js` | Snapshots and screenshots as the service worker records them: which frames a snapshot takes in, their documents stitched by index paths, the assets map and each snapshot's resource map, the screenshot asked of Chrome, and when each is taken, put off or skipped. Pure |
 | `mask.js` | Credential masking: the rules, the live-value rule, `maskUrl()` and the body masker. A classic script that defines `globalThis.netcaptureMask`: the worker imports it, through `capture.js`, the page agent loads it first, and the tests load it through `node:vm` |
 | `cdp.js` | `chrome.debugger` as promises; `sendCommandWithin()` gives up a command the page does not answer in time, as every command the page recorder sends |
 | `batch.js` | What goes into one chunk, measured as the server measures it |
 | `blobs.js` | Bodies stored once: which bodies become blobs, their digests, a blob op measured as the server measures it, references, and what to ask with `have` and what to upload. Pure |
-| `store.js` | IndexedDB queue of entries, pages, events and blobs awaiting upload, kept per capture |
+| `store.js` | IndexedDB queue of entries, pages, events and blobs awaiting upload, kept per capture, and the assets map of a capture that records snapshots |
 | `upload.js` | Protocol client: handshake, compression, upload, `have` and `blob` |
 | `config.js` | Settings, defaults and project list |
 | `policy.js` | What a capture records: the presets, the recording choice kept in Settings and its migration, and the policy pinned at Start. Pure, so the popup, Settings, the service worker and the CLI share it |
-| `record-controls.js` | The Record, Bodies, Cap, Actions and Outlines controls the popup and Settings share |
+| `record-controls.js` | The Record, Bodies, Cap, Actions, Outlines, Page snapshots, Screenshots and Reload open tabs at Start controls the popup and Settings share |
 | `baked.js` | Default server address. Empty in source; set in a server download |
 | `popup.*`, `options.*` | User interface |
 | `offscreen.*` | Keeps the service worker alive while recording, and while uploading after Stop; answers **Save .har** with the file `har-export.js` makes |

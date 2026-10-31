@@ -91,6 +91,21 @@ usually act as the recorded user until those sessions expire.
   to them, and the agent is not run on a Chrome that cannot do that: a page
   that took over its renderer cannot read the secret through the agent. See
   [The page agent](docs/extension.md#the-page-agent).
+- **Snapshots and screenshots.** With **Page snapshots** on, the agent also
+  serializes the pages recorded, and the frames inside them, as HTML with
+  every script, handler, `javascript:` URL, `<base>` and `<meta
+  http-equiv>` removed, links and forms moved out of `href` and `action`,
+  and a credential field's value as bullets with Mask credentials on, and
+  the service worker masks a value typed into a credential field where the
+  page's text, or an attribute that holds words, shows it as a word of its
+  own, never in the markup; it asks each frame for it through
+  `chrome.scripting`, never through the page. With **Screenshots** on, it keeps images of the active
+  tab, which are never masked. Both are stored as blobs on a server with
+  the blobs feature. Neither the extension nor the web UI renders a
+  snapshot's HTML: the web UI lists snapshots and saves each as a ZIP, and
+  `netcapture snapshot` writes one as a folder whose every document carries
+  a Content-Security-Policy that lets nothing load from the network or run.
+  See [Snapshots and screenshots](docs/extension.md#snapshots-and-screenshots).
 
 ## What credential masking does not cover
 
@@ -143,6 +158,10 @@ setting says:
   and a card number typed into it
   ([docs/events.md](docs/events.md#what-is-masked)); one a page gives none
   of these is not.
+- **Screenshots**, and in snapshots the page's text, its canvases (as a
+  signature drawn on one) and every field that is not recognised as a
+  credential, as for outlines. A snapshot is as sensitive as the page it
+  shows.
 - **Captures made with masking off**, and with versions before it (1.0.x).
 
 ## Recommendations

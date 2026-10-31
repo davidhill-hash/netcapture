@@ -37,6 +37,7 @@ import {
   presetRecord,
   recordFromLegacy,
   recordsPageActivity,
+  recordsShots,
   pagesLabel,
   recordSummary,
   resolvePolicy,
@@ -511,22 +512,18 @@ check("a server's features of other vendors are not the policy's business", () =
   assert.deepEqual(server, { policy: false, events: true, blobs: false, maxChunkBytes: 1 });
 });
 
-check('this version records actions and outlines, and no other page stream', () => assert.deepEqual(BUILT, ['actions', 'outlines']));
+check('this version records actions, outlines, snapshots and screenshots, and reloads the tabs open at Start, but records neither the console nor storage', () =>
+  assert.deepEqual(BUILT, ['actions', 'outlines', 'snapshots', 'screenshots', 'reloadAtStart']),
+);
 
 check('a page stream this version cannot record is pinned off, and says why', () => {
   const policy = resolvePolicy({ record: presetRecord('full'), settings: SETTINGS, server: 'unknown' });
   assert.equal(policy.actions, true);
   assert.equal(policy.outlines, true);
-  for (const stream of ['snapshots', 'screenshots', 'reloadAtStart']) assert.equal(policy[stream], false, stream);
+  for (const stream of ['snapshots', 'screenshots', 'reloadAtStart']) assert.equal(policy[stream], true, stream);
   assert.equal(policy.console, 'off');
   assert.equal(policy.storage, 'off');
-  assert.deepEqual(policy.off, {
-    snapshots: 'extension',
-    screenshots: 'extension',
-    console: 'extension',
-    storage: 'extension',
-    reloadAtStart: 'extension',
-  });
+  assert.deepEqual(policy.off, { console: 'extension', storage: 'extension' });
   assert.equal(policy.pages, 'all', 'actions are on, so the page sites are pinned');
   assert.equal(policy.preset, 'full');
   assert.equal(policy.bodies, 'all');
@@ -551,6 +548,21 @@ check('a built stream stays on, with the page sites; snapshots and screenshots g
   assert.equal('off' in withBlobs, false);
   // Not known until a later handshake: held, not turned off.
   assert.equal(resolvePolicy({ record: full, server: 'unknown', built }).snapshots, true);
+  // With uploads off there is no server to store them.
+  const local = resolvePolicy({ record: full, server: null, built });
+  assert.deepEqual([local.snapshots, local.screenshots, local.reloadAtStart, local.off], [false, false, true, { snapshots: 'server', screenshots: 'server' }]);
+});
+
+check('a capture stores blobs when it keeps every body with no limit, or records snapshots or screenshots, on a server with blobs or not known yet', () => {
+  const server = { features: ['policy', 'events', 'blobs'], maxChunkBytes: 20_000_000 };
+  const custom = (patch) => withSwitches(presetRecord('standard'), patch);
+  assert.equal(usesBlobs(resolvePolicy({ record: custom({ snapshots: true }), server })), true);
+  assert.equal(usesBlobs(resolvePolicy({ record: custom({ screenshots: true }), server: 'unknown' })), true);
+  assert.equal(usesBlobs(resolvePolicy({ record: custom({}), server })), false);
+  assert.equal(usesBlobs(resolvePolicy({ record: custom({ snapshots: true }), server: { features: ['events'] } })), false);
+  assert.equal(recordsShots(resolvePolicy({ record: custom({ snapshots: true }), server })), true);
+  assert.equal(recordsShots(resolvePolicy({ record: custom({ snapshots: true }), server: null })), false);
+  assert.equal(recordsShots(null), false);
 });
 
 check('a malformed record resolves as Network only', () => {
@@ -706,7 +718,7 @@ check('the policy line names what was pinned off, and why', () => {
   const full = resolvePolicy({ record: presetRecord('full'), settings: SETTINGS });
   assert.equal(
     policyLine({ policy: full }),
-    'Full site · pages all sites · bodies all ≤32MiB (no limit) · actions · outlines · snapshots off (extension) · screenshots off (extension) · console off (extension) · storage off (extension) · reloadAtStart off (extension) · credentials masked · cookies kept',
+    'Full site · pages all sites · bodies all ≤32MiB (no limit) · actions · outlines · snapshots off (server) · screenshots off (server) · console off (extension) · storage off (extension) · credentials masked · cookies kept',
   );
 });
 

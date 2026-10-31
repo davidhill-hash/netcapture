@@ -42,6 +42,7 @@
       .waiting button { padding: 3px 8px; font-size: 12px; }
       a { color: #0066cc; }
       .summary { color: #6e6e73; font-size: 12px; margin-top: 3px; }
+      .summary.warn { color: #8b5a00; }
       details { margin-top: 8px; }
       details > summary { cursor: pointer; color: #6e6e73; font-size: 12px; }
       details .field { margin-top: 6px; }
@@ -97,6 +98,21 @@
         <label class="inline"><input type="checkbox" id="outlines" /> Outlines</label>
         <div class="summary">What the page shows, as it settles after each load, click and route</div>
       </div>
+      <div class="field">
+        <label class="inline"><input type="checkbox" id="snapshots" /> Page snapshots</label>
+        <div class="summary">The page's HTML and styles, scripts removed, after each load, route and change</div>
+      </div>
+      <div class="field">
+        <label class="inline"><input type="checkbox" id="screenshots" /> Screenshots</label>
+        <div class="summary">What the active tab shows, with each snapshot</div>
+        <div class="summary warn hidden" id="screenshotNote">Screenshots are not masked.</div>
+      </div>
+      <div class="field">
+        <label class="inline"><input type="checkbox" id="reloadAtStart" /> Reload open tabs at Start</label>
+        <div class="summary">So that their first page is recorded whole</div>
+        <div class="summary warn hidden" id="reloadNote">Off: the first page of each tab open now is incomplete, without what it loaded before Start.</div>
+      </div>
+      <div class="summary warn hidden" id="blobsNote"></div>
     </details>
 
     <div class="pages hidden" id="pages">
@@ -148,6 +164,8 @@
       <dt>waiting</dt><dd id="pending">0</dd>
       <dt>transferred</dt><dd id="bytes">0</dd>
       <dt class="events hidden">events</dt><dd class="events hidden" id="events">0</dd>
+      <dt class="snapshots hidden">snapshots</dt><dd class="snapshots hidden" id="snapshotCount">0</dd>
+      <dt class="screenshots hidden">screenshots</dt><dd class="screenshots hidden" id="screenshotCount">0</dd>
       <dt class="blobs hidden">blobs waiting</dt><dd class="blobs hidden" id="blobs">0</dd>
       <dt class="local hidden">in this browser</dt><dd class="local hidden" id="local">0</dd>
     </dl>

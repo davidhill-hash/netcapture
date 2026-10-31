@@ -10,6 +10,9 @@ const recordControls = {
   cap: document.getElementById('cap'),
   actions: document.getElementById('actions'),
   outlines: document.getElementById('outlines'),
+  snapshots: document.getElementById('snapshots'),
+  screenshots: document.getElementById('screenshots'),
+  reloadAtStart: document.getElementById('reloadAtStart'),
   summary: document.getElementById('recordSummary'),
 };
 /** What the Record controls show: the saved record, with the changes not saved yet. */

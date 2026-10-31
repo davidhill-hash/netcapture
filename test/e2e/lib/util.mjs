@@ -81,6 +81,21 @@ export const short = (url) =>
     .replace(/^(https?|wss?):\/\/[^/]+/, '')
     .slice(0, 80);
 
+/**
+ * A snapshot document's markup without what names a URL, where a port, a
+ * digest or the run's token can hold any digits: its nc-snapshot meta and
+ * title, every attribute that holds a URL (href, src, srcset, action,
+ * formaction, and the snapshot's data-nc-href, -action, -formaction,
+ * -srcset, -frame-url and -from) and every url() in CSS, in a style
+ * attribute too. What is left is where the page's values and text are
+ * written: what a check that a credential is not there searches.
+ */
+export const withoutUrls = (html) =>
+  String(html ?? '').replace(
+    /<meta name="nc-snapshot"[^>]*>|<title>[^<]*<\/title>|\s(?:href|src|srcset|action|formaction|data-nc-(?:href|action|formaction|srcset|frame-url|from))="[^"]*"|url\((?:"[^"]*"|&quot;.*?&quot;)\)/gi,
+    '',
+  );
+
 /** A token unique to this run, for finding one request among many: `${prefix}-<base36>`. */
 let tokenSeq = 0;
 export const token = (prefix) => `${prefix}-${Date.now().toString(36)}${(++tokenSeq).toString(36)}`;

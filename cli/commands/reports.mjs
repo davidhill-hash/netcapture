@@ -42,7 +42,7 @@ function maxBodyOf(flag) {
 }
 
 /** The rules of --rules, or none. */
-function rulesOf(flag) {
+export function rulesOf(flag) {
   const file = flag('rules');
   if (file == null) return parseRules('');
   let text;

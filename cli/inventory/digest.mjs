@@ -53,8 +53,13 @@ import { ruleMatchesPath } from './rules.mjs';
 import { createScreenDigest } from './screens.mjs';
 import { screenSkeleton, shapeOf, skeletonOf, tailOf } from './templates.mjs';
 
-/** The version of what a digest holds: a cached digest of another is read again (3: source maps named in a blob's tail). */
-export const ALGORITHM = 3;
+/** The version of what a digest holds: a cached digest of another is read again (3: source maps named in a blob's tail; 4: the assets stored as blobs). */
+export const ALGORITHM = 4;
+/** The most assets one chunk's digest names. */
+const ASSETS_MAX = 2000;
+/** What a snapshot's page uses: Chrome's types, or the MIME type of one it gave none. */
+const ASSET_TYPES = new Set(['Stylesheet', 'Font', 'Image', 'Media']);
+const ASSET_MIME = /^(?:text\/css|font\/|image\/|audio\/|video\/)/i;
 /**
  * On a response's content that holds no text, the end of the text it
  * stands for, as a string: the reader (reader.mjs) puts the end of a
@@ -392,7 +397,26 @@ function multipartParts(text, mime) {
  * next while it is read.
  */
 export function createDigester({ rules, state = null, offset = 0, sources = createSources() }) {
-  const digest = { v: ALGORITHM, entries: 0, span: null, endpoints: dict(), channels: dict(), pages: dict(), screens: dict(), activity: null };
+  const digest = { v: ALGORITHM, entries: 0, span: null, endpoints: dict(), channels: dict(), pages: dict(), screens: dict(), activity: null, assets: dict() };
+  let assets = 0;
+  /**
+   * A stylesheet, font, image or media body stored as a blob, by its URL:
+   * { digest, bytes, mimeType }, for `netcapture snapshot` to find what a
+   * snapshot names in other captures of its project (docs/cli.md).
+   */
+  function noteAsset(raw) {
+    const content = raw?.response?.content;
+    const blob = content?._blob;
+    if (!isObject(blob) || typeof blob.digest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(blob.digest) || !Number.isSafeInteger(blob.bytes)) return;
+    if (!ASSET_TYPES.has(raw._resourceType) && !(!raw._resourceType && ASSET_MIME.test(String(content.mimeType ?? '')))) return;
+    const status = Number(raw.response.status);
+    if (status !== 200 && status !== 304) return;
+    const url = String(raw.request?.url ?? '').split('#')[0];
+    if (!/^https?:\/\//i.test(url) || url.length > 2048) return;
+    if (!own(digest.assets, url) && assets >= ASSETS_MAX) return;
+    if (!own(digest.assets, url)) assets += 1;
+    setOwn(digest.assets, url, { digest: blob.digest, bytes: blob.bytes, mimeType: String(content.mimeType ?? '').slice(0, 100) });
+  }
   // Where a tab's requests are filed: its routes, from events, and its pages' documents.
   const routes = new Map(Object.entries(state?.routes ?? {}).map(([tab, route]) => [tab, [route]]));
   const screens = createScreenDigest({ rules, state: state?.screens ?? null });
@@ -507,6 +531,7 @@ export function createDigester({ rules, state = null, offset = 0, sources = crea
   function addEntry(raw) {
     const n = offset + digest.entries;
     digest.entries += 1;
+    if (isObject(raw)) noteAsset(raw);
     const r = read(raw);
     if (!r) return;
     const { entry, start, end, kind } = r;

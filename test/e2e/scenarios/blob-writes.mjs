@@ -28,11 +28,13 @@
 // a batch committed while a later entry still refers to its blob, a blob
 // refused, an entry replaced, with garbage collected all the while. Every
 // write must land, every payload stay whole, and a discarded capture leave
-// no payload behind. A control first puts a Blob read back from IndexedDB
-// into its record again the same way, and reports how many of those writes
-// Chrome failed: the condition the queue is built to avoid. The scenario
-// checks that the backend is the one it asked for, since on the other the
-// queue's writes prove nothing.
+// no payload behind. Snapshots go through the same queue, stitched by
+// snapshots.js: a page's parts, a later snapshot that names one again, its
+// record changed while the first is committed. A control first puts a Blob
+// read back from IndexedDB into its record again the same way, and reports
+// how many of those writes Chrome failed: the condition the queue is built
+// to avoid. The scenario checks that the backend is the one it asked for,
+// since on the other the queue's writes prove nothing.
 //
 // Last, the popup's words for what a capture could not keep, from a state
 // that says so.
@@ -198,6 +200,70 @@ await h.scenario('blob-writes', async (t) => {
     JSON.stringify(queue.failed),
   );
   t.check('and what each round leaves is as the writes say: three entries queued, the uses counted, every payload whole, none left by the discard', queue.wrong.length === 0, JSON.stringify(queue.wrong.slice(0, 3)));
+
+  t.section('snapshots');
+  const shots = await page.evaluate(async (rounds) => {
+    const store = await import(chrome.runtime.getURL('store.js'));
+    const { stitch } = await import(chrome.runtime.getURL('snapshots.js'));
+    const { sha256 } = await import(chrome.runtime.getURL('blobs.js'));
+    const failed = {};
+    const wrong = [];
+    const attempt = async (what, fn) => {
+      try {
+        return await fn();
+      } catch (err) {
+        const why = `${what}: ${err?.name}: ${err?.message}`;
+        failed[why] = (failed[why] ?? 0) + 1;
+        return null;
+      }
+    };
+    let collecting = true;
+    const collector = (async () => {
+      while (collecting) {
+        globalThis.gc();
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+    })();
+    // A snapshot of a page with one sheet hoisted into a part, and the sheets
+    // its agent named by their digests, as `reused`.
+    const shoot = async (n, nonce, sheet, reused) => {
+      const part = `nc-part:${nonce}:0`;
+      const named = reused.map(({ digest }) => `<link rel="stylesheet" href="../b/${digest.slice(7)}.css">`).join('');
+      const html = `<!DOCTYPE html><p>${nonce}</p><link rel="stylesheet" href="../b/${part}.css">${named}`;
+      const stitched = await stitch([{ path: [], html, url: 'https://example.test/', parts: [{ part, mimeType: 'text/css', text: sheet }], reused }], { nonce, hash: sha256 });
+      const detail = { format: 'snapshot/1', viewport: {}, doc: stitched.doc, parts: stitched.parts, resources: [] };
+      return { event: { id: `blobwr.${n}`, kind: 'snapshot', t: Date.now(), tab: 1, top: true, reason: 'load', detail }, blobs: stitched.blobs, digests: stitched.digests[part] };
+    };
+    for (let round = 0; round < rounds; round++) {
+      const captureId = `blob-writes-snapshot-${round}`;
+      await store.putCapture(store.newCapture({ captureId, project: 'blog', settings: {}, uploadEnabled: true }));
+      const sheets = [`.a${round}{color:red}`.padEnd(3_000_000, ' '), `.b${round}{color:blue}`.padEnd(2_000_000, ' ')];
+      const first = await shoot(1, `FirstShot${round}`, sheets[0], []);
+      const second = await shoot(2, `SecondShot${round}`, sheets[1], [first.digests]);
+      await attempt('appendEvent first', () => store.appendEvent(captureId, first.event, first.blobs));
+      await attempt('appendEvent second', () => store.appendEvent(captureId, second.event, second.blobs));
+      const parts = [first.digests.digest, second.digests.digest];
+      // The server has what the first refers to, and its chunk is
+      // acknowledged while the second still names its part.
+      await attempt('markPresent', () => store.markPresent(captureId, [first.event.detail.doc._blob.digest, parts[0]]));
+      const batch = await store.pinBatch(captureId, { maxEntries: 0, maxBytes: 10_000_000, events: true });
+      const [firstKey, secondKey] = batch.eventKeys;
+      await attempt('commitBatch', () => store.commitBatch(captureId, { ...batch, events: batch.events.slice(0, 1), eventKeys: [firstKey] }));
+      // An event is put back as it is.
+      if (secondKey !== undefined) await attempt('replaceEvent', () => store.replaceEvent(captureId, secondKey, second.event));
+      const queued = (await store.readAll(captureId, ['events'])).events;
+      const rows = await store.blobRows(captureId, parts);
+      const texts = await Promise.all(parts.map((digest) => store.blobText(captureId, digest)));
+      const facts = { round, queued: queued.length, uses: rows.map((row) => row?.uses ?? null), states: rows.map((row) => row?.state ?? null), whole: texts.map((text, i) => text === sheets[i]) };
+      if (facts.queued !== 1 || facts.uses.join() !== '1,1' || facts.states.join() !== 'present,pending' || !facts.whole.every(Boolean)) wrong.push(facts);
+      await attempt('discardCapture', () => store.discardCapture(captureId));
+    }
+    collecting = false;
+    await collector;
+    return { failed, wrong };
+  }, ROUNDS);
+  t.check("with garbage collected all the while, a snapshot's writes land: its parts and document, a part a later snapshot names again, a batch committed, an event replaced", Object.keys(shots.failed).length === 0, JSON.stringify(shots.failed));
+  t.check("and a part two snapshots name is kept whole for the one still queued, its uses counted", shots.wrong.length === 0, JSON.stringify(shots.wrong.slice(0, 3)));
 
   t.section('not kept');
   // The worker reads the state at its start, so a new one finds this.

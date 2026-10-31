@@ -747,6 +747,192 @@ const payloadsAstray = (idb) => {
   });
 }
 
+// --- snapshots: events with blobs, and the assets map ---------------------------
+/** A snapshot event whose detail refers to these blobs, as its document and a part. */
+const snapshotEvent = (n, ...digests) => ({
+  id: `boot01.${n}`,
+  kind: 'snapshot',
+  t: 1_789_000_000_000 + n,
+  detail: { doc: { mimeType: 'text/html', _blob: { digest: DIGEST(digests[0]), bytes: 1 } }, parts: digests.slice(1).map((d) => ({ mimeType: 'text/css', _blob: { digest: DIGEST(d), bytes: 1 } })) },
+});
+{
+  const { idb, store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 's1', project: 'blog', settings: {}, uploadEnabled: true }));
+  await store.appendEvent('s1', snapshotEvent(1, 4, 5), [blob(4), blob(5)]);
+  await store.appendEvent('s1', snapshotEvent(2, 6, 5), [blob(6), blob(5)]);
+  const asset = { url: 'https://blog.example.com/a.css', item: { digest: DIGEST(5), bytes: 9, mimeType: 'text/css', status: 200 } };
+  await store.appendEntry('s1', referring(1, 5), [blob(5)], asset);
+  const rows = await store.blobRows('s1', [DIGEST(4), DIGEST(5), DIGEST(6)]);
+  const assets = await store.assetRows('s1');
+  check("a snapshot's blobs are stored with its event, in its transaction, and counted as an entry's are", () => {
+    assert.deepEqual(rows.map((r) => [r.uses, r.state]), [[1, 'pending'], [3, 'pending'], [1, 'pending']]);
+    const committed = idb.commits.findIndex((ops) => ops.some(([name]) => name === 'events'));
+    assert.ok(idb.commits[committed].some(([name]) => name === 'blobs'));
+  });
+  check('an asset is kept with its entry, under its capture and URL', () => assert.deepEqual(assets, [{ captureId: 's1', url: asset.url, ...asset.item }]));
+  // The first snapshot goes; then the second, its event cut to refer to its document only.
+  const batch = await store.pinBatch('s1', { maxEntries: 0, maxBytes: 1_000_000, events: true });
+  const first = { ...batch, events: batch.events.slice(0, 1), eventKeys: batch.eventKeys.slice(0, 1) };
+  await store.markPresent('s1', [DIGEST(4), DIGEST(5)]);
+  await store.commitBatch('s1', first);
+  await store.replaceEvent('s1', batch.eventKeys[1], snapshotEvent(2, 6));
+  const after = await store.blobRows('s1', [DIGEST(4), DIGEST(5), DIGEST(6)]);
+  const held = await Promise.all([4, 5, 6].map((n) => store.blobPayload('s1', DIGEST(n))));
+  check("a committed event's blobs are used once less, and an event replaced by one that refers to fewer lets go of the rest", () => {
+    assert.deepEqual(after.map((r, i) => [r.uses, r.state, held[i]?.blob instanceof Blob]), [[0, 'present', false], [1, 'present', true], [1, 'pending', true]]);
+  });
+  const kept = await store.pinBatch('s1', { maxEntries: 0, maxBytes: 1_000_000, events: true });
+  await store.commitBatch('s1', kept, { keepEvents: true });
+  const stillUsed = await store.blobRows('s1', [DIGEST(6)]);
+  check('events a server did not keep keep their blobs, for Save .har', () => assert.equal(stillUsed[0].uses, 1));
+  await store.discardCapture('s1');
+  const left = await store.assetRows('s1');
+  check('discarding a capture deletes its assets too', () => assert.deepEqual(left, []));
+}
+{
+  // A snapshot's blobs are written as an entry's are: each payload once,
+  // when it is first kept, and a later snapshot that names a part again
+  // changes its record alone (see the entries' case above).
+  const { idb, store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 's3', project: 'blog', settings: {}, uploadEnabled: true }));
+  const from = idb.commits.length;
+  await store.appendEvent('s3', snapshotEvent(1, 4, 5), [blob(4), blob(5)]);
+  await store.appendEvent('s3', snapshotEvent(2, 6, 5), [blob(6)]);
+  await store.markPresent('s3', [DIGEST(4), DIGEST(5)]);
+  const batch = await store.pinBatch('s3', { maxEntries: 0, maxBytes: 1_000_000, events: true });
+  await store.commitBatch('s3', { ...batch, events: batch.events.slice(0, 1), eventKeys: batch.eventKeys.slice(0, 1) });
+  await store.replaceEvent('s3', batch.eventKeys[1], snapshotEvent(2, 6, 5));
+  const holdsBlob = (value) => value instanceof Blob || (value !== null && typeof value === 'object' && Object.values(value).some(holdsBlob));
+  const writes = idb.commits.slice(from).flatMap((ops) => ops.filter(([, op, , value]) => op === 'put' && holdsBlob(value)));
+  const rows = await store.blobRows('s3', [DIGEST(5), DIGEST(6)]);
+  const text = await store.blobText('s3', DIGEST(5));
+  check("a snapshot's payloads go to the payloads store once each, and the changes of their records write no Blob", () => {
+    assert.deepEqual(writes.map(([name, , key]) => `${name} ${key[1]}`).sort(), [`payloads ${DIGEST(4)}`, `payloads ${DIGEST(5)}`, `payloads ${DIGEST(6)}`]);
+    assert.deepEqual(rows.map((r) => [r.uses, holdsBlob(r)]), [[1, false], [1, false]]);
+    assert.equal(text, blob(5).payload);
+  });
+}
+{
+  // A snapshot whose blobs cannot be written, on any try: nothing of it is
+  // left, no event that would name them, no record and no payload, and a
+  // blob another event holds keeps its uses.
+  const { idb, store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 's4', project: 'blog', settings: {}, uploadEnabled: true }));
+  await store.appendEvent('s4', snapshotEvent(1, 4), [blob(4)]);
+  const bytes = await store.localBlobBytes();
+  for (let i = 0; i < store.WRITE_ATTEMPTS; i++) idb.abort((ops) => ops.some(([name]) => name === 'events'));
+  const failure = await store.appendEvent('s4', snapshotEvent(2, 4, 5), [blob(4), blob(5)]).then(() => null, (err) => err);
+  const queued = await store.readAll('s4', ['events']);
+  const [shared, lost] = await store.blobRows('s4', [DIGEST(4), DIGEST(5)]);
+  const payload = await store.blobPayload('s4', DIGEST(5));
+  const bytesAfter = await store.localBlobBytes();
+  check('a snapshot lost with its blobs leaves no event claiming it, and no record or payload of what it alone used', () => {
+    assert.equal(failure?.name, 'DataError');
+    assert.deepEqual(queued.events.map((e) => e.id), ['boot01.1']);
+    assert.deepEqual([shared.uses, lost, payload, bytesAfter], [1, undefined, null, bytes]);
+  });
+  // And an asset is kept with its entry or not at all.
+  const asset = { url: 'https://blog.example.com/lost.css', item: { digest: DIGEST(5), bytes: 9, mimeType: 'text/css', status: 200 } };
+  for (let i = 0; i < store.WRITE_ATTEMPTS; i++) idb.abort((ops) => ops.some(([name]) => name === 'assets'));
+  await store.appendEntry('s4', referring(1, 5), [blob(5)], asset).catch(() => {});
+  const assets = await store.assetRows('s4');
+  check('an entry not kept leaves no asset naming its body', () => assert.deepEqual(assets, []));
+}
+{
+  // Blobs of events are bounded in a batch as an entry's are.
+  const { store } = await fresh();
+  await store.putCapture(store.newCapture({ captureId: 's2', project: 'blog', settings: {}, uploadEnabled: true }));
+  const big = (n) => ({ digest: DIGEST(n), bytes: 600, encoding: 'text', payload: 'x'.repeat(600) });
+  await store.appendEvent('s2', snapshotEvent(1, 7), [big(7)]);
+  await store.appendEvent('s2', snapshotEvent(2, 8), [big(8)]);
+  await store.appendEvent('s2', snapshotEvent(3, 7), [big(7)]);
+  const batch = await store.pinBatch('s2', { maxEntries: 10, maxBytes: 1_000_000, events: true, maxBlobBytes: 1000 });
+  check("a batch's events refer to at most its blob budget of blobs the server may lack, and the first goes whatever its blobs", () =>
+    assert.deepEqual(batch.events.map((e) => e.id), ['boot01.1']));
+}
+{
+  // What the version before this one left: version 4, with no assets store.
+  const record = { ...(await fresh()).store.newCapture({ captureId: '20261029-090000-v4', project: 'blog', settings: {}, uploadEnabled: true }) };
+  const { store } = await fresh({
+    version: 4,
+    stores: {
+      entries: { autoIncrement: true, rows: [[1, { captureId: record.captureId, entry: entry(1) }]], indexes: { captureId: 'captureId' } },
+      pages: { autoIncrement: true, rows: [], indexes: { captureId: 'captureId' } },
+      events: { autoIncrement: true, rows: [], indexes: { captureId: 'captureId' } },
+      blobs: { rows: [], indexes: { captureId: 'captureId' } },
+      meta: { rows: [] },
+      captures: { keyPath: 'captureId', rows: [[record.captureId, record]] },
+    },
+  });
+  await store.appendEntry(record.captureId, entry(2), [], { url: 'https://blog.example.com/i.png', item: { redirect: 'https://cdn.example.com/i.png' } });
+  const counted = await store.counts(record.captureId);
+  const assets = await store.assetRows(record.captureId);
+  check('version 4 is upgraded in place: its queue is kept, and an assets store is added', () => {
+    assert.deepEqual(counted, { entries: 2, pages: 0, events: 0 });
+    assert.deepEqual(assets.map((a) => a.redirect), ['https://cdn.example.com/i.png']);
+  });
+}
+{
+  // Version 4 with its payloads store: the payload it holds stays where it
+  // is, untouched, and goes on being read.
+  const captureId = '20261029-100000-v4';
+  const key = [captureId, DIGEST(3)];
+  const record = { ...(await fresh()).store.newCapture({ captureId, project: 'blog', settings: {}, uploadEnabled: true }) };
+  const { store } = await fresh({
+    version: 4,
+    stores: {
+      entries: { autoIncrement: true, rows: [[1, { captureId, entry: referring(1, 3) }]], indexes: { captureId: 'captureId' } },
+      pages: { autoIncrement: true, rows: [], indexes: { captureId: 'captureId' } },
+      events: { autoIncrement: true, rows: [], indexes: { captureId: 'captureId' } },
+      blobs: { rows: [[key, { captureId, digest: DIGEST(3), bytes: 4, encoding: 'text', size: 4, uses: 1, state: 'pending', have: true }]], indexes: { captureId: 'captureId' } },
+      payloads: { rows: [[key, { captureId, digest: DIGEST(3), blob: new Blob(['held']) }]], indexes: { captureId: 'captureId' } },
+      meta: { rows: [] },
+      captures: { keyPath: 'captureId', rows: [[captureId, record]] },
+    },
+  });
+  const text = await store.blobText(captureId, DIGEST(3));
+  const bytes = await store.localBlobBytes();
+  check('version 4 with a payloads store keeps it, its payloads and their sizes', () => assert.deepEqual([text, bytes], ['held', 4]));
+}
+{
+  // Version 4 from a build that kept a blob's payload in its record, with
+  // no payloads store: the store is added, and the payload is let go of,
+  // not moved, a Blob read back never being put again. The record then
+  // holds none, as one whose payload went: nothing is claimed of its size,
+  // and the next body that refers to it gives it back.
+  const captureId = '20261029-110000-v4';
+  const key = [captureId, DIGEST(3)];
+  const record = { ...(await fresh()).store.newCapture({ captureId, project: 'blog', settings: {}, uploadEnabled: true }) };
+  const { idb, store } = await fresh({
+    version: 4,
+    stores: {
+      entries: { autoIncrement: true, rows: [[1, { captureId, entry: referring(1, 3) }]], indexes: { captureId: 'captureId' } },
+      pages: { autoIncrement: true, rows: [], indexes: { captureId: 'captureId' } },
+      events: { autoIncrement: true, rows: [], indexes: { captureId: 'captureId' } },
+      blobs: { rows: [[key, { captureId, digest: DIGEST(3), bytes: 4, encoding: 'text', size: 4, uses: 1, state: 'pending', have: true, blob: new Blob(['held']) }]], indexes: { captureId: 'captureId' } },
+      meta: { rows: [] },
+      captures: { keyPath: 'captureId', rows: [[captureId, record]] },
+    },
+  });
+  const [row] = await store.blobRows(captureId, [DIGEST(3)]);
+  const payload = await store.blobText(captureId, DIGEST(3));
+  const bytes = await store.localBlobBytes();
+  const from = idb.commits.length;
+  await store.appendEntry(captureId, referring(2, 3), [blob(3)]);
+  await store.markPresent(captureId, [DIGEST(3)]);
+  const holdsBlob = (value) => value instanceof Blob || (value !== null && typeof value === 'object' && Object.values(value).some(holdsBlob));
+  const writes = idb.commits.slice(from).flatMap((ops) => ops.filter(([, op, , value]) => op === 'put' && holdsBlob(value)));
+  const [after] = await store.blobRows(captureId, [DIGEST(3)]);
+  const given = await store.blobText(captureId, DIGEST(3));
+  check('version 4 without a payloads store gets it, and its records let go of the payloads they held', () => {
+    assert.deepEqual([holdsBlob(row), row.size, row.uses, row.state, payload, bytes], [false, 0, 1, 'pending', null, 0]);
+  });
+  check('and nothing that changes such a record puts a Blob back: a body that refers to it gives the payload back, once', () => {
+    assert.deepEqual(writes.map(([name]) => name), ['payloads']);
+    assert.deepEqual([after.uses, after.state, after.size, given], [2, 'present', Buffer.byteLength(blob(3).payload), blob(3).payload]);
+  });
+}
+
 // --- what 1.0.0 and 1.0.1 left ------------------------------------------------
 /** A version 1 database: one capture's entries and pages, unlabelled, and its state. */
 const version1 = ({ state, seq, entries = [], pages = [] }) => ({

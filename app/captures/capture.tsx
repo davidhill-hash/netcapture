@@ -2,7 +2,8 @@
 
 // One capture: a header card with what it was recorded with (the policy
 // line, as `netcapture index` prints it), then its Timeline and its
-// Requests. The Timeline is the CLI's (cli/timeline.mjs), and needs a
+// Requests, and for a capture that recorded snapshots its Snapshots, each
+// to download as a folder, never shown (snapshots.tsx). The Timeline is the CLI's (cli/timeline.mjs), and needs a
 // server with the events views; without them, the Requests are all there
 // is, as before. A capture opens on its Timeline when it recorded page
 // activity, on its Requests otherwise (timeline-view.ts, openingTab()).
@@ -22,6 +23,8 @@ import { policyLine } from '../../cli/lib/policy.mjs';
 import { buildTimeline, type Timeline, type TimelineRequest } from '../../cli/timeline.mjs';
 import { ApiError, aborted, apiJson } from './api';
 import { EntryPanel } from './entry';
+import { hasSnapshots, servesBlobs } from './snapshot-view';
+import { SnapshotsTab } from './snapshots';
 import { TimelineTab } from './timeline';
 import { lastEvent, mergeEvents, openingTab, requestMatches, requestRows, type CaptureTab } from './timeline-view';
 import {
@@ -77,13 +80,13 @@ function eventsFailure(err: unknown): { error: string } {
   return { error: err instanceof Error ? err.message : 'failed' };
 }
 
-/** Whether this server lists the events views, by its handshake, which needs no secret. A server that cannot say has none. */
-async function hasEventViews(signal?: AbortSignal): Promise<boolean> {
+/** The views this server lists, by its handshake, which needs no secret. A server that cannot say lists none. */
+async function serverViews(signal?: AbortSignal): Promise<unknown[]> {
   const res = await fetch('/api/ingest', { signal });
-  if (!res.ok) return false;
+  if (!res.ok) return [];
   const caps: unknown = await res.json().catch(() => null);
   const views = caps && typeof caps === 'object' ? (caps as { views?: unknown }).views : undefined;
-  return Array.isArray(views) && views.includes('events');
+  return Array.isArray(views) ? views : [];
 }
 
 export function Capture({
@@ -104,6 +107,7 @@ export function Capture({
 }) {
   const [read, setRead] = useState<Read | null>(null);
   const [events, setEvents] = useState<boolean | null>(null);
+  const [blobs, setBlobs] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   // The tab the capture opens on, decided once, by its first read: a
@@ -127,16 +131,18 @@ export function Capture({
     const controller = new AbortController();
     const mine = ++run.current;
     (async () => {
-      const views = await hasEventViews(controller.signal).catch((err: unknown) => {
+      const listed = await serverViews(controller.signal).catch((err: unknown) => {
         if (aborted(err)) throw err;
-        return false;
+        return [] as unknown[];
       });
+      const views = listed.includes('events');
       const [index, rows] = await Promise.all([
         apiJson<IndexResponse>(secret, `${base}&view=index`, { signal: controller.signal }),
         views ? apiJson<EventsResponse>(secret, `${base}&view=events`, { signal: controller.signal }).catch(eventsFailure) : Promise.resolve(null),
       ]);
       if (mine !== run.current) return;
       setEvents(views);
+      setBlobs(servesBlobs(listed));
       setRead(
         rows && 'error' in rows
           ? { index, events: null, eventCount: 0, eventsError: rows.error }
@@ -181,7 +187,11 @@ export function Capture({
   if (!read || !timeline) return error ? <ErrorLine text={error} /> : <p style={NOTE}>Loading…</p>;
 
   const meta = read.index.capture;
-  const shown: CaptureTab = events ? (tab ?? opening) : 'requests';
+  // Snapshots, for a capture that recorded them, on a server with the events views.
+  const snapshots = Boolean(events) && hasSnapshots(meta, read.events);
+  const tabs: CaptureTab[] = ['timeline', 'requests', ...(snapshots ? (['snapshots'] as const) : [])];
+  const asked = events ? (tab ?? opening) : 'requests';
+  const shown: CaptureTab = tabs.includes(asked) ? asked : 'requests';
   return (
     <div>
       <div
@@ -213,7 +223,7 @@ export function Capture({
 
       {events ? (
         <div role="tablist" aria-label="Capture views" style={{ display: 'flex', gap: 6, margin: '0 0 12px' }}>
-          {(['timeline', 'requests'] as const).map((name) => (
+          {tabs.map((name) => (
             <button
               key={name}
               type="button"
@@ -228,7 +238,7 @@ export function Capture({
                 background: shown === name ? '#8882' : 'transparent',
               }}
             >
-              {name === 'timeline' ? 'Timeline' : 'Requests'}
+              {name === 'timeline' ? 'Timeline' : name === 'snapshots' ? 'Snapshots' : 'Requests'}
             </button>
           ))}
         </div>
@@ -244,6 +254,8 @@ export function Capture({
             {refreshing ? 'Refreshing…' : 'Try again'}
           </button>
         </div>
+      ) : shown === 'snapshots' ? (
+        <SnapshotsTab secret={secret} base={base} id={id} rows={read.events ?? []} blobs={blobs} onRefused={onRefused} />
       ) : shown === 'timeline' ? (
         <TimelineTab
           secret={secret}

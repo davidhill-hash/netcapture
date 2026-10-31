@@ -29,6 +29,7 @@ const tabs = [
 ];
 const attached = []; // tab ids, in attach order
 let focusedWindow = 1; // the window chrome.tabs.query's currentWindow means in the worker
+const windowStates = new Map(); // windowId -> its state, 'normal' unless set
 
 // The debugger as chrome/browser/extensions/api/debugger/debugger_api.cc runs
 // it: a session belongs to the extension, not to the worker, so it survives a
@@ -63,7 +64,15 @@ const injections = [];
  * which holds no frame never described.
  */
 const frameQueries = [];
+/** Every executeScript of a function, with the function's name and its whole target. */
+const scriptCalls = [];
 const frameAnswers = { reports: (tabId) => [{ frameId: 0, result: { path: [], ignored: [] } }] };
+/** What the debugger answers a screenshot's commands with, and a tab's navigation history. */
+const screenshots = {
+  metrics: { cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 1280, clientHeight: 800 }, visualViewport: { clientWidth: 2560, clientHeight: 1600 } },
+  answer: () => ({ data: Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ').toString('base64') }),
+  history: { currentIndex: 0, entries: [{ id: 1, url: 'https://example.com/', transitionType: 'typed' }] },
+};
 /** What each worker asked chrome.storage.local.setAccessLevel(); `refuse` makes it fail. */
 const accessLevels = [];
 /** Messages the worker sent to tabs' content scripts: { tabId, msg }. */
@@ -146,6 +155,7 @@ globalThis.chrome = {
     clear: async (name) => scheduled.delete(name),
     onAlarm: event('alarm'),
   },
+  windows: { get: async (id) => ({ id, state: windowStates.get(id) ?? 'normal' }) },
   tabs: {
     // A tab without a windowId is in window 1, the last focused one unless a
     // test says otherwise.
@@ -207,6 +217,10 @@ globalThis.chrome = {
         const info = sessions.get(`${tabId}:${target.sessionId}`);
         return info ? reply(done, { targetInfo: structuredClone(info) }) : reply(done, undefined, `No session with given id: ${target.sessionId}`);
       }
+      // What a screenshot asks for (see screenshots), as a tab of 1280 x 800 CSS pixels at two device pixels each answers it.
+      if (method === 'Page.getLayoutMetrics') return reply(done, screenshots.metrics);
+      if (method === 'Page.captureScreenshot') return screenshots.answer ? reply(done, screenshots.answer(params)) : void waiting.add({ tabId, done });
+      if (method === 'Page.getNavigationHistory') return reply(done, structuredClone(screenshots.history));
       if (method !== 'Network.getResponseBody') return reply(done, {});
       // The page takes a moment to send a body, and a page busy in a script
       // may not send it at all.
@@ -253,7 +267,8 @@ globalThis.chrome = {
     executeScript: async (injection) => {
       if (typeof injection.func === 'function') {
         frameQueries.push({ tabId: injection.target.tabId, allFrames: injection.target.allFrames, args: structuredClone(injection.args) });
-        return frameAnswers.reports(injection.target.tabId);
+        scriptCalls.push({ func: injection.func.name, allFrames: injection.target.allFrames, target: structuredClone(injection.target), args: structuredClone(injection.args) });
+        return frameAnswers.reports(injection.target.tabId, injection);
       }
       injections.push(structuredClone(injection));
       return [];
@@ -376,14 +391,18 @@ const server = {
   refuseBlob: null,
 };
 const sha256 = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-/** The distinct digests a chunk's entries refer to, as the server counts them. */
-const chunkRefs = (entries) =>
-  new Set(
-    (entries ?? [])
-      .flatMap((e) => [e?.response?.content, e?.request?.postData])
-      .filter((h) => h && typeof h === 'object' && !('text' in h) && typeof h._blob?.digest === 'string')
-      .map((h) => h._blob.digest),
-  ).size;
+/** The distinct digests a chunk's entries, and anything under its events' detail, refer to, as the server counts them. */
+const chunkRefs = (entries, events = []) => {
+  const isRef = (h) => h && typeof h === 'object' && !Array.isArray(h) && !('text' in h) && typeof h._blob?.digest === 'string';
+  const found = (entries ?? []).flatMap((e) => [e?.response?.content, e?.request?.postData]).filter(isRef).map((h) => h._blob.digest);
+  const walk = (value) => {
+    if (!value || typeof value !== 'object') return;
+    if (isRef(value)) found.push(value._blob.digest);
+    for (const child of Object.values(value)) walk(child);
+  };
+  for (const event of events ?? []) walk(event?.detail);
+  return new Set(found).size;
+};
 /** A have or blob op, as a server with the blobs feature answers it; null to answer it as any other op. */
 function blobAnswer(body) {
   if (body.op !== 'have' && body.op !== 'blob') return null;
@@ -467,7 +486,7 @@ globalThis.fetch = async (_url, init = {}) => {
   }
   const counted = body.op === 'chunk' && server.features?.includes('events') && server.countEvents;
   const stored = Array.isArray(body.events) ? body.events.length : 0;
-  const refs = body.op === 'chunk' && server.features?.includes('blobs') && server.countRefs ? { refs: chunkRefs(body.entries) } : {};
+  const refs = body.op === 'chunk' && server.features?.includes('blobs') && server.countRefs ? { refs: chunkRefs(body.entries, body.events) } : {};
   return Response.json({ ok: true, ...(counted ? { events: typeof server.countEvents === 'function' ? server.countEvents(stored) : stored } : {}), ...refs });
 };
 const chunks = (captureId) => server.posts.filter((p) => p.op === 'chunk' && p.captureId === captureId);
@@ -3783,7 +3802,7 @@ const agentPortFrom = async (sender) => {
   await until(() => port.sent.length > 0 || port.disconnected, 'the answer to the port hello');
   return port;
 };
-const AGENT_FILES = ['mask.js', 'page/describe.js', 'page/outline.js', 'page/agent.js'];
+const AGENT_FILES = ['mask.js', 'page/describe.js', 'page/outline.js', 'page/snapshot.js', 'page/agent.js'];
 const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20, 60, 24] };
 
 {
@@ -3850,7 +3869,7 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   const offSite = await helloFrom(contentScript({ tabId: 9, url: 'https://shop.example.org/', tabUrl: 'https://shop.example.org/' }));
   const prerendering = await helloFrom(contentScript(), { prerendering: true });
   check('an agent arms in a tab the capture records, on the sites, in its top frame and in frames of other sites, with what never to describe', () => {
-    assert.deepEqual(top, { arm: true, boot: top.boot, policy: { actions: true, outlines: false, maskCredentials: true }, ignore: ['.account', '#billing'] });
+    assert.deepEqual(top, { arm: true, boot: top.boot, policy: { actions: true, outlines: false, snapshots: false, maskCredentials: true }, ignore: ['.account', '#billing'] });
     assert.match(top.boot, /^[0-9a-z]{6}$/);
     assert.equal(frame.arm, true);
     assert.equal(blank.arm, true);
@@ -3912,7 +3931,7 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   const click = await eventSeen(captureId, (e) => e.kind === 'click', 'the click');
   const refusedPort = await agentPortFrom(contentScript({ tabId: 77 }));
   check('a port says hello again and is armed; what it sends is recorded as events', () => {
-    assert.deepEqual(port.sent[0], { t: 'arm', arm: true, boot: top.boot, policy: { actions: true, outlines: false, maskCredentials: true }, ignore: ['.account', '#billing'] });
+    assert.deepEqual(port.sent[0], { t: 'arm', arm: true, boot: top.boot, policy: { actions: true, outlines: false, snapshots: false, maskCredentials: true }, ignore: ['.account', '#billing'] });
     assert.deepEqual(
       [click.tab, click.top, click.url, click.t, click.button, click.count, click.role, click.name, click.detail?.target],
       [7, true, 'https://example.com/', t, 0, 1, 'button', 'Save', SAVE_BUTTON],
@@ -4475,7 +4494,7 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   await stopAndDrain();
   const events = sentEvents(captureId);
   check('with Outlines on, agents are armed to take them, as the policy pins them', () => {
-    assert.deepEqual(top.policy, { actions: true, outlines: true, maskCredentials: true });
+    assert.deepEqual(top.policy, { actions: true, outlines: true, snapshots: false, maskCredentials: true });
     assert.deepEqual([capture.policy.preset, capture.policy.outlines, 'off' in capture.policy], ['standard', true, false]);
   });
   check("an outline a port sends is recorded, naming the action it followed", () => {
@@ -4523,7 +4542,7 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
   check('Outlines alone arm agents that record no action, and register them for every frame', () => {
     assert.deepEqual([script?.js, script?.allFrames, script?.matchOriginAsFallback], [AGENT_FILES, true, true]);
     assert.ok(registered.size === 0 && injections.length > injected);
-    assert.deepEqual(top.policy, { actions: false, outlines: true, maskCredentials: true });
+    assert.deepEqual(top.policy, { actions: false, outlines: true, snapshots: false, maskCredentials: true });
     assert.equal(capture.policy.actions, false);
   });
   check('a capture of Outlines alone records the session and its outlines, no navigation, action or mark, and counts them at its finish', () => {
@@ -6134,6 +6153,322 @@ const adding = (name, method) => name === 'entries' && method === 'add';
   delete tabs[0].title;
   delete tabs[1].title;
   tabs[0].url = 'https://example.com/';
+}
+
+// --- snapshots and screenshots ---------------------------------------------
+{
+  // Custom with Actions, Snapshots and Screenshots, text bodies: on a server
+  // with blobs, the page's stylesheet is a blob at any size, a snapshot
+  // surveys the tab's frames and has each serialize itself, its documents
+  // and the screenshot after it are uploaded without a `have`, the
+  // stylesheet with one, and the events name them all.
+  const SHOTS = { ...ACTIONS, snapshots: true, screenshots: true, reloadAtStart: true };
+  const wasActive = tabs.map((tab) => tab.active);
+  tabs.forEach((tab) => (tab.active = tab.id === 7));
+  storage.record = SHOTS;
+  server.features = ['policy', 'events', 'blobs'];
+  const history = screenshots.history;
+  screenshots.history = { currentIndex: 1, entries: [{ id: 1, url: 'https://example.com/' }, { id: 2, url: 'https://example.com/', transitionType: 'form_submit' }] };
+  const commandsBefore = commands.length;
+  const css = '.page { color: teal; }';
+  /** What each frame answers: the top frame's agent, and a card frame of another site in it, 320 x 160. */
+  frameAnswers.reports = (tabId, injection) => {
+    if (injection.func.name === 'surveyFrame') {
+      return [
+        { frameId: 0, documentId: 'DOC0', result: { path: [], url: 'https://example.com/', top: true, touched: false, visible: true, children: [{ i: 0, url: 'https://pay.example.org/card', w: 320, h: 160, shown: true, readable: false }] } },
+        { frameId: 4, documentId: 'DOC4', result: { path: [0], url: 'https://pay.example.org/card', top: false, touched: false, visible: true, children: [] } },
+      ];
+    }
+    if (injection.func.name === 'serializeFrame') {
+      const [request] = injection.args;
+      if (injection.target.documentIds?.[0] === 'DOC4') return [{ frameId: 4, documentId: 'DOC4', result: { results: [{ path: [0], html: '<p>card ••••••••</p>', url: 'https://pay.example.org/card', nodes: 2, urls: [], parts: [], reused: [] }] } }];
+      return [
+        {
+          frameId: 0,
+          documentId: 'DOC0',
+          result: {
+            results: [
+              {
+                path: [],
+                html: `<!DOCTYPE html><html><head></head><body><link rel="stylesheet" href="../w/https/example.com/site.css"><iframe src="nc-frame:${request.nonce}:0"></iframe></body></html>`,
+                url: 'https://example.com/',
+                title: 'Example',
+                nodes: 6,
+                ms: 3.2,
+                viewport: { w: 1280, h: 800, dpr: 2, x: 0, y: 0 },
+                urls: ['https://example.com/site.css', 'https://example.com/gone.png'],
+                parts: [],
+                reused: [],
+              },
+            ],
+          },
+        },
+      ];
+    }
+    return [{ frameId: 0, result: { path: [], ignored: [] } }];
+  };
+  const capture = await send({ type: 'start', label: 'snapshots', project: 'blog' });
+  const { captureId } = capture;
+  await until(() => commands.slice(commandsBefore).some((c) => c.method === 'Page.navigate'), 'the tab open at Start loaded again');
+  const reloads = commands.slice(commandsBefore).filter((c) => ['Page.reload', 'Page.navigate'].includes(c.method));
+  const top = await helloFrom(contentScript());
+  const port = await agentPortFrom(contentScript());
+  // The page's stylesheet, small, as Chrome reports it.
+  bodies['css-1'] = css;
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', { requestId: 'css-1', loaderId: 'L1', wallTime: 1_762_000_000, timestamp: 2000, type: 'Stylesheet', request: { url: 'https://example.com/site.css', method: 'GET', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: 'css-1', type: 'Stylesheet', response: { status: 200, mimeType: 'text/css', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'css-1', timestamp: 2000.1, encodedDataLength: css.length });
+  let asset;
+  for (const deadline = Date.now() + 5000; !(asset = (await store.assetRows(captureId))[0]); ) {
+    if (Date.now() > deadline) throw new Error('the stylesheet was not kept in the assets map');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  port.post({ t: 'snap', item: { at: Date.now(), url: 'https://example.com/', reason: 'action', visible: true } });
+  const snapshot = await eventSeen(captureId, (e) => e.kind === 'snapshot' && !e.skipped, 'the snapshot');
+  const shot = await eventSeen(captureId, (e) => e.kind === 'screenshot', 'the screenshot');
+  const surveys = scriptCalls.filter((q) => q.func === 'surveyFrame');
+  const serialized = scriptCalls.filter((q) => q.func === 'serializeFrame');
+  const from = server.posts.length;
+  await send({ type: 'flush' });
+  const sent = server.posts.slice(from).filter((p) => p.captureId === captureId);
+  // Snapshot now, and Stop.
+  const manual = await send({ type: 'snapshot', text: 'here', windowId: 1 });
+  await eventSeen(captureId, (e) => e.kind === 'snapshot' && e.reason === 'manual', 'the snapshot of Snapshot now');
+  const state = await send({ type: 'status' });
+  await stopAndDrain();
+  const events = sentEvents(captureId);
+  const kept = server.blobs.get('blog');
+  check('the policy pins snapshots and screenshots on a server with blobs, and agents ask for snapshots', () => {
+    assert.deepEqual([capture.policy.snapshots, capture.policy.screenshots, capture.policy.reloadAtStart, 'off' in capture.policy], [true, true, true, false]);
+    assert.deepEqual(top.policy, { actions: true, outlines: false, snapshots: true, maskCredentials: true });
+  });
+  check('a tab open at Start whose page a form submitted is loaded again at its URL, never submitted again', () =>
+    assert.deepEqual(reloads.map((c) => [c.target.tabId, c.method, c.params]).filter(([tabId]) => tabId === 7), [[7, 'Page.navigate', { url: 'https://example.com/' }]]));
+  check("with snapshots, the page's stylesheet is a blob at any size, which the assets map names", () => {
+    assert.deepEqual([asset.url, asset.digest, asset.mimeType], ['https://example.com/site.css', sha256(Buffer.from(css)), 'text/css']);
+  });
+  check("a snapshot surveys every frame of the tab, has the top frame and the card frame serialize themselves by their documents, and records one event of both", () => {
+    assert.ok(surveys.length >= 1 && surveys.every((q) => q.allFrames === true));
+    assert.deepEqual(serialized.slice(0, 2).map((q) => q.target.documentIds), [['DOC0'], ['DOC4']]);
+    assert.equal(serialized[0].args[0].cacheKey, captureId);
+    assert.deepEqual([snapshot.reason, snapshot.tab, snapshot.top, snapshot.title, snapshot.nodes, snapshot.missing], ['action', 7, true, 'Example', 8, 1]);
+    assert.deepEqual(snapshot.detail.frames.map((f) => [f.path, f.url]), [[[0], 'https://pay.example.org/card']]);
+    assert.deepEqual(snapshot.detail.resources, [{ url: 'https://example.com/site.css', mimeType: 'text/css', _blob: { digest: asset.digest, bytes: css.length } }]);
+  });
+  check('a screenshot follows it, of the visual viewport as WebP at one pixel per CSS pixel, its image a blob', () => {
+    const asked = commands.find((c) => c.method === 'Page.captureScreenshot');
+    assert.deepEqual(asked.params, { format: 'webp', quality: 60, clip: { x: 0, y: 0, width: 1280, height: 800, scale: 0.5 } });
+    assert.deepEqual([shot.w, shot.h, shot.detail.image.mimeType, shot.detail.image.encoding], [1280, 800, 'image/webp', 'base64']);
+  });
+  check("before the chunk, `have` asks about the stylesheet only, and the documents and the screenshot are uploaded without asking; the chunk's references are counted", () => {
+    const ops = sent.map((p) => p.op);
+    const have = sent.find((p) => p.op === 'have');
+    assert.deepEqual(have?.digests, [asset.digest]);
+    const uploaded = sent.filter((p) => p.op === 'blob').map((p) => p.digest);
+    assert.ok([snapshot.detail.doc._blob.digest, snapshot.detail.frames[0].doc._blob.digest, shot.detail.image._blob.digest, asset.digest].every((d) => uploaded.includes(d)), JSON.stringify(uploaded));
+    assert.ok(ops.indexOf('chunk') > ops.lastIndexOf('blob'), ops.join(','));
+    assert.ok(kept.has(snapshot.detail.doc._blob.digest));
+  });
+  check('Snapshot now takes a snapshot naming its mark, and Stop one of each tab it records; the popup counts them', () => {
+    assert.equal(manual.error, undefined);
+    const mark = events.find((e) => e.kind === 'mark' && e.text === 'here');
+    assert.equal(events.find((e) => e.kind === 'snapshot' && e.reason === 'manual')?.of, mark.id);
+    assert.ok(events.some((e) => e.kind === 'snapshot' && e.reason === 'stop'), JSON.stringify(events.map((e) => [e.kind, e.reason])));
+    assert.ok(state.snapshots >= 2 && state.screenshots >= 1, JSON.stringify([state.snapshots, state.screenshots]));
+  });
+  screenshots.history = history;
+  tabs.forEach((tab, i) => (tab.active = wasActive[i]));
+  frameAnswers.reports = (tabId) => [{ frameId: 0, result: { path: [], ignored: [] } }];
+  storage.record = null;
+  server.features = null;
+}
+{
+  // Reload open tabs at Start, by what the tab's current entry says of how
+  // it was reached: only one reached by a GET is reloaded, as DevTools'
+  // Page.reload sends again what the entry was loaded with, a POST
+  // included, with no prompt; an entry a person reloaded says `reload`,
+  // whatever it was first, and any other is loaded again at its URL.
+  const history = screenshots.history;
+  storage.record = { ...ACTIONS, actions: false, reloadAtStart: true };
+  server.features = ['policy', 'events'];
+  const asked = {};
+  for (const transitionType of ['reload', 'form_submit', 'other', 'typed', 'link']) {
+    screenshots.history = { currentIndex: 0, entries: [{ id: 1, url: 'https://example.com/', transitionType }] };
+    const before = commands.length;
+    await send({ type: 'start', label: `reload-${transitionType}`, project: 'blog' });
+    await until(() => commands.slice(before).some((c) => c.target.tabId === 7 && ['Page.reload', 'Page.navigate'].includes(c.method)), `the tab open at Start loaded again (${transitionType})`);
+    asked[transitionType] = commands
+      .slice(before)
+      .filter((c) => c.target.tabId === 7 && ['Page.reload', 'Page.navigate'].includes(c.method))
+      .map((c) => [c.method, c.params]);
+    await stopAndDrain();
+  }
+  check('a tab open at Start is reloaded only when its entry was reached by a GET; one a person reloaded, or a form submitted, or any other, is loaded again at its URL', () => {
+    const navigate = [['Page.navigate', { url: 'https://example.com/' }]];
+    const reload = [['Page.reload', { ignoreCache: true }]];
+    assert.deepEqual(asked, { reload: navigate, form_submit: navigate, other: navigate, typed: reload, link: reload });
+  });
+  screenshots.history = history;
+  storage.record = null;
+  server.features = null;
+}
+{
+  // Page snapshots alone, without Actions or Outlines: the agent is armed
+  // to ask for snapshots, and records no action.
+  storage.record = { ...ACTIONS, actions: false, snapshots: true };
+  server.features = ['policy', 'events', 'blobs'];
+  frameAnswers.reports = (tabId, injection) => {
+    if (injection.func.name === 'surveyFrame') return [{ frameId: 0, documentId: 'DOCA', result: { path: [], url: 'https://example.com/', top: true, visible: true, children: [] } }];
+    if (injection.func.name === 'serializeFrame') return [{ frameId: 0, documentId: 'DOCA', result: { results: [{ path: [], html: '<!DOCTYPE html><p>alone</p>', url: 'https://example.com/', nodes: 2, urls: [], parts: [], reused: [] }] } }];
+    return [{ frameId: 0, result: { path: [], ignored: [] } }];
+  };
+  const capture = await send({ type: 'start', label: 'snapshots-alone', project: 'blog' });
+  const top = await helloFrom(contentScript());
+  const port = await agentPortFrom(contentScript());
+  port.post({ t: 'acts', items: [{ kind: 'click', at: Date.now(), button: 0, count: 1, a: 'ab12cd:1', target: SAVE_BUTTON }] });
+  port.post({ t: 'snap', item: { at: Date.now(), url: 'https://example.com/', reason: 'load', visible: true } });
+  const snapshot = await eventSeen(capture.captureId, (e) => e.kind === 'snapshot' && !e.skipped, 'the snapshot of snapshots alone');
+  await stopAndDrain();
+  const kinds = sentEvents(capture.captureId).map((e) => e.kind);
+  check('Page snapshots alone arm agents that ask for snapshots and record no action, and snapshot the page', () => {
+    assert.deepEqual(top.policy, { actions: false, outlines: false, snapshots: true, maskCredentials: true });
+    assert.equal(snapshot.reason, 'load');
+    assert.ok(!kinds.includes('click') && kinds.includes('session') && kinds.includes('snapshot'), kinds.join(','));
+  });
+  frameAnswers.reports = (tabId) => [{ frameId: 0, result: { path: [], ignored: [] } }];
+  storage.record = null;
+  server.features = null;
+}
+{
+  // What cannot be written, on any try of its write. A stylesheet whose
+  // blob is not kept is left out of its entry, and the assets map does not
+  // name it, so that no snapshot does. A snapshot whose blobs are not kept
+  // has no version without them: it is lost whole, counted, and its agents
+  // are not told of its parts, which they then send again.
+  const { referencesOf } = await import('../blobs.js');
+  storage.record = { ...ACTIONS, actions: false, snapshots: true };
+  server.features = ['policy', 'events', 'blobs'];
+  const css = '.lost { color: teal; }';
+  let walks = 0;
+  frameAnswers.reports = (tabId, injection) => {
+    if (injection.func.name === 'surveyFrame') return [{ frameId: 0, documentId: 'DOCW', result: { path: [], url: 'https://example.com/', top: true, visible: true, children: [] } }];
+    if (injection.func.name === 'serializeFrame') {
+      const [{ nonce }] = injection.args;
+      walks += 1;
+      const part = `nc-part:${nonce}:0`;
+      return [{ frameId: 0, documentId: 'DOCW', result: { results: [{ path: [], html: `<!DOCTYPE html><p>walk ${walks}</p><link rel="stylesheet" href="../b/${part}.css">`, url: 'https://example.com/', nodes: 2, urls: ['https://example.com/site.css'], parts: [{ part, mimeType: 'text/css', text: `.walk-${walks} { color: red; }` }], reused: [] }] } }];
+    }
+    return [{ frameId: 0, result: { path: [], ignored: [] } }];
+  };
+  const holdsBlob = (value) => value instanceof Blob || (value !== null && typeof value === 'object' && Object.values(value).some(holdsBlob));
+  const settled = async (cond, what) => {
+    for (const deadline = Date.now() + 5000; !(await cond()); await new Promise((resolve) => setTimeout(resolve, 5))) {
+      if (Date.now() > deadline) throw new Error(`${what} did not happen within 5 s`);
+    }
+  };
+  const { captureId } = await send({ type: 'start', label: 'snapshots-not-kept', project: 'blog' });
+  await helloFrom(contentScript());
+  const port = await agentPortFrom(contentScript());
+  for (let i = 0; i < store.WRITE_ATTEMPTS; i++) idb.abort((ops) => ops.some(([name]) => name === 'assets') && ops.some(([, op, , value]) => op === 'put' && holdsBlob(value)));
+  bodies['css-lost'] = css;
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', { requestId: 'css-lost', loaderId: 'L1', wallTime: 1_762_000_000, timestamp: 2000, type: 'Stylesheet', request: { url: 'https://example.com/site.css', method: 'GET', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: 'css-lost', type: 'Stylesheet', response: { status: 200, mimeType: 'text/css', headers: {} } });
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'css-lost', timestamp: 2000.1, encodedDataLength: css.length });
+  await settled(async () => (await send({ type: 'status' })).notKept?.bodies === 1, 'the stylesheet counted as a body not kept');
+  const assetsAfter = await store.assetRows(captureId);
+  const doneBefore = scriptCalls.filter((q) => q.func === 'snapDoneIn').length;
+  port.post({ t: 'snap', item: { at: Date.now(), url: 'https://example.com/', reason: 'load', visible: true } });
+  const stored = await eventSeen(captureId, (e) => e.kind === 'snapshot' && e.reason === 'load', 'the snapshot that names no stylesheet');
+  await until(() => scriptCalls.filter((q) => q.func === 'snapDoneIn').length > doneBefore, 'its agent told of its parts');
+  const doneStored = scriptCalls.filter((q) => q.func === 'snapDoneIn').length;
+  // Snapshot now's: its blobs and its event fail together.
+  for (let i = 0; i < store.WRITE_ATTEMPTS; i++) idb.abort((ops) => ops.some(([name]) => name === 'events') && ops.some(([, op, , value]) => op === 'put' && holdsBlob(value)));
+  await send({ type: 'snapshot', text: 'lost', windowId: 1 });
+  await settled(async () => (await send({ type: 'status' })).notKept?.events === 1, 'the snapshot counted as an event not kept');
+  const eventsAfter = (await store.readAll(captureId, ['events'])).events;
+  const blobsAfter = (await store.blobRows(captureId, [sha256(Buffer.from(`.walk-${walks} { color: red; }`))]))[0];
+  const status = await send({ type: 'status' });
+  const doneLost = scriptCalls.filter((q) => q.func === 'snapDoneIn').length;
+  await stopAndDrain();
+  const sent = sentEvents(captureId).filter((e) => e.kind === 'snapshot');
+  const held = server.blobs.get('blog');
+  const [entryKept] = chunks(captureId).flatMap((c) => c.entries ?? []);
+  check("a stylesheet whose blob cannot be written is left out of its entry, and the assets map does not name it", () => {
+    assert.equal(entryKept.response.content._bodySkipped, 'write-failed');
+    assert.deepEqual(assetsAfter, []);
+    assert.deepEqual([stored.missing, stored.detail.resources], [1, []]);
+  });
+  check('a snapshot whose blobs cannot be written is counted as an event not kept, and leaves no event and no blob', () => {
+    assert.deepEqual([status.notKept.entries, status.notKept.bodies, status.notKept.pages, status.notKept.events], [0, 1, 0, 1]);
+    assert.ok(!eventsAfter.some((e) => e.reason === 'manual'), JSON.stringify(eventsAfter.map((e) => [e.kind, e.reason])));
+    assert.equal(blobsAfter, undefined);
+  });
+  check('its agents are not told of its parts, as they are of a snapshot stored', () => assert.equal(doneLost, doneStored));
+  check('and the snapshots stored after it have every blob they name', () => {
+    assert.ok(sent.some((e) => e.reason === 'stop') && !sent.some((e) => e.reason === 'manual'), JSON.stringify(sent.map((e) => e.reason)));
+    for (const event of sent) for (const digest of referencesOf([], [event])) assert.ok(held.has(digest), digest);
+  });
+  frameAnswers.reports = (tabId) => [{ frameId: 0, result: { path: [], ignored: [] } }];
+  storage.record = null;
+  server.features = null;
+}
+{
+  // Outlines and Screenshots without snapshots: a screenshot follows each
+  // top-frame outline, and Snapshot now and Stop take one each, not one for
+  // their outline and another of their own.
+  storage.record = { ...ACTIONS, outlines: true, screenshots: true };
+  server.features = ['policy', 'events', 'blobs'];
+  const wasActive = tabs.map((tab) => tab.active);
+  tabs.forEach((tab) => (tab.active = tab.id === 7));
+  const capture = await send({ type: 'start', label: 'outline-shots', project: 'blog' });
+  const { captureId } = capture;
+  const port = await agentPortFrom(contentScript());
+  const viewport = { w: 800, h: 600, dpr: 1, x: 0, y: 0 };
+  port.post({ t: 'outline', item: { at: Date.now(), url: 'https://example.com/', reason: 'load', title: 'Example', viewport, total: 3, nodes: [{ d: 0, role: 'main' }] } });
+  await eventSeen(captureId, (e) => e.kind === 'screenshot' && e.reason === 'load', 'the screenshot of the load outline');
+  // Snapshot now: the agent answers the worker's ask with its outline.
+  const asked = tabMessages.length;
+  await send({ type: 'snapshot', text: 'here', windowId: 1 });
+  await until(() => tabMessages.slice(asked).some((m) => m.msg.t === 'outline'), 'Snapshot now asked the agents for their outlines');
+  port.post({ t: 'outline', item: { at: Date.now(), url: 'https://example.com/', reason: 'manual', title: 'Example', viewport, total: 4, nodes: [{ d: 0, role: 'main' }, { d: 1, role: 'button', name: 'Save' }] } });
+  await eventSeen(captureId, (e) => e.kind === 'outline' && e.reason === 'manual', 'the outline of Snapshot now');
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  // Stop: the agent's last outline, then the worker's own Stop screenshot.
+  const answer = port.postMessage;
+  port.postMessage = (msg) => {
+    answer(msg);
+    if (msg?.t !== 'final') return;
+    port.post({ t: 'outline', item: { at: Date.now(), url: 'https://example.com/', reason: 'stop', title: 'Example', viewport, total: 5, nodes: [{ d: 0, role: 'main' }, { d: 1, role: 'heading', name: 'Done' }] } });
+    port.post({ t: 'flushed' });
+  };
+  await stopAndDrain();
+  const shots = sentEvents(captureId).filter((e) => e.kind === 'screenshot');
+  check('with Outlines and Screenshots and no snapshots, Snapshot now and Stop take one screenshot each, and an outline its own', () => {
+    const count = (reason) => shots.filter((e) => e.reason === reason && !e.skipped).length;
+    assert.deepEqual([count('load'), count('manual'), count('stop')], [1, 1, 1], JSON.stringify(shots.map((e) => [e.reason, e.skipped ?? null])));
+  });
+  tabs.forEach((tab, i) => (tab.active = wasActive[i]));
+  storage.record = null;
+  server.features = null;
+}
+{
+  // The same on a server without blobs: snapshots and screenshots are
+  // pinned off, and nothing is surveyed.
+  storage.record = { ...ACTIONS, snapshots: true, screenshots: true };
+  server.features = ['policy', 'events'];
+  const queries = scriptCalls.length;
+  const capture = await send({ type: 'start', label: 'no-blobs', project: 'blog' });
+  const port = await agentPortFrom(contentScript());
+  port.post({ t: 'snap', item: { at: Date.now(), url: 'https://example.com/', reason: 'load', visible: true } });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await stopAndDrain();
+  check('without blobs on the server, snapshots and screenshots are pinned off, and a request for one takes nothing', () => {
+    assert.deepEqual([capture.policy.snapshots, capture.policy.screenshots, capture.policy.off], [false, false, { snapshots: 'server', screenshots: 'server' }]);
+    assert.deepEqual(scriptCalls.slice(queries).filter((q) => q.func === 'surveyFrame'), []);
+    assert.ok(!sentEvents(capture.captureId).some((e) => e.kind === 'snapshot' || e.kind === 'screenshot'));
+  });
+  storage.record = null;
+  server.features = null;
 }
 
 // --- the one-time notice that credentials are masked ------------------------

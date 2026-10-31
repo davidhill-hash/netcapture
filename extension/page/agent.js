@@ -72,6 +72,18 @@
 // alone, without Actions, it records no action: only the load, route,
 // manual and stop outlines, and the live values of credential fields,
 // which mask them.
+//
+// With Snapshots on, a top frame also asks the worker for a snapshot once
+// its page has settled after a load (once it is shown, and its fonts are
+// ready or a second has passed), a route change, or an action that changed
+// what it shows: with Outlines on, an outline that differs from the one at
+// the last snapshot by 10 nodes or more, or shows a dialog, a menu, a tab
+// panel or a listbox it did not; without, 20 elements added, a dialog or an
+// alert, or a class, hidden, open, style, aria-hidden or aria-expanded
+// change to an element holding 20 or more. The worker then surveys the
+// tab's frames (snapInfo()) and has each chosen frame serialize itself
+// (snapshot(), page/snapshot.js), through chrome.scripting, which reaches a
+// frame whether its agent is armed or not, and never through the page.
 
 (function (root) {
   'use strict';
@@ -101,6 +113,7 @@
   const describe = root.netcaptureDescribe;
   const mask = root.netcaptureMask;
   const outliner = root.netcaptureOutline ?? null;
+  const snapshotter = root.netcaptureSnapshot ?? null;
   if (!describe) return;
 
   const PORT_NAME = 'netcapture-page';
@@ -147,6 +160,17 @@
   const OUTLINE_IDLE_MS = 1000;
   /** How long after a commit a change elsewhere in the document is the page's answer to it. */
   const INPUT_MS = 1500;
+  /** What makes an action's settle a change worth a snapshot: nodes of an outline that differ, elements added, or a toggle of an element holding as many. */
+  const SNAP_NODES = 10;
+  const SNAP_ELEMENTS = 20;
+  /** Attributes that show or hide what an element holds. */
+  const TOGGLES = new Set(['class', 'hidden', 'open', 'style', 'aria-hidden', 'aria-expanded']);
+  /** Roles of what an outline showing it for the first time makes a snapshot worth taking. */
+  const SURFACES = new Set(['dialog', 'alertdialog', 'menu', 'tabpanel', 'listbox']);
+  /** How long a load's snapshot waits for the page's fonts. */
+  const FONTS_MS = 1000;
+  /** The most frames snapInfo() looks through the document for, and elements it looks at. */
+  const FRAMES_SCAN = 100_000;
   /** This agent's own name for the fields it reports, so that two documents of a frame never share one. */
   const INSTANCE = Math.random().toString(36).slice(2, 8).padEnd(6, '0');
   const NAMED_KEYS = new Set(['Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End']);
@@ -231,6 +255,14 @@
   let loadOnArm = false;
   /** The outline a pending subframe's first action asks for, taken once it is armed. */
   let deferredOutline = null;
+  /**
+   * Snapshots: the outline at the last one asked for, to tell an action's
+   * change by; a request held for the port; and whether a person acted in
+   * this frame, which a snapshot takes a frame in for.
+   */
+  let snapNodes = null;
+  let heldSnap = null;
+  let touched = false;
   const stats = {};
 
   function alive() {
@@ -319,8 +351,10 @@
     if (state === 'dormant' || state === 'pending') listen();
     state = 'armed';
     if (!config.actions) forgetActions();
-    // A top frame's outline once its document has loaded, and taken in.
-    if (config.outlines && isTop && !loadOutlined) {
+    // The rules of each linked sheet, before a script can change them (page/snapshot.js).
+    if (config.snapshots) noteSheets();
+    // A top frame's outline and snapshot once its document has loaded, and taken in.
+    if ((config.outlines || config.snapshots) && isTop && !loadOutlined) {
       loadOutlined = true;
       if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', () => outlineAfter('load'), { once: true });
       else outlineAfter('load');
@@ -357,6 +391,8 @@
       // What it records: actions, outlines, or both.
       actions: answer.policy?.actions !== false,
       outlines: answer.policy?.outlines === true && outliner !== null,
+      // Asked for by the top frame alone: a snapshot takes the frames in.
+      snapshots: answer.policy?.snapshots === true && snapshotter !== null && isTop,
       ignore: describe.ignoreSelectors(answer.ignore),
       // The worker found this frame inside an element never described, in a frame above it.
       frameIgnored: answer.frameIgnored === true,
@@ -396,6 +432,8 @@
     loadOutlined = false;
     lastOutline = -Infinity;
     outlineGap = OUTLINE_MS;
+    snapNodes = null;
+    heldSnap = null;
     portReady = false;
     if (port) {
       const gone = port;
@@ -451,10 +489,14 @@
   }
 
   // A subframe says hello on its first trusted interaction, and records it.
+  // A focus is one too, but not that a person acted in the frame: a script's
+  // focus() and an autofocus are trusted events as well, as a chat widget's
+  // input is focused with no one touching it. A pointer or a key is.
   const TRIGGERS = ['pointerdown', 'keydown', 'focusin'];
   function onTrigger(event) {
     if (!alive()) return dispose();
     if (!event.isTrusted || state !== 'dormant') return;
+    if (event.type !== 'focusin') touched = true;
     removeTriggers();
     state = 'pending';
     listen();
@@ -523,6 +565,8 @@
   }
 
   function onPointerDown(event) {
+    // Trusted: measured() lets no other through.
+    touched = true;
     if (event.isPrimary === false) return;
     const point = [event.clientX, event.clientY];
     const el = describe.targetOf(event, { point });
@@ -622,6 +666,7 @@
   }
 
   function onKeyDown(event) {
+    touched = true;
     if (event.isComposing || event.repeat || MODIFIER_KEYS.has(event.key)) return;
     if (event.getModifierState?.('AltGraph')) return;
     const named = NAMED_KEYS.has(event.key) || /^F(?:[1-9]|1[0-2])$/.test(event.key);
@@ -1699,6 +1744,7 @@
         // what this one records.
         const was = config;
         configure(msg);
+        if (config.snapshots) noteSheets();
         if (was && (was.actions !== config.actions || was.outlines !== config.outlines)) {
           unlisten();
           listen();
@@ -1709,6 +1755,7 @@
         flushLive();
         flushBuffer();
         if (heldOutline) sendOutline(heldOutline);
+        if (heldSnap) sendSnap(heldSnap);
         if (loadOnArm) {
           loadOnArm = false;
           outlineAfter('load');
@@ -1769,10 +1816,10 @@
   // idle, OUTLINE_IDLE_MS at most; one wanted meanwhile takes its place. Snapshot
   // now does not wait for a settle, and Stop waits for nothing.
 
-  /** An outline after `reason`, of the action named `of`, once the page has settled. */
+  /** An outline, and a snapshot, after `reason`, of the action named `of`, once the page has settled. */
   function outlineAfter(reason, of = undefined) {
     if (state === 'pending' && reason === 'action') deferredOutline = { reason, of };
-    if (state !== 'armed' || !config?.outlines || inIgnoredFrame()) return;
+    if (state !== 'armed' || !(config?.outlines || config?.snapshots) || inIgnoredFrame()) return;
     // What the page changes after an action is its answer to the action, not
     // to a commit before it, as the commit an action makes first.
     if (reason === 'action') stopAnswer();
@@ -1789,10 +1836,11 @@
       settling.of = of;
       return;
     }
-    settling = { reason, of, observer: null, quiet: null, deadline: null };
+    settling = { reason, of, observer: null, quiet: null, deadline: null, stats: { added: 0, dialog: false, toggled: false } };
     try {
-      settling.observer = new MutationObserver(() => {
+      settling.observer = new MutationObserver((records) => {
         if (!settling) return;
+        if (config?.snapshots) noteMutations(settling.stats, records);
         clearTimeout(settling.quiet);
         settling.quiet = setTimeout(settled, QUIET_MS);
       });
@@ -1812,12 +1860,13 @@
     settling = null;
   }
 
-  /** The settle is over: the outline it waited for, once its time has come. */
+  /** The settle is over: the outline it waited for, once its time has come, and with snapshots on what follows it; without outlines, the snapshot at once. */
   function settled() {
     const done = settling;
     if (!done) return;
     endSettle();
-    outlineSoon({ reason: done.reason, of: done.of }, Math.max(0, lastOutline + outlineGap - performance.now()));
+    if (!config?.outlines) return snapAfter({ reason: done.reason, of: done.of, stats: done.stats }, null);
+    outlineSoon({ reason: done.reason, of: done.of, stats: done.stats }, Math.max(0, lastOutline + outlineGap - performance.now()));
   }
 
   /** Take `want` once `wait` has passed and the page is idle: it replaces one waiting meanwhile. */
@@ -1831,7 +1880,7 @@
         idleHandle = null;
         const next = wanted;
         wanted = null;
-        if (next && state === 'armed') takeOutline(next.reason, next.of);
+        if (next && state === 'armed') takeOutline(next.reason, next.of, next.stats);
       };
       // Each kind of id is cancelled by its own function: the two are numbered
       // apart, and the other's could cancel a timer of the same number.
@@ -1848,7 +1897,7 @@
    * place of an outline held.
    */
   function skipped(want) {
-    if (!port || !portReady) return;
+    if (!port || !portReady || !config?.outlines) return;
     try {
       port.postMessage({ t: 'outline', item: { at: Date.now(), url: root.location.href, reason: want.reason, of: want.of, skipped: 'rate' } });
     } catch {
@@ -1910,7 +1959,7 @@
    * title, viewport, nodes, total, truncated }. One that reached a budget
    * doubles the time before the next.
    */
-  function takeOutline(reason, of) {
+  function takeOutline(reason, of, settle = null) {
     if (!outliner || !config?.outlines || inIgnoredFrame()) return;
     let taken;
     try {
@@ -1931,7 +1980,10 @@
       nodes: taken.nodes,
       total: taken.total,
       truncated: taken.truncated,
+      // Whether it is shown, for the screenshot that follows a top frame's outline.
+      visible: root.document.visibilityState === 'visible',
     });
+    snapAfter({ reason, of, stats: settle }, taken.nodes);
   }
 
   /** An outline to the worker, or held, the latest only, until the port is back. */
@@ -1955,6 +2007,246 @@
     if (state !== 'armed' || !config?.outlines) return;
     stopOutlines();
     takeOutline('stop');
+  }
+
+  // --- snapshots ---------------------------------------------------------------------------
+  //
+  // The top frame asks for a snapshot after a settle; the worker takes it,
+  // surveying the tab's frames with snapInfo() and having each chosen frame
+  // serialize itself with snapshot(), through chrome.scripting.
+
+  /** What a settle's changes say, for an action's snapshot: elements added, a dialog shown, an element holding many toggled. */
+  function noteMutations(seen, records) {
+    if (seen.added >= SNAP_ELEMENTS && seen.dialog && seen.toggled) return;
+    for (const record of records) {
+      if (record.type === 'childList') {
+        for (const node of record.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (seen.added < SNAP_ELEMENTS) seen.added += 1 + elementsUpTo(node, SNAP_ELEMENTS);
+          if (!seen.dialog && isDialog(node)) seen.dialog = true;
+        }
+      } else if (record.type === 'attributes' && TOGGLES.has(record.attributeName)) {
+        const el = record.target;
+        if (!seen.dialog && isDialog(el)) seen.dialog = true;
+        if (!seen.toggled && elementsUpTo(el, SNAP_ELEMENTS) >= SNAP_ELEMENTS) seen.toggled = true;
+      }
+    }
+  }
+
+  /** How many elements `el` holds, counted up to `max`. */
+  function elementsUpTo(el, max) {
+    let n = 0;
+    const stack = [el.firstElementChild];
+    while (stack.length && n < max) {
+      const node = stack.pop();
+      if (!node) continue;
+      n += 1;
+      stack.push(node.nextElementSibling, node.firstElementChild);
+    }
+    return n;
+  }
+
+  const isDialog = (el) => el.localName === 'dialog' || /^(?:dialog|alertdialog|alert)$/.test(String(el.getAttribute?.('role') ?? '').trim());
+
+  /** Whether an outline differs from the one before by SNAP_NODES nodes or more, or shows a surface it did not. */
+  function outlineChanged(before, after) {
+    if (!before) return true;
+    const key = (n) => JSON.stringify([n.d, n.role, n.name, n.value, n.text, n.state]);
+    const counts = new Map();
+    for (const node of before) counts.set(key(node), (counts.get(key(node)) ?? 0) + 1);
+    let differ = 0;
+    for (const node of after) {
+      const k = key(node);
+      const left = counts.get(k);
+      if (left) counts.set(k, left - 1);
+      else differ += 1;
+    }
+    for (const left of counts.values()) differ += left;
+    if (differ >= SNAP_NODES) return true;
+    const surfaces = (nodes) => new Set(nodes.filter((n) => SURFACES.has(n.role)).map(key));
+    const shown = surfaces(before);
+    for (const k of surfaces(after)) if (!shown.has(k)) return true;
+    return false;
+  }
+
+  /**
+   * After a settle, and its outline (`nodes`, or null without outlines):
+   * ask for a snapshot when `want` is a load, a route change, or an action
+   * that changed what the page shows. A load waits until the page is shown,
+   * and for its fonts, a second at most.
+   */
+  function snapAfter(want, nodes) {
+    if (state !== 'armed' || !config?.snapshots || !isTop) return;
+    if (want.reason !== 'load' && want.reason !== 'route' && want.reason !== 'action') return;
+    if (want.reason === 'action') {
+      const changed = nodes ? outlineChanged(snapNodes, nodes) : Boolean(want.stats && (want.stats.added >= SNAP_ELEMENTS || want.stats.dialog || want.stats.toggled));
+      if (!changed) return;
+    }
+    if (nodes) snapNodes = nodes;
+    const item = () => ({ at: Date.now(), url: root.location.href, reason: want.reason, of: want.of, visible: root.document.visibilityState === 'visible' });
+    if (want.reason !== 'load') return sendSnap(item());
+    const shown = () => {
+      let timer;
+      Promise.race([root.document.fonts?.ready, new Promise((resolve) => (timer = setTimeout(resolve, FONTS_MS)))])
+        .catch(() => {})
+        .then(() => {
+          clearTimeout(timer);
+          if (state === 'armed' && config?.snapshots) sendSnap(item());
+        });
+    };
+    // A hidden tab takes its load's snapshot when it is next shown.
+    if (root.document.visibilityState === 'hidden') {
+      const onShown = () => {
+        if (root.document.visibilityState !== 'visible') return;
+        root.document.removeEventListener('visibilitychange', onShown);
+        shown();
+      };
+      root.document.addEventListener('visibilitychange', onShown);
+      return;
+    }
+    shown();
+  }
+
+  /** A snapshot asked of the worker, or held, the latest only, until the port is back. */
+  function sendSnap(item) {
+    if (port && portReady) {
+      heldSnap = null;
+      try {
+        port.postMessage({ t: 'snap', item });
+        return;
+      } catch {
+        port = null;
+        portReady = false;
+      }
+    }
+    heldSnap = item;
+    if (state === 'armed' && !port && !reconnectTimer) reconnectNow();
+  }
+
+  function noteSheets() {
+    snapshotter?.noteSheets(root.document);
+    if (root.document.readyState !== 'complete') root.addEventListener('load', () => snapshotter?.noteSheets(root.document), { once: true });
+  }
+
+  /**
+   * This frame's frames, for the worker's survey: for each <iframe> and
+   * <frame> of its document, in shadow roots too, the index of the window it
+   * shows in window.frames, its box, whether it is shown in this frame's
+   * viewport, its URL, and whether this frame can read its document, for one
+   * that has no agent of its own.
+   */
+  function childFrames() {
+    const doc = root.document;
+    const out = [];
+    if (!root.frames.length || !doc.documentElement) return out;
+    const index = new Map();
+    for (let i = 0; i < root.frames.length; i++) index.set(root.frames[i], i);
+    const scopes = [doc.documentElement];
+    let looked = 0;
+    const vw = root.innerWidth;
+    const vh = root.innerHeight;
+    while (scopes.length && out.length < 200) {
+      const scope = scopes.pop();
+      const walker = doc.createTreeWalker(scope, 1 /* NodeFilter.SHOW_ELEMENT */);
+      for (let el = scope.nodeType === 1 ? scope : walker.nextNode(); el; el = walker.nextNode()) {
+        if (++looked > FRAMES_SCAN) return out;
+        const tag = el.localName;
+        if (tag === 'iframe' || tag === 'frame') {
+          let shownIn = null;
+          try {
+            shownIn = el.contentWindow;
+          } catch {
+            shownIn = null;
+          }
+          const i = shownIn ? index.get(shownIn) : undefined;
+          if (i === undefined) continue;
+          const box = el.getBoundingClientRect();
+          let visible = false;
+          try {
+            visible = el.checkVisibility() && box.right > 0 && box.bottom > 0 && box.left < vw && box.top < vh;
+          } catch {
+            visible = false;
+          }
+          let url = el.src || (el.hasAttribute('srcdoc') ? 'about:srcdoc' : 'about:blank');
+          let readable = false;
+          try {
+            const inner = el.contentDocument;
+            if (inner) {
+              readable = true;
+              url = inner.URL;
+            }
+          } catch {
+            readable = false;
+          }
+          out.push({ i, w: Math.round(box.width), h: Math.round(box.height), shown: visible, url: String(url).slice(0, 2048), readable });
+        }
+        const shadow = el.shadowRoot ?? (el.localName.includes('-') ? root.chrome?.dom?.openOrClosedShadowRoot?.(el) : null);
+        if (shadow) scopes.push(shadow);
+      }
+    }
+    return out;
+  }
+
+  /** The worker's survey of a tab's frames: what this frame is, and its frames. Read-only, armed or not. */
+  function snapInfo() {
+    return {
+      path: framePath(),
+      url: root.location.href,
+      top: isTop,
+      touched,
+      visible: root.document.visibilityState === 'visible',
+      prerendering: Boolean(root.document.prerendering),
+      children: childFrames(),
+    };
+  }
+
+  /**
+   * A snapshot of this frame, as the worker asks for it: { nonce, cacheKey,
+   * mask, ignore, canvasPixels, chars, moved, adopt }, `chars` the most
+   * characters a document may take when one upload carries less than
+   * LIMITS.chars, `moved` where a redirect served each of the page's
+   * stylesheets it moved from (take() in page/snapshot.js),
+   * `adopt` the indexes in window.frames
+   * of frames of this frame's origin that have no agent of their own, which
+   * it serializes too. Resolves to { results: [...] }, each with its path.
+   * Never in a page being prerendered, and nothing of a frame that is all
+   * inside an element never described.
+   */
+  async function snapshotOf(req) {
+    if (!snapshotter || root.document.prerendering || !req || typeof req !== 'object') return null;
+    const nonce = String(req.nonce ?? '');
+    if (!/^[A-Za-z0-9]{8,64}$/.test(nonce)) return null;
+    const masked = req.mask !== false;
+    const ignore = describe.ignoreSelectors(Array.isArray(req.ignore) ? req.ignore : []);
+    if (!isTop && config?.frameIgnored) return { results: [] };
+    const options = {
+      nonce,
+      cacheKey: String(req.cacheKey ?? ''),
+      ignore,
+      maskUrl: masked ? mask?.maskUrl ?? null : null,
+      mask: masked,
+      canvasPixels: Number.isSafeInteger(req.canvasPixels) && req.canvasPixels >= 0 ? req.canvasPixels : snapshotter.LIMITS.canvasPixels,
+      moved: req.moved && typeof req.moved === 'object' ? req.moved : null,
+      // What one upload carries of a document, when it is less than the walk's own budget.
+      limits: Number.isSafeInteger(req.chars) && req.chars > 0 && req.chars < snapshotter.LIMITS.chars ? { ...snapshotter.LIMITS, chars: req.chars } : snapshotter.LIMITS,
+    };
+    const path = framePath();
+    const taken = snapshotter.take({ ...options, path });
+    sample('snapshot', taken.ms);
+    const results = [{ ...(await snapshotter.finish(taken)), path }];
+    for (const i of Array.isArray(req.adopt) ? req.adopt.slice(0, 8) : []) {
+      if (!Number.isSafeInteger(i) || i < 0 || i >= root.frames.length) continue;
+      let doc = null;
+      try {
+        doc = root.frames[i].document;
+      } catch {
+        doc = null;
+      }
+      if (!doc?.documentElement) continue;
+      const inner = snapshotter.take({ ...options, doc, path: [...path, i] });
+      results.push({ ...(await snapshotter.finish(inner)), path: [...path, i] });
+    }
+    return { results };
   }
 
   // --- the namespace ---------------------------------------------------------------------
@@ -2003,6 +2295,10 @@
      * `selectors` (the pageIgnore list) keep out. Read-only, dormant or not.
      */
     frames: (selectors) => ({ path: framePath(), ignored: describe.ignoredFrames(describe.ignoreSelectors(selectors)) }),
+    /** For the worker's snapshots (see snapInfo(), snapshotOf() and page/snapshot.js's done()). */
+    snapInfo,
+    snapshot: snapshotOf,
+    snapDone: (nonce, digests) => snapshotter?.done(String(nonce ?? ''), digests),
   });
   root[NAMESPACE] = api;
 

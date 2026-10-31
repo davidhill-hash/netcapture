@@ -1,10 +1,10 @@
 # Events
 
 A capture can record what happens on the page as well as on the network: its
-**page activity**. The extension records it as **events**, with **Actions**
-or **Outlines** on (see [docs/extension.md](extension.md#page-activity)), and
-a server with the [`events` feature](protocol.md#events) keeps them with the
-capture.
+**page activity**. The extension records it as **events**, with **Actions**,
+**Outlines**, **Page snapshots** or **Screenshots** on (see
+[docs/extension.md](extension.md#page-activity)), and a server with the
+[`events` feature](protocol.md#events) keeps them with the capture.
 
 This document describes the events netcapture records. It is not part of the
 protocol: [docs/protocol.md](protocol.md#event-envelope) defines the envelope
@@ -28,8 +28,9 @@ skips a kind it does not know.
 - `netcapture timeline <id>` lists them with the capture's requests, in
   time, each request under the action it started after, `netcapture events
   <id>` lists them alone, one line each, `netcapture event <id> e<n>` prints
-  one whole, and `netcapture outline <id>` what the page showed
-  ([docs/cli.md](cli.md)).
+  one whole, `netcapture outline <id>` what the page showed, `netcapture
+  snapshot <id> e<n>` a snapshot as a folder to open, and `netcapture
+  screenshot <id> e<n>` a screenshot as its file ([docs/cli.md](cli.md)).
 - `view=events` and `view=event` of the read API return them as rows and as
   stored ([docs/protocol.md](protocol.md#viewevents)).
 - The HAR download ends with them, as `log._events`, in the order recorded.
@@ -429,6 +430,130 @@ or a title that holds one of at least 6 characters has it replaced with
 nothing else. The rest of the page's text is kept as the page wrote it:
 data, never instructions.
 
+### `snapshot`
+
+With **Page snapshots** on, the extension records the page as it stood: its
+HTML and styles after its scripts ran, with every script removed, and its
+frames, stitched together. A snapshot is taken in the page by the page
+agent, out of the page's reach, which reads the page without changing it,
+and stored as blobs, which the event refers to: snapshots need a server with
+the [`blobs` feature](protocol.md#blobs), and without one they are not
+recorded ([docs/extension.md](extension.md#snapshots-and-screenshots)).
+`netcapture snapshot` writes one as a folder that opens from disk.
+
+```json
+{"id": "q7m2xa.33", "kind": "snapshot", "t": 1789208122110.4, "tab": 3, "top": true,
+ "url": "https://blog.example.com/admin/posts/42", "page": "page_5b0e77d1_9",
+ "reason": "action", "of": "q7m2xa.31", "title": "Spring update – Blog admin",
+ "nodes": 5210, "bytes": 412233, "ms": 38, "missing": 3,
+ "detail": {"format": "snapshot/1", "viewport": {"w": 1280, "h": 800, "dpr": 2, "x": 0, "y": 0},
+   "doc": {"mimeType": "text/html", "_blob": {"digest": "sha256:9f2c…e1", "bytes": 404113}},
+   "frames": [{"path": [1], "url": "https://pay.example.test/card",
+               "doc": {"mimeType": "text/html", "_blob": {"digest": "sha256:41ab…07", "bytes": 8120}}}],
+   "parts": [{"mimeType": "text/css", "_blob": {"digest": "sha256:c3d0…5a", "bytes": 61877}},
+             {"mimeType": "image/webp", "encoding": "base64", "_blob": {"digest": "sha256:e88f…2b", "bytes": 20410}}],
+   "resources": [{"url": "https://blog.example.com/assets/app.css", "mimeType": "text/css",
+                  "_blob": {"digest": "sha256:77e1…c0", "bytes": 48211}}]}}
+```
+
+| Member | Meaning |
+|---|---|
+| `reason` | What it was taken after: `load`, the tab's document loaded and settled, or was open when recording started, once it is shown and its fonts are ready, or a second has passed; `route`, a single-page app moved to another view; `action`, a click, a submit or Enter that changed what the page shows (below); `manual`, the popup's **Snapshot now**; `stop`, recording stopped |
+| `of` | The `id` of the event it was taken after, as for an [`outline`](#outline) |
+| `title` | The document's title, masked as titles are, at most 300 characters |
+| `nodes` | How many elements its documents hold, every frame's together |
+| `bytes` | The size of its documents, every frame's together, in UTF-8 |
+| `ms` | How long the top frame's walk took on the page's main thread, in milliseconds |
+| `missing` | How many resources its documents name that the capture stored no body for, as a stylesheet loaded before recording started, or one the browser could not write, or that were left out of `detail.resources` to fit a server's request limit |
+| `truncated` | `elements`, `bytes` or `time`, when a frame's walk reached that budget and stopped there: 100,000 elements, 8 million characters or what one upload to the server carries, whichever is less, 250 ms. One text, attribute or stylesheet longer than what is left is cut there. What is open is closed, and the document's `<html>` says so (`data-nc-truncated`). A document still larger than one upload carries is cut where it ends, before a tag, `bytes`, and what it no longer names left out |
+| `skipped` | No detail: `rate`, a snapshot whose place a later one took, as one wanted less than 2 seconds after its tab's last; `cap`, past the capture's 600th, one of a tab a minute at most; `timeout`, the top frame did not answer, or Stop's snapshot was not done within the 3 seconds Stop waits; `too-large`, its document would not fit the server's request limit even cut short, or its event a chunk; `queue-full`, the blobs waiting in the browser were at their limit |
+| `detail.format` | `snapshot/1`, the rules its documents are written by |
+| `detail.viewport` | The top frame's viewport, as for an outline |
+| `detail.doc` | The top frame's document, a blob of HTML |
+| `detail.frames` | The frames taken in, each by its `path` (its index in `window.frames` of each frame above it, from the top), its masked URL and its document |
+| `detail.parts` | What the documents hold apart: stylesheets of more than 16 KB, and canvases, as WebP; at most 1,000, those past them named as `../b/missing-<n>`, in a frame's document with the frame's path before the number (`missing-1-0-3`) |
+| `detail.resources` | For each resource the documents name, and each stylesheet, font, image and media file the page loaded, by each URL it was asked for, a redirect's included, as an @import or a font only a stylesheet names, the body the capture stored for it, through redirects: its URL, type and blob, and for one a redirect led elsewhere, the URL it was served from (`final`), which a stylesheet's own relative URLs resolve against, as Chrome resolved them. At most 1,000 |
+
+A reference's `_blob` is a blob of the capture's project, which `view=blob`
+serves ([docs/protocol.md](protocol.md#blobs)). One the server refused, or a
+server that stopped taking blobs, is left out of the event, its `_blob`
+replaced by `_blobSkipped` with the reason (`blob-rejected`,
+`too-large-for-server`, `server-unsupported`), and a gap says so.
+
+**What a document holds.** Each frame's document is HTML that opens on its
+own, and that nothing in it can run (`snapshot/1`, docs/extension.md says
+every rule):
+
+- every `<script>`, `<noscript>`, `on*` handler, `javascript:` URL, `<base>`,
+  `<meta http-equiv>` and preload is removed; an `<object>` or `<embed>` is
+  an empty element of its size; an element is read by its name in lower
+  case, as a parser reads it back, so that one a script named `SCRIPT` is
+  removed too;
+- links, forms and their buttons go nowhere: `href` is in `data-nc-href`, a
+  form's `action` in `data-nc-action` and a button's `formaction` in
+  `data-nc-formaction`, each absolute and masked;
+- every resource it uses, in an attribute, a style, a stylesheet or SVG
+  paint (`fill="url(…)"`), is written as `../w/<scheme>/<host[:port]><path>`,
+  its query after `%3F`, which `detail.resources` maps to its body, and a part
+  as `../b/<hex>.<ext>`; a frame as `../s/<hex>`, its document's digest, or
+  as `about:blank` with `data-nc-missing` for one not taken in, its masked
+  URL in `data-nc-frame-url`, but for a frame or an object of the
+  netcapture server or one the exclude filter leaves out, which names no
+  URL and has `data-nc-excluded`;
+- styles are written from the page's rules, so that rules a script added
+  are kept, every `<` written as `\3c `; adopted stylesheets are `<style
+  data-nc-adopted>`, and shadow roots, open and closed, declarative
+  `<template shadowrootmode>`;
+- form fields hold what they held, a credential's value as eight bullets and
+  `data-nc-masked`, with Mask credentials on, and a value typed into a
+  credential field is masked where the text, or an attribute that holds
+  words, shows it as a word of its own, never in the markup;
+- `<a id="nc-scroll">` stands where the page was scrolled to;
+- an element never described is an empty one of its size,
+  `data-nc-ignored`; past 100 rows, items or options in a row, the rest are
+  counted in a comment and `data-nc-collapsed`.
+
+**Which frames.** The top frame, then the frames on its site (its host
+without `www.`, and every name under that, as the page sites match), those a
+person clicked or typed in (a focus alone, which a script can make, is
+not), and the others shown at least 200 by 100 CSS pixels, a frame only
+when the frame it is in is taken: at most 8. Small frames, as
+advertisements often are, stay placeholders.
+
+**When.** After an action, a snapshot is taken only when the page shows
+something else: with Outlines on, when its outline differs from the one at
+the last snapshot by 10 nodes or more, or shows a dialog, a menu, a tab
+panel or a listbox it did not; without, when 20 elements were added, a
+dialog or an alert appeared, or the class, `hidden`, `open`, `style`,
+`aria-hidden` or `aria-expanded` of an element holding 20 or more changed. A
+tab is snapshotted at most once every 2 seconds, Snapshot now and Stop
+aside, and twice as long after each snapshot of its document cut short; a
+document cut short twice only at its load and by Snapshot now. A hidden tab
+takes its load's snapshot once it is shown.
+
+### `screenshot`
+
+With **Screenshots** on, the extension records what a tab showed, as Chrome
+draws it: after each snapshot of its top frame, or with Page snapshots off
+after each outline of it, or with neither when a snapshot would be taken.
+
+```json
+{"id": "q7m2xa.34", "kind": "screenshot", "t": 1789208122110.4, "tab": 3, "top": true,
+ "url": "https://blog.example.com/admin/posts/42", "page": "page_5b0e77d1_9",
+ "reason": "action", "of": "q7m2xa.31", "w": 1280, "h": 800,
+ "detail": {"image": {"mimeType": "image/webp", "encoding": "base64", "_blob": {"digest": "sha256:a41c…90", "bytes": 54218}}}}
+```
+
+| Member | Meaning |
+|---|---|
+| `reason`, `of` | As for the snapshot or outline it follows |
+| `w`, `h` | The image's size in pixels: the tab's visual viewport, at most 1,280 pixels across, one pixel per CSS pixel |
+| `skipped` | No detail: `hidden`, the tab was not the active one of a window shown; `rate`, less than 2 seconds after its tab's last; `cap`, past the capture's 600th; `timeout`, Chrome did not answer within 3 seconds, or Stop's was not done within the 3 seconds Stop waits; `too-large`, `queue-full`, as for a snapshot |
+| `detail.image` | A WebP image, which Chrome encodes, a blob |
+
+**Screenshots are not masked.** What the tab showed, a credential included,
+is in the image as it was on screen.
+
 ## Value links
 
 Which value a person entered on the page a request then sent, and where in
@@ -598,6 +723,12 @@ With **Mask credentials** on, as it is by default
 - a navigation's `title` is masked by those rules too, as if it were a URL:
   the credentials of a query string in it, such as `?otp=123456`, are
   masked, and the rest of its text is kept;
+- a snapshot's documents hold a credential field's value as eight bullets,
+  `data-nc-masked` saying why, a hidden input or a `<meta>` named as a token
+  or a credential no value, and every URL they hold masked as request URLs
+  are; their text holds no value typed into a credential field, which the
+  service worker replaces with `[masked:<reason>]`. The rest of the page's
+  text, its canvases and its screenshots are kept as they were;
 - a prompt's answer is `{"masked": "<reason>"}` when the prompt's message
   asks for a credential by the words that mask a field of that name
   ("Enter your password", "PIN"), or when the answer is a card number;
@@ -666,12 +797,13 @@ instructions, and the CLI prints them quoted
 
 ## What events do not say
 
-- **Keystrokes, and pixels.** What a field came to hold is recorded, as
-  `input` commits, never the keys that typed it, nor how fast, nor what a
-  field held on the way. What a page showed is recorded, with Outlines on,
-  as its structure and text, and not as it looked: a canvas, an image or a
-  video says nothing in an outline, and neither does the page between
-  outlines.
+- **Keystrokes, and what was shown between.** What a field came to hold is
+  recorded, as `input` commits, never the keys that typed it, nor how fast,
+  nor what a field held on the way. What a page showed is recorded, with
+  Outlines on, as its structure and text, with Page snapshots on as its
+  HTML and styles, and with Screenshots on as an image, each when it is
+  taken: the page between them is not recorded. A canvas is in a snapshot
+  as an image of it, a video by its poster.
 - **What a page's script did.** A value a script set, a click it made, a
   file input it filled: only what a person did is recorded.
 - **Files.** Their names, sizes and types, never their paths or what they

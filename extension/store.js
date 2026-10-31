@@ -27,18 +27,26 @@
 // A write of the queue that IndexedDB fails, whole, is tried again (see
 // retried()).
 //
-// Version 4 of the database. Version 1 (releases 1.0.0 and 1.0.1) held the
+// A capture that records snapshots keeps its assets map here too: for each
+// stylesheet, font, image and media URL it stored, the blob of its body, or
+// where it redirected (see AssetsMap in snapshots.js), so that a worker
+// restart does not lose what its snapshots name. Its snapshots and
+// screenshots are events whose blobs are kept as an entry's are.
+//
+// Version 5 of the database. Version 1 (releases 1.0.0 and 1.0.1) held the
 // entries of one capture, unlabelled, and that capture's seq in `meta`.
 // Opening it upgrades it in place, in one transaction: see upgradeFrom1().
 // Version 2 queued entries and pages by capture, as now; version 3 adds the
-// events store, and version 4 the blobs and payloads stores, and each keeps
-// everything else as it was.
+// events store, version 4 the blobs store and version 5 the payloads and
+// assets stores, and each keeps everything else as it was: a blob's payload
+// alone is dropped, from a build that kept it in the blob's record (see
+// withoutPayloads()).
 
 import { MAX_BATCH_EVENTS, byteSize, selectBatch } from './batch.js';
 import { referencesOf } from './blobs.js';
 
 const DB_NAME = 'netcapture';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 
 /** The stores a capture queues records in, and the field each record keeps its value under. */
 const QUEUES = Object.freeze({ entries: 'entry', pages: 'page', events: 'event' });
@@ -68,12 +76,22 @@ function openDb() {
         t.objectStore('events').createIndex('captureId', 'captureId');
       }
       if (event.oldVersion < 4) {
-        // A blob's record, and its payload, each under [captureId, digest]
-        // (see countUses()).
+        // A blob's record, under [captureId, digest] (see countUses()).
         db.createObjectStore('blobs');
         t.objectStore('blobs').createIndex('captureId', 'captureId');
-        db.createObjectStore('payloads');
-        t.objectStore('payloads').createIndex('captureId', 'captureId');
+      }
+      if (event.oldVersion < 5) {
+        // A blob's payload, under its record's key. A database at version 4
+        // has this store already, or, from a build that kept the payload in
+        // the record, gets it here.
+        if (!db.objectStoreNames.contains('payloads')) {
+          db.createObjectStore('payloads');
+          t.objectStore('payloads').createIndex('captureId', 'captureId');
+          if (event.oldVersion === 4) withoutPayloads(t);
+        }
+        // An asset of the assets map, under [captureId, url] (see appendEntry()).
+        db.createObjectStore('assets');
+        t.objectStore('assets').createIndex('captureId', 'captureId');
       }
     };
     req.onsuccess = () => {
@@ -154,6 +172,27 @@ function upgradeFrom1(t) {
         }),
       );
     };
+  };
+}
+
+/**
+ * Let go of the payloads a build of version 4 kept in the blobs' records:
+ * each record is left as one whose payload went, which a body that refers
+ * to it gives back (see countUses()). None is moved to the payloads store,
+ * nor left in its record: either would put a Blob read back, which is what
+ * fails (see "Blobs" below), and here would fail the upgrade.
+ *
+ * Runs inside the version change, as upgradeFrom1() does, with requests
+ * chained in their callbacks.
+ */
+function withoutPayloads(t) {
+  const cursorReq = t.objectStore('blobs').openCursor();
+  cursorReq.onsuccess = () => {
+    const cursor = cursorReq.result;
+    if (!cursor) return;
+    const { blob, ...row } = cursor.value;
+    cursor.update({ ...row, size: 0 });
+    cursor.continue();
   };
 }
 
@@ -345,11 +384,11 @@ export const updateCapture = retried(async function updateCapture(captureId, pat
   return next;
 });
 
-/** Delete a capture's record and everything it has queued, its blobs included. */
+/** Delete a capture's record and everything it has queued, its blobs and assets included. */
 export const discardCapture = retried(async function discardCapture(captureId) {
   const db = await openDb();
-  const { t, done } = tx(db, [...Object.keys(QUEUES), 'blobs', 'captures'], 'readwrite');
-  for (const name of [...Object.keys(QUEUES), 'blobs']) {
+  const { t, done } = tx(db, [...Object.keys(QUEUES), 'blobs', 'assets', 'captures'], 'readwrite');
+  for (const name of [...Object.keys(QUEUES), 'blobs', 'assets']) {
     const store = t.objectStore(name);
     for (const key of await wrap(store.index('captureId').getAllKeys(IDBKeyRange.only(captureId)))) store.delete(key);
   }
@@ -368,17 +407,30 @@ export const discardCapture = retried(async function discardCapture(captureId) {
 /**
  * Queue an entry, and with it the blobs its references name, once each (see
  * toReferences() in blobs.js), in one transaction, so that a queued entry
- * never refers to a blob that is not here.
+ * never refers to a blob that is not here; and what it adds to the assets
+ * map, `asset` ({ url, item }, see AssetsMap.note() in snapshots.js).
  */
-export const appendEntry = retried(async function appendEntry(captureId, entry, blobs = []) {
+export const appendEntry = retried(async function appendEntry(captureId, entry, blobs = [], asset = null) {
   const db = await openDb();
-  const { t, done } = tx(db, blobs.length ? ['entries', 'blobs'] : ['entries'], 'readwrite');
+  const { t, done } = tx(db, ['entries', ...(blobs.length ? ['blobs'] : []), ...(asset ? ['assets'] : [])], 'readwrite');
   t.objectStore('entries').add({ captureId, entry });
+  if (asset) t.objectStore('assets').put({ captureId, url: asset.url, ...asset.item }, [captureId, asset.url]);
   let grown = 0;
-  if (blobs.length) grown = await countUses(t.objectStore('blobs'), captureId, entry, null, blobs);
+  if (blobs.length) grown = await countUses(t.objectStore('blobs'), captureId, refsOf(entry), null, blobs);
   await done;
   if (blobBytesKnown !== null) blobBytesKnown += grown;
 });
+
+/** A capture's assets map as it was kept: [{ url, digest, bytes, mimeType, status } or { url, redirect }]. */
+export async function assetRows(captureId) {
+  const db = await openDb();
+  const { t } = tx(db, ['assets'], 'readonly');
+  return wrap(t.objectStore('assets').index('captureId').getAll(IDBKeyRange.only(captureId)));
+}
+
+/** The digests an entry refers to, and those an event's detail does. */
+const refsOf = (entry) => referencesOf([entry]);
+const eventRefsOf = (event) => referencesOf([], [event]);
 
 export const appendPage = retried(async function appendPage(captureId, page) {
   const db = await openDb();
@@ -387,11 +439,18 @@ export const appendPage = retried(async function appendPage(captureId, page) {
   await done;
 });
 
-export const appendEvent = retried(async function appendEvent(captureId, event) {
+/**
+ * Queue an event, and with it the blobs its detail refers to, as a snapshot
+ * or a screenshot does, in one transaction, as appendEntry() an entry's.
+ */
+export const appendEvent = retried(async function appendEvent(captureId, event, blobs = []) {
   const db = await openDb();
-  const { t, done } = tx(db, ['events'], 'readwrite');
+  const { t, done } = tx(db, blobs.length ? ['events', 'blobs'] : ['events'], 'readwrite');
   t.objectStore('events').add({ captureId, event });
+  let grown = 0;
+  if (blobs.length) grown = await countUses(t.objectStore('blobs'), captureId, eventRefsOf(event), null, blobs);
   await done;
+  if (blobBytesKnown !== null) blobBytesKnown += grown;
 });
 
 /**
@@ -440,9 +499,11 @@ export async function pinBatch(captureId, { maxEntries, maxBytes, events = false
     maxEntries,
     maxEvents,
   });
-  const chosen = await withinBlobBudget(db, captureId, entries.slice(0, pick.entries), maxBlobBytes);
+  // The entries' blobs first, then what the budget leaves for the events'.
+  const spent = { bytes: 0, counted: new Set() };
+  const chosen = await withinBlobBudget(db, captureId, entries.slice(0, pick.entries), maxBlobBytes, refsOf, spent, true);
   const chosenPages = pages.slice(0, pick.pages);
-  const chosenEvents = queuedEvents.slice(0, pick.events);
+  const chosenEvents = await withinBlobBudget(db, captureId, queuedEvents.slice(0, pick.events), maxBlobBytes, eventRefsOf, spent, !chosen.length);
   const batch = {
     seq,
     entries: chosen.map((row) => row.value),
@@ -451,7 +512,10 @@ export async function pinBatch(captureId, { maxEntries, maxBytes, events = false
     keys: chosen.map((row) => row.key),
     pageKeys: chosenPages.map((row) => row.key),
     eventKeys: chosenEvents.map((row) => row.key),
-    bytes: pick.bytes - entries.slice(chosen.length, pick.entries).reduce((sum, row) => sum + row.bytes, 0),
+    bytes:
+      pick.bytes -
+      entries.slice(chosen.length, pick.entries).reduce((sum, row) => sum + row.bytes, 0) -
+      queuedEvents.slice(chosenEvents.length, pick.events).reduce((sum, row) => sum + row.bytes, 0),
   };
   if (batch.keys.length || batch.pageKeys.length || batch.eventKeys.length) {
     await updateCapture(captureId, { pin: { seq, entryKeys: batch.keys, pageKeys: batch.pageKeys, eventKeys: batch.eventKeys } });
@@ -460,26 +524,26 @@ export async function pinBatch(captureId, { maxEntries, maxBytes, events = false
 }
 
 /**
- * The first of `rows` (queued entries, in order) whose blobs the server may
- * lack, those still 'pending' here, come to no more than `maxBlobBytes` of
- * payload, each counted once, and the first row whatever its blobs: what a
- * batch uploads before its chunk is bounded as its chunk is (see
- * BATCH_BLOB_BYTES in blobs.js).
+ * The first of `rows` (queued entries, or events, in order, whose digests
+ * `refs` gives) whose blobs the server may lack, those still 'pending'
+ * here, come to no more than `maxBlobBytes` of payload with what `spent`
+ * counted before them, each blob counted once, and with `first` the first
+ * row whatever its blobs: what a batch uploads before its chunk is bounded
+ * as its chunk is (see BATCH_BLOB_BYTES in blobs.js). `spent` ({ bytes,
+ * counted }) is counted on, for the events after the entries.
  */
-async function withinBlobBudget(db, captureId, rows, maxBlobBytes) {
-  if (!Number.isFinite(maxBlobBytes) || rows.length < 2) return rows;
+async function withinBlobBudget(db, captureId, rows, maxBlobBytes, refs, spent, first) {
+  if (!Number.isFinite(maxBlobBytes) || !rows.length) return rows;
   const { t } = tx(db, ['blobs'], 'readonly');
   const store = t.objectStore('blobs');
-  const counted = new Set();
-  let bytes = 0;
   for (let i = 0; i < rows.length; i++) {
-    for (const digest of referencesOf([rows[i].value])) {
-      if (counted.has(digest)) continue;
-      counted.add(digest);
+    for (const digest of refs(rows[i].value)) {
+      if (spent.counted.has(digest)) continue;
+      spent.counted.add(digest);
       const blob = await wrap(store.get([captureId, digest]));
-      if (blob?.state === 'pending') bytes += blob.size;
+      if (blob?.state === 'pending') spent.bytes += blob.size;
     }
-    if (i > 0 && bytes > maxBlobBytes) return rows.slice(0, i);
+    if ((i > 0 || !first) && spent.bytes > maxBlobBytes) return rows.slice(0, i);
   }
   return rows;
 }
@@ -567,17 +631,21 @@ export const replaceEntry = retried(async function replaceEntry(captureId, key, 
   const entries = t.objectStore('entries');
   const before = (await wrap(entries.get(key)))?.entry ?? null;
   entries.put({ captureId, entry }, key);
-  const grown = await countUses(t.objectStore('blobs'), captureId, entry, before);
+  const grown = await countUses(t.objectStore('blobs'), captureId, refsOf(entry), before ? refsOf(before) : null);
   await done;
   if (blobBytesKnown !== null) blobBytesKnown += grown;
 });
 
-/** Overwrite a pending event under its own key, as replaceEntry() an entry. */
+/** Overwrite a pending event under its own key, as replaceEntry() an entry, the blobs it no longer refers to used once less. */
 export const replaceEvent = retried(async function replaceEvent(captureId, key, event) {
   const db = await openDb();
-  const { t, done } = tx(db, ['events'], 'readwrite');
-  t.objectStore('events').put({ captureId, event }, key);
+  const { t, done } = tx(db, ['events', 'blobs'], 'readwrite');
+  const events = t.objectStore('events');
+  const before = (await wrap(events.get(key)))?.event ?? null;
+  events.put({ captureId, event }, key);
+  const grown = await countUses(t.objectStore('blobs'), captureId, eventRefsOf(event), before ? eventRefsOf(before) : null);
   await done;
+  if (blobBytesKnown !== null) blobBytesKnown += grown;
 });
 
 /**
@@ -604,13 +672,15 @@ export const commitBatch = retried(async function commitBatch(captureId, batch, 
   // The blobs its entries referred to are used by them no more.
   let grown = 0;
   const blobStore = t.objectStore('blobs');
-  for (const entry of batch.entries ?? []) grown += await countUses(blobStore, captureId, null, entry);
+  for (const entry of batch.entries ?? []) grown += await countUses(blobStore, captureId, null, refsOf(entry));
   const pageStore = t.objectStore('pages');
   for (const key of batch.pageKeys) pageStore.delete(key);
   const eventKeys = batch.eventKeys ?? [];
   if (!keepEvents) {
     const eventStore = t.objectStore('events');
     for (const key of eventKeys) eventStore.delete(key);
+    // As are those its events referred to; events kept here keep theirs.
+    for (const event of batch.events ?? []) grown += await countUses(blobStore, captureId, null, eventRefsOf(event));
   }
   const captures = t.objectStore('captures');
   const record = await wrap(captures.get(captureId));
@@ -641,10 +711,10 @@ export const commitBatch = retried(async function commitBatch(captureId, batch, 
 // A blob's record is { captureId, digest, bytes, encoding, size, uses,
 // state, have } under [captureId, digest] in the blobs store: its digest,
 // its length, 'text' or 'base64', the size of its payload in this browser,
-// 0 when it holds none, how many queued entries refer to it, 'pending'
-// until the server is known to have it, 'present' after, or 'rejected' once
-// it refused it, with `reason`, and whether `have` is asked about it (see
-// blobPlan() in blobs.js).
+// 0 when it holds none, how many queued entries and events refer to it,
+// 'pending' until the server is known to have it, 'present' after, or
+// 'rejected' once it refused it, with `reason`, and whether `have` is asked
+// about it (see blobPlan() in blobs.js).
 //
 // Its payload, a Blob of the text a blob op sends (the body's UTF-8, or its
 // base64), is { captureId, digest, blob } under the same key in the
@@ -672,18 +742,18 @@ export const commitBatch = retried(async function commitBatch(captureId, batch, 
 let blobBytesKnown = null;
 
 /**
- * Count the uses of the blobs `next` refers to one up and those `before`
- * referred to one down, as an entry is queued, replaced or committed, in
- * the transaction of `store`, the blobs store. A blob that `next` refers to
- * and that has no record is made from `blobs`, the ones toReferences()
- * made; one whose payload went is given it back. One that ends unused
- * loses its payload. Resolves to how many bytes of payload were kept more
- * (or, negative, less).
+ * Count the uses of the blobs in `next` (the digests an entry or an event
+ * refers to) one up and those in `before` one down, as it is queued,
+ * replaced or committed, in the transaction of `store`, the blobs store. A
+ * blob that `next` names and that has no record is made from `blobs`, the
+ * ones toReferences() or a snapshot made; one whose payload went is given
+ * it back. One that ends unused loses its payload. Resolves to how many
+ * bytes of payload were kept more (or, negative, less).
  */
 async function countUses(store, captureId, next, before, blobs = []) {
   const payloads = store.transaction.objectStore('payloads');
-  const now = next ? referencesOf([next]) : new Set();
-  const then = before ? referencesOf([before]) : new Set();
+  const now = next ?? new Set();
+  const then = before ?? new Set();
   let grown = 0;
   for (const digest of new Set([...now, ...then])) {
     const change = (now.has(digest) ? 1 : 0) - (then.has(digest) ? 1 : 0);

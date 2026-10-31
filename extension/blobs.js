@@ -64,25 +64,44 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
  * UTF-8 length of anything else.
  */
 export function jsonStringBytes(text) {
+  return jsonWalk(text, Infinity).bytes;
+}
+
+/**
+ * The length of the longest start of `text` whose JSON string, counted as
+ * jsonStringBytes() counts it, takes at most `max` bytes: where a text too
+ * large for one blob op is cut. A surrogate pair is never cut in two.
+ */
+export function jsonStringPrefix(text, max) {
+  return jsonWalk(text, max).end;
+}
+
+/** jsonStringBytes() of `text`, and how much of it is read before it would pass `max`: { bytes, end }. */
+function jsonWalk(text, max) {
   let n = 2;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
+    let add;
+    let pair = false;
     if (c < 0x80) {
-      if (c === 0x22 || c === 0x5c) n += 2;
-      else if (c >= 0x20) n += 1;
-      else n += c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d ? 2 : 6;
+      if (c === 0x22 || c === 0x5c) add = 2;
+      else if (c >= 0x20) add = 1;
+      else add = c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d ? 2 : 6;
     } else if (c < 0x800) {
-      n += 2;
+      add = 2;
     } else if (c >= 0xd800 && c <= 0xdbff && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
-      n += 4;
-      i += 1;
+      add = 4;
+      pair = true;
     } else if (c >= 0xd800 && c <= 0xdfff) {
-      n += 6;
+      add = 6;
     } else {
-      n += 3;
+      add = 3;
     }
+    if (n + add > max) return { bytes: n, end: i };
+    n += add;
+    if (pair) i += 1;
   }
-  return n;
+  return { bytes: n, end: text.length };
 }
 
 /** The member a blob op sends its payload in: `data` for base64, `text` for text. */
@@ -189,21 +208,23 @@ export function payloadFor(stored, base64) {
  *
  * Resolves to { digest, bytes, encoding, payload }: the digest of the
  * blob's bytes, their number, 'text' or 'base64', and the text a blob op
- * sends, which is the body's own.
+ * sends, which is the body's own. `minBytes` is the smallest made a blob:
+ * BLOB_MIN_BYTES, or 1 for what a snapshot names, which is a blob at any
+ * size (see toReferences()).
  */
-export async function bodyBlob(holder, base64) {
+export async function bodyBlob(holder, base64, minBytes = BLOB_MIN_BYTES) {
   if (!isObject(holder) || typeof holder.text !== 'string') return null;
   const { text } = holder;
   let bytes;
   if (base64) {
-    if (base64Bytes(text) < BLOB_MIN_BYTES || !canonicalBase64(text)) return null;
+    if (base64Bytes(text) < minBytes || !canonicalBase64(text)) return null;
     bytes = base64ToBytes(text);
   } else {
     // No UTF-16 unit takes more than three bytes in UTF-8.
-    if (text.length * 3 < BLOB_MIN_BYTES || !text.isWellFormed()) return null;
+    if (text.length * 3 < minBytes || !text.isWellFormed()) return null;
     bytes = new TextEncoder().encode(text);
   }
-  if (bytes.length < BLOB_MIN_BYTES) return null;
+  if (bytes.length < minBytes) return null;
   return { digest: await sha256(bytes), bytes: bytes.length, encoding: base64 ? 'base64' : 'text', payload: text };
 }
 
@@ -252,16 +273,25 @@ const withHolder = (entry, { part, member }, next) => ({ ...entry, [part]: { ...
  * gives back, taking its room in the queue (see countUses() in store.js);
  * null otherwise. Masking ran before, so what is hashed is what is kept.
  *
+ * `large` makes a body of BLOB_MIN_BYTES or more a blob, as for a capture
+ * that keeps every body with no limit; `asset`, for a capture that records
+ * snapshots, says whether the entry is a stylesheet, font, image or media
+ * resource (isAsset() in snapshots.js), whose response body is a blob at
+ * any size, for a snapshot to name it by its digest (design 3.2).
+ *
  * Resolves to { entry, blobs: [{ digest, bytes, encoding, payload }] }; the
  * entry is `entry` itself when no body changed.
  */
-export async function toReferences(entry, { captureId, project, maxOpBytes, limitKnown = true, room = Infinity, kept = async () => null }) {
+export async function toReferences(entry, { captureId, project, maxOpBytes, limitKnown = true, room = Infinity, kept = async () => null, large = true, asset = () => false }) {
   let out = entry;
   const blobs = [];
   let left = room;
+  const anySize = asset(entry);
   for (const place of PLACES) {
     const holder = out?.[place.part]?.[place.member];
-    const blob = await bodyBlob(holder, place.base64(holder));
+    const min = anySize && place.part === 'response' ? 1 : large ? BLOB_MIN_BYTES : Infinity;
+    if (min === Infinity) continue;
+    const blob = await bodyBlob(holder, place.base64(holder), min);
     if (!blob) continue;
     const known = blobs.some((b) => b.digest === blob.digest);
     const tooLarge = !known && blobOpBytes({ captureId, project, ...blob }) > maxOpBytes;
@@ -346,6 +376,45 @@ export function withoutBlobs(entry, reasons) {
     if (digest && reasons.has(digest)) out = withHolder(out, place, skippedBody(place.member, holder, reasons.get(digest)));
   }
   return out;
+}
+
+/**
+ * `event` with each reference under its detail whose digest is in `reasons`
+ * (a Map of digest to reason) left out, as a body is left out of an entry
+ * (see withoutBlobs()): its `_blob` dropped and `_blobSkipped: <reason>` in
+ * its place, the rest of the object kept. With `reasons` null, every
+ * reference is left out, for `all` ('server-unsupported'), as an event is
+ * sent to a server that does not take blobs: nothing under an event's
+ * detail is put back inline (design 7.6). The event itself when none is.
+ */
+export function withoutEventBlobs(event, reasons, all = 'server-unsupported') {
+  if (!isObject(event) || !isObject(event.detail)) return event;
+  let changed = false;
+  const walk = (value) => {
+    if (Array.isArray(value)) {
+      const next = value.map(walk);
+      return next.some((v, i) => v !== value[i]) ? next : value;
+    }
+    if (!isObject(value)) return value;
+    const digest = referenceDigest(value);
+    if (digest && (reasons === null || reasons.has(digest))) {
+      changed = true;
+      const { _blob, ...rest } = value;
+      return { ...rest, _blobSkipped: reasons === null ? all : reasons.get(digest) };
+    }
+    let out = value;
+    for (const [key, child] of Object.entries(value)) {
+      if (child === null || typeof child !== 'object') continue;
+      const next = walk(child);
+      if (next !== child) {
+        if (out === value) out = { ...value };
+        out[key] = next;
+      }
+    }
+    return out;
+  };
+  const detail = walk(event.detail);
+  return changed ? { ...event, detail } : event;
 }
 
 /**
