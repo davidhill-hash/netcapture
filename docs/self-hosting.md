@@ -374,9 +374,12 @@ schedule them on Hobby. `--dry-run` says what it would remove, and
 all deleted included. It drives the sweep a request at a time
 ([protocol](protocol.md#delete-apicapturesviewblobs-sweep-blobs)). A sweep
 removes the files of blobs, and on filesystem storage the directories it
-leaves empty, the project's own once it has no blob. Because captures, and
-the bodies kept as blobs, contain session credentials, delete them when they
-are no longer needed.
+leaves empty, the project's own once it has no blob. On filesystem storage a
+sweep waits for the uploads under way in its own process and cannot see
+another's, so run one server for each data directory: with two on one
+directory, a sweep on one can remove a blob an upload on the other is about to
+refer to. Because captures, and the bodies kept as blobs, contain session
+credentials, delete them when they are no longer needed.
 
 ## Reference server
 

@@ -162,8 +162,9 @@ project uses [Semantic Versioning](https://semver.org/).
   through, a project being recorded is not swept, and the check is one read,
   whatever the project holds. A write already under way when a sweep begins
   made its first removal of no mark, so a removal also waits it out: on files,
-  where a server counts what it is doing, it answers `409` while an upload of
-  the project is under way, and on Vercel Blob, where functions cannot see each
+  where a server counts what it is doing, and which takes one server for each
+  data directory, it answers `409` while an upload of the project is under
+  way, and on Vercel Blob, where functions cannot see each
   other, it answers `503` with `Retry-After` until 70 seconds after the mark,
   the 60 a function may run and ten more, which a sweep then takes at the least,
   and which `gc` waits out. A refs file that cannot be read fails its page,
