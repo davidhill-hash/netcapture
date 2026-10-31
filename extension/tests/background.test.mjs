@@ -2766,6 +2766,56 @@ const entry = (path) => ({
   });
 }
 
+// The same when the first answer comes with an upload's handshake, after the
+// Start's found no server, and a write is under way, so that what is taken
+// back waits behind it: the upload goes after it.
+{
+  const VIEW = 'https://view.example.test';
+  storage.serverFeatures = { serverBase: storage.serverBase, features: ['policy', 'events'], maxChunkBytes: null, viewOrigin: null, at: Date.now() };
+  server.features = ['policy', 'events'];
+  server.viewOrigin = VIEW;
+  server.delay = 0;
+  server.stalls = false;
+  const answering = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    if ((init.method || 'GET') === 'GET') throw new TypeError('Failed to fetch');
+    return answering(url, init);
+  };
+  tabs.push({ id: 42, url: `${VIEW}/view/held-token/s/abc`, title: 'A held snapshot' });
+  const capture = await send({ type: 'start', label: 'late-origin-held', project: 'acme-shop' });
+  await until(() => held.has(42), 'the tab attached with no answer yet');
+  bodies.heldThere = '{"view":1}';
+  bodies.heldWrite = '{"ok":true}';
+  const finished = (id, tabId, url) => {
+    listeners.debuggerEvent({ tabId }, 'Network.requestWillBeSent', { requestId: id, loaderId: 'L1', wallTime: 1_756_000_000, timestamp: 1000, type: 'Fetch', request: { url, method: 'GET', headers: {} } });
+    listeners.debuggerEvent({ tabId }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+    listeners.debuggerEvent({ tabId }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1 });
+  };
+  finished('heldThere', 42, `${VIEW}/view/held-token/b/done`);
+  const queuedBefore = Date.now() + 5_000;
+  while (!(await store.counts(capture.captureId)).entries && Date.now() < queuedBefore) await new Promise((resolve) => setTimeout(resolve, 1));
+  const writing = idb.hold((name, method) => name === 'entries' && method === 'add');
+  finished('heldWrite', 7, 'https://example.com/api/held');
+  await writing.reached;
+  globalThis.fetch = answering;
+  const pushed = alarmFires();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  writing.release();
+  await pushed;
+  await until(() => !held.has(42), 'the tab let go once the origin was learnt');
+  await stopAndDrain();
+  tabs.splice(tabs.findIndex((t) => t.id === 42), 1);
+  server.viewOrigin = null;
+  server.features = null;
+  const sent = chunks(capture.captureId);
+  const urls = sent.flatMap((c) => c.entries).map((e) => e.request.url);
+  check('an upload whose handshake learns the view origin goes after what that takes back, and a write under way, its token not with it', () => {
+    assert.ok(urls.includes('https://example.com/api/held'), JSON.stringify(urls));
+    assert.ok(!urls.some((url) => url.startsWith(VIEW)), JSON.stringify(urls));
+    assert.ok(!JSON.stringify(sent).includes('held-token') && !JSON.stringify(sent).includes('A held snapshot'), JSON.stringify(sent).slice(0, 400));
+  });
+}
+
 // --- one tab attached by two tab events at once -----------------------------
 {
   // A tab opened from a link: Chrome reports it created, then loading, before

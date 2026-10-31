@@ -1453,6 +1453,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
     inflight: new Set(),
     /** Serialises IndexedDB writes, which must stay ordered. */
     writes: Promise.resolve(),
+    /** What a view origin learnt late is taking back, which an upload goes after (see viewOriginLearnt()). */
+    takingBack: null,
     /** What it could not keep, as the state counts it (see notKept()), from before a restart for a resume. */
     notKept: resume?.notKept ?? null,
     stopping: false,
@@ -2554,14 +2556,14 @@ function rememberFeatures(serverBase, { features, maxChunkBytes = null, viewOrig
  * the capture did not know it: tabs showing it now are let go, as a tab that
  * goes there is (see attachTab()), a frame of it in a recorded page has
  * nothing kept (see Capture.onServer), and what was queued there meanwhile,
- * a token in its URLs among it, goes (see takeBackServerPages()). The agent's
- * registration stays as it is: no agent is armed there, and the next Start
- * excludes it.
+ * a token in its URLs among it, goes (see takeBackServerPages()), before any
+ * upload (see uploadQueued()). The agent's registration stays as it is: no
+ * agent is armed there, and the next Start excludes it.
  */
 function viewOriginLearnt(serverBase, origin) {
   const run = live;
   if (!origin || !run?.capture || run.config.serverBase !== serverBase || !run.capture.addServerOrigin(origin)) return;
-  takeBackServerPages(run);
+  run.takingBack = takeBackServerPages(run);
   chrome.tabs
     .query({})
     .then((tabs) => Promise.all(tabs.filter((tab) => tab.id != null && run.capture.onServer(tab.pendingUrl || tab.url)).map((tab) => letGo(run, tab.id))))
@@ -2746,6 +2748,8 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
     await ctx.pinning;
     record = (await store.getCapture(captureId)) ?? record;
   }
+  // What the handshake took back waits behind the writes under way, and goes first.
+  if (live?.captureId === captureId) await live.takingBack;
   // Whether the events go, as this handshake says, kept for the popup.
   record = await noteServerEvents(record, ctx);
 
