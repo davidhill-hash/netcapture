@@ -167,13 +167,13 @@ because the storage asks to be retried later, and a `409` of a
 
 | Status | Meaning |
 |---|---|
-| `400` | Malformed name, `seq`, `n`, `op`, cursor (`before`, `after`) or body; a required parameter is missing; a blob refused by its checks (see [`op: "blob"`](#op-blob)) |
+| `400` | Malformed name, `seq`, `n`, `op`, cursor (`before`, `after`, `cursor`) or body; a required parameter is missing; a blob refused by its checks (see [`op: "blob"`](#op-blob)) |
 | `401` | Missing or incorrect secret |
 | `404` | No such capture in that project; `finish` for an unknown capture; `n` out of range, of an entry or an event; no chunk at that `seq` |
 | `405` | Method not supported by the route |
-| `409` | A [sweep](#delete-apicapturesviewblobs-sweep-blobs) found its project written while it ran, and removed nothing. The response carries `Retry-After`, in seconds, and the same number as `retryAfter` in its body. |
+| `409` | A [sweep](#delete-apicapturesviewblobs-sweep-blobs) found its project written since it began, and removed nothing in that request. The response carries `Retry-After`, in seconds, and the same number as `retryAfter` in its body. |
 | `413` | Chunk, or any other request body, larger than `maxChunkBytes` after decompression |
-| `503` | The storage asks to be retried later, as Vercel Blob does when it rate-limits a store. The response may carry `Retry-After`, in seconds, and the same number as `retryAfter` in its body; a client waits at least that long before it retries. |
+| `503` | The storage asks to be retried later, as Vercel Blob does when it rate-limits a store, or a removal of a [sweep](#delete-apicapturesviewblobs-sweep-blobs) waits for what was under way when it began. The response may carry `Retry-After`, in seconds, and the same number as `retryAfter` in its body; a client waits at least that long before it retries. |
 | `5xx` | Storage or server failure. Clients retry later. |
 
 ## Versioning
@@ -245,7 +245,7 @@ server lists it.
 |---|---|
 | `policy` | A `start` carries the capture's recording settings, which the server keeps with its metadata |
 | `events` | A `chunk` carries page activity as events, which the server keeps by `seq` and serves as `view=events`, `view=event` and the download's `log._events`; index rows carry the fields that join an entry to the events |
-| `blobs` | Large content is stored once per project, by its SHA-256: a client asks which blobs a project lacks (`have`) and uploads each once (`blob`), which the server checks before it stores it; chunks refer to blobs, and a chunk's reply counts the blobs it refers to (`refs`); the HAR download and `view=entry` put a body's content back, `view=blob` serves a blob, and `view=search&blobs=on` searches text blobs; `view=blobs` reports a project's blobs, and a sweep removes those no capture refers to |
+| `blobs` | Large content is stored once per project, by its SHA-256: a client asks which blobs a project lacks (`have`) and uploads each once (`blob`), which the server checks before it stores it; chunks refer to blobs, and a chunk's reply counts the blobs it refers to (`refs`); the HAR download and `view=entry` put a body's content back, `view=blob` serves a blob, and `view=search&blobs=on` searches text blobs; `view=blobs` walks a project's blobs and references a page at a time, and a sweep removes those no capture refers to |
 
 ### `policy`
 
@@ -362,7 +362,8 @@ A blob stays stored when no capture refers to it any more, as when the
 captures that did are deleted, until a
 [sweep](#delete-apicapturesviewblobs-sweep-blobs) of its project, which a
 client asks for, removes it; [`view=blobs`](#get-apicapturesviewblobs-report-blobs)
-says how many blobs a project has and how many a sweep would remove. A
+gives a client, a page at a time, what it takes to say how many blobs a
+project has and how many a sweep would remove. A
 server never sweeps on its own, and deleting a capture never starts one.
 The servers in this repository list the feature only when their operator
 names it in `NETCAPTURE_FEATURES` ([docs/self-hosting.md](self-hosting.md#blobs-on-vercel)).
@@ -433,7 +434,8 @@ accepted and stored all the same.
    serves blobs with [`view=blob`](#viewblob) (see [Reads](#reads)).
 7. **Searches text blobs** with [`view=search&blobs=on`](#viewsearch).
 8. **Says which index rows have a body in a blob** ([Index rows](#index-rows)).
-9. **Reports a project's blobs** with [`view=blobs`](#get-apicapturesviewblobs-report-blobs),
+9. **Reports a project's blobs,** a bounded page at a time, with
+   [`view=blobs`](#get-apicapturesviewblobs-report-blobs),
    and **removes those no capture refers to** when a client asks for a
    [sweep](#delete-apicapturesviewblobs-sweep-blobs), never otherwise, and
    never while the project is being written.
@@ -786,112 +788,196 @@ refers to.
 
 With the [`blobs`](#blobs) feature. Removes nothing.
 
-`GET /api/captures?view=blobs&project={project}[&grace={seconds}]` reports
-one project's blobs, and which of them a sweep given the same `grace` would
-remove now:
+A project can hold more blobs and references than one request can read, so
+this view is a walk: a client asks for one page at a time, and follows
+`cursor` until a reply has none. Each page is a bounded amount of work for
+the server, however much the project holds, and it is the client that joins
+what the pages say.
+
+`GET /api/captures?view=blobs&project={project}[&limit={n}][&cursor={cursor}][&sweep={sweep}]`
+walks one project, its blobs first and then the references its captures keep:
 
 ```json
 {
   "project": "blog",
-  "blobs": 1212,
-  "bytes": 316041625,
-  "referenced": 1124,
-  "unreferenced": 88,
-  "unreferencedBytes": 42991616,
-  "grace": 86400,
-  "removable": 88,
-  "removableBytes": 42991616
+  "blobs": [
+    { "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "bytes": 1931774, "age": 172845 }
+  ],
+  "refs": [],
+  "cursor": "eyJwcm9qZWN0IjoiYmxvZyIsIndhbGsiOiJibG9icyIsImF0IjpudWxsfQ"
 }
 ```
 
 | Field | Description |
 |---|---|
-| `blobs`, `bytes` | How many blobs the project has, and their stored size |
-| `referenced` | How many of them a capture of the project refers to, by the references the server keeps for each `seq` |
-| `unreferenced`, `unreferencedBytes` | How many no capture refers to, and their stored size |
-| `grace` | The `grace` of the request, in seconds: 86400, a day, when it gives none |
-| `removable`, `removableBytes` | Of the unreferenced, how many were stored more than `grace` seconds ago, which a sweep would remove, and their stored size |
+| `blobs` | Blobs of the project: each one's `digest`, `bytes`, its stored size, which can be compressed ([Storage layout](#storage-layout)), and `age`, how long ago it was stored, in whole seconds |
+| `refs` | Digests that references the project keeps name, the references of the `seq`s of its captures, whether or not the project has those blobs |
+| `cursor` | Where the next page begins. Send it back as it is. The last page has none |
 
-Sizes are of what is stored, which can be compressed ([Storage
-layout](#storage-layout)). `grace` is an integer of 0 or more; anything else
-is `400`, and so is a `project` that is not a valid name.
+- A blob no page's `refs` names is one no capture refers to. Once every page
+  has been read, a client can tell the blobs that are referred to from those
+  that are not, how many and of what size, and with `age` how many a
+  [sweep](#delete-apicapturesviewblobs-sweep-blobs) would remove. A client
+  decides nothing from part of a walk: a page that failed leaves the walk
+  unfinished, and it asks for that page again, with the same `cursor`, or
+  stops.
+- A page can hold blobs or references or neither, and still have a `cursor`.
+  The servers in this repository give every blob before any reference, so
+  that a reference stored while the blobs are listed is in the walk, but a
+  client does not depend on the order, and a digest can come in `refs` more
+  than once.
+- `limit` asks for at most that many blobs, or stored lists of references, in
+  a page. It is an integer of 1 or more, and asks for no more than the
+  server gives anyway: anything else is `400`.
+- A malformed `cursor`, or one a walk of another project gave, is `400`, and
+  so is a `project` that is not a valid name.
+- `sweep` names the [sweep](#delete-apicapturesviewblobs-sweep-blobs) the walk
+  is for, whose mark the server then reads first: a page answers `409`, as a
+  removal does, once it is gone. A malformed `sweep`, or one without a
+  `project`, is `400`.
+- A walk is no snapshot: what is stored while a client walks can be in it or
+  not, and a blob can be gone by its last page. Only a
+  [sweep](#delete-apicapturesviewblobs-sweep-blobs) needs to know, and it has
+  its own check.
 
-Without `project`, `GET /api/captures?view=blobs` lists every project that
-has at least one blob, ordered by name, a project whose captures are all
-deleted included, which [`view=projects`](#get-apicapturesviewprojects-list-projects)
-does not list:
+**What a page costs.** The servers in this repository list at most 1,000
+blobs in a page, or make one listing of the project's capture objects and
+read at most 200 stored lists of references from it, and at most 2 MB of
+them, or one larger, and on a filesystem read at most 1,000 directories in
+either. The time a page takes therefore does not depend on how many
+references the project keeps; docs/self-hosting.md says what was measured.
+A server keeps to bounds of its own, so that a page answers well within 20
+seconds, as every request must, however much the project holds. A store that
+limits how fast it can be read ends a page early, with what it read and a
+`cursor` from there, so that a walk goes forward whatever the limit. One that
+has read nothing is a `503` with `Retry-After`, as any request meets it, after
+which a client asks for the same page again.
+
+Without `project`, `GET /api/captures?view=blobs[&limit={n}][&cursor={cursor}]`
+walks every project that has at least one blob, by name, a project whose
+captures are all deleted included, which
+[`view=projects`](#get-apicapturesviewprojects-list-projects) does not list:
 
 ```json
-{ "projects": [{ "project": "blog", "blobs": 1212, "bytes": 316041625 }] }
+{ "projects": [{ "project": "blog", "blobs": 1000, "bytes": 260441625 }], "cursor": "eyJwcm9qZWN0IjpudWxsLCJ3YWxrIjoiYmxvYnMiLCJhdCI6bnVsbH0" }
 ```
 
-Both read every blob's listing, and the report every reference its project
-keeps, so a client asks for them when a person does, not on every page it
-shows. A server sends nothing of a report, or of a sweep, until it has
-read them all, which for a large project can take minutes: a client waits
-for one longer than for other requests (`netcapture gc` waits 330 seconds
-for a server to send something, as the application may run for 300).
+Each row says what that page found of the project: a project with more blobs
+than a page holds has a row in each, and a client adds them up.
 
 ## `DELETE /api/captures?view=blobs`: sweep blobs
 
 With the [`blobs`](#blobs) feature.
-`DELETE /api/captures?view=blobs&project={project}[&grace={seconds}]` removes
-the project's blobs that no capture of the project refers to and that were
-stored more than `grace` seconds before the sweep began, a day when the
-request gives no `grace`. `grace=0` removes every blob no capture refers
-to that was stored before the sweep began, however recent: a client that
-uploads a blob before the chunk that refers to it, as clients do, can lose
-it to such a sweep while it records.
 
-```
-200 { "ok": true, "removed": 88, "bytes": 42991616, "kept": 1124, "keptBytes": 273050009 }
-```
+A sweep removes the blobs of a project that no capture refers to. Which those
+are takes a whole [walk](#get-apicapturesviewblobs-report-blobs) of the
+project to find out, more than one request can do, so a client drives a sweep,
+in three steps, each a bounded amount of work for the server:
 
-`removed` and `bytes` count the blobs removed, and their stored size;
-`kept` and `keptBytes` those the project has after the sweep.
+1. **Begin.** `DELETE /api/captures?view=blobs&project={project}` stores a
+   **mark** for the project, in place of any it had, and answers its id:
 
-A server can remove only some of the blobs a sweep chose, the oldest first,
-so that one request does a bounded amount of work: it then adds
-`"more": true`, and counts what it left in `kept`. A client that wants the
-project swept to the end sends the sweep again until a reply has no `more`,
-or one that removed nothing. The servers in this repository remove at most
-1,000 blobs a sweep. Each sweep makes its own check (below) before it
-removes anything, so a write while one removes blobs is seen by the next.
+   ```
+   200 { "ok": true, "sweep": "8c1f0d5e2b7a4c39a6e4f1d2c3b4a596" }
+   ```
+
+   The id is a string the client sends back as it is.
+
+2. **Walk.** The client reads every page of `GET
+   /api/captures?view=blobs&project={project}&sweep={sweep}`, from the first.
+   The blobs it may name are those no page's `refs` names and that are as old
+   as it wants them to be. With `sweep`, a page answers the `409` below as soon
+   as the mark is gone, so that a client does not read the rest of a project
+   for nothing, and a cursor belongs to that walk: one from any other is `400`.
+   The last page says `walked`, a string the client sends back as it is. A
+   page that has a `cursor` has none.
+3. **Remove.** `DELETE /api/captures?view=blobs&project={project}&sweep={sweep}`
+   with a JSON body removes the blobs it names, at most 1,000 in a request. A
+   client with more sends more. Each request carries the `walked` of the walk.
+   `last: true` on the final request, with an empty list when there is nothing
+   to remove, takes the mark away:
+
+   ```json
+   { "digests": ["sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"], "walked": "5f3a9c0e1b7d", "last": true }
+   ```
+
+   ```
+   200 { "ok": true, "removed": ["sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"] }
+   ```
+
+   `removed` lists digests of the request that the project no longer has. A
+   server leaves out one the project never had when it can tell, but a store
+   whose delete succeeds either way cannot, and lists it, so `removed` says
+   what is gone, not that this request took it away; `have` says what a project
+   has. A client that named what its walk found adds up what it removed from
+   the `bytes` the walk gave. A removal that failed, as with a `503`, can be
+   sent again as it was.
 
 - `project` is required: a sweep without one, or with one that is not a
-  valid name, is `400`. There is no default project. `grace` is read as for
-  the report.
+  valid name, is `400`. There is no default project. So is a removal with a
+  malformed `sweep`, without a list of digests, with a digest that is
+  malformed, or with more than 1,000, and one without the `walked` of this
+  sweep's walk, which removes nothing, whatever it names.
 - A sweep removes blobs of its project alone.
-- **A project that is written while a sweep runs is not swept.** When a
-  capture of the project is started, sent a chunk or finished, or a blob is
-  uploaded to it, a blob it has already included, from the moment the sweep
-  begins, the sweep removes nothing and answers
+- **A project that is written while a sweep runs is not swept.** Every
+  [`POST /api/ingest`](#post-apiingest-upload) operation that can add a
+  reference, or lead a client to add one, removes the project's mark: a
+  `chunk` with references, a `blob` and a `have`, when it begins, and the two
+  that store something again once the references or the blob are stored,
+  before the chunk is stored. A `start`, a `finish` and a `chunk` with no
+  references add none, and need not: a server that removes the mark for those
+  too is within the protocol. A removal reads the mark immediately before it
+  removes anything. When the mark is gone, or is another sweep's, it removes
+  nothing and answers
   `409 { "error": "project written during sweep", "retryAfter": 600 }` with
-  `Retry-After`. A sweep of a project that is being recorded therefore
-  usually removes nothing, and one that runs between two of its uploads
-  removes no blob uploaded within the grace, as its newest are. The servers in this repository list the project's objects, its blobs and then its captures, read every
-  reference their listing names, choose the blobs to remove, and list the
-  project again, in the same order, immediately before they remove
-  anything, so that a reference written while the blobs are listed is in
-  the listing of the captures: an object stored
-  at or after the moment the sweep began, by the storage's time, an object
-  added or written again between the two listings, or, on filesystem
-  storage, a write still in progress when the second is made (Vercel Blob
-  lists no write before it is complete), is a write. Writing each chunk's references
-  before the chunk makes a chunk that refers to a blob the sweep chose one
-  such write.
-- A write that comes after that last check is not seen. A client that
-  `have` told a blob was there, and that sends a chunk referring to it just
-  after a sweep removed it, refers to a blob the project lacks, which reads
-  give as `_blobMissing` ([Reads](#reads)), never as other bytes. The grace
+  `Retry-After`. A sweep of a project that is being recorded with bodies stored
+  as blobs therefore usually stops at once.
+- **Why that keeps every blob a chunk refers to.** A server writes a chunk's
+  references before the chunk, and never changes them
+  ([Storage layout](#storage-layout)). The walk comes after the mark, so a
+  reference it did not see was written after the mark, and the operation that
+  wrote it removed the mark, before it stored its chunk. A mark still there
+  says there is no such reference. The check is one read, however large the
+  project is; each removal makes it again, so a write while blobs are removed
+  is seen by the next, and no sweep removes more than one batch of blobs
+  past a write. Deleting a capture is no write: it only removes references,
+  and a sweep goes on.
+- **An operation already under way when a sweep begins.** Its first removal of
+  the mark came before there was a mark, and what it stores can land behind the
+  walk. Its second removal stops the sweep only if it comes before the sweep's
+  last check, so a server removes nothing while an operation that began before
+  the mark can still be running. A server of one process counts its operations,
+  and answers a removal the `409` above while one of the project is under way.
+  A server that cannot see them all, as functions on a serverless platform
+  cannot one another, waits out the longest an operation can run: until then a
+  removal removes nothing and answers `503` with `Retry-After`, the seconds
+  left, and the same number as `retryAfter`. A client waits that long and sends
+  it again, as for any `503`. A walk that took as long has nothing to wait for.
+- A write that comes after the last check is not seen. A client that `have`
+  told a blob was there, before the sweep began, and that sends a chunk
+  referring to it after the removal, refers to a blob the project lacks,
+  which reads give as `_blobMissing` ([Reads](#reads)), never as other
+  bytes. The same goes for an operation that begins after the last check and
+  lands before the blob is gone.
+- **The client chooses, and the server removes what it is told.** No request
+  of a server's can tell whether a blob is referred to, which takes every
+  reference of the project: a server checks the mark, and that a whole walk
+  of this sweep was made (`walked`), and that is all. So a client names a blob
+  only from that walk, and stops at a page that failed. How old a blob must be is the client's to
+  say too. A client that names a blob uploaded a moment ago can remove one
+  that a recording has uploaded and not yet referred to, so it keeps a
+  grace (`netcapture gc` keeps a day unless it is told otherwise). The grace
   counts from a blob's upload, not from when no capture referred to it any
-  more, so it keeps this from the blobs uploaded within it alone: a blob
-  uploaded longer ago is removed by a sweep as soon as no capture refers to
-  it, as just after the last capture that did is deleted, also while a
-  client recording to the project is about to refer to it again.
+  more: a blob uploaded longer ago can go as soon as the last capture that
+  referred to it is deleted.
+- A client that stops part-way leaves its mark behind, which does no harm:
+  the next write removes it, and the next sweep replaces it. Blobs it
+  removed by then stay removed. A mark never expires, and needs no cleaning
+  up.
 - A storage that caches reads can serve a removed blob for a short time
   after ([`view=blob`](#viewblob)). A client checks what a sweep removed
-  with `have`, which does not read the cache.
+  with `have`, which does not read the cache, and which ends any sweep of the
+  project.
 
 A server without the feature does not know `view=blobs`: it answers this
 request as a delete without an `id`, with `400`, and the report as the
@@ -1245,6 +1331,7 @@ captures/{project}/{id}/events/000001.json      events of chunk 1, as received, 
 captures/{project}/{id}/refs/000001/{hex}.json  digests a chunk sent as seq 1 refers to, sorted: one file for each set sent, {hex} the SHA-256 of the file (the blobs feature)
 blobs/{project}/sha256/{hh}/{hex}               a blob: {hex} its digest's hex digits, {hh} the first two of them (the blobs feature)
 blobs/{project}/tmp/{random}.tmp                a blob being written, on a filesystem
+blobs/{project}/sweep.json                      the mark of a sweep of the project, if one is under way: {"sweep": id}, and "at", when it was stored, where a removal waits from it
 ```
 
 Chunk file names are `seq` zero-padded to six digits so that lexical order is
@@ -1265,6 +1352,10 @@ there is no separate index.
   a digest's form before it becomes part of a path, and keep the paths of
   blobs inside `blobs/{project}/` as they keep a capture's inside its own
   directory.
+- **A sweep's mark** is one small object at a fixed key, so that a sweep's
+  check is one read, and an operation's removal of it is one delete, however
+  much the project holds. It is at no blob's address, and no listing counts
+  it. Neither server waits for it, or reads it, when it writes.
 - **Refs** are written before their chunk, and never overwritten: each set
   of references a `seq` is sent with is a file of its own, the digests
   sorted, as JSON, named by the SHA-256 of those bytes, so that the same

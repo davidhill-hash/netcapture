@@ -23,15 +23,17 @@ const PRELOAD = new URL('./listen-preload.mjs', import.meta.url).href;
  * env adds variables (NETCAPTURE_MAX_CHUNK_BYTES, ...); NETCAPTURE_SECRET is
  * SECRET unless env says otherwise. `port` reuses a port, for a server that is
  * stopped and started again at the same address, as the extension knows it.
- * Resolves to { url, port, dataDir, pid, logFile, stop }.
+ * `imports` are more modules to preload, by URL. Resolves to { url, port,
+ * dataDir, pid, logFile, stop }.
  */
-export async function startReferenceServer({ dataDir, env = {}, script = REFERENCE_SERVER, port = 0 } = {}) {
+export async function startReferenceServer({ dataDir, env = {}, script = REFERENCE_SERVER, port = 0, imports = [] } = {}) {
   if (!dataDir) throw new Error('startReferenceServer: dataDir is required');
   dataDir = resolve(dataDir); // the server resolves a relative path against its own cwd
   await mkdir(dataDir, { recursive: true });
   const logFile = join(dataDir, 'reference-server.log');
   const log = createWriteStream(logFile, { flags: 'a' });
-  const child = spawn(process.execPath, ['--import', PRELOAD, script, dataDir, '--port', String(port)], {
+  const preloads = [PRELOAD, ...imports].flatMap((url) => ['--import', url]);
+  const child = spawn(process.execPath, [...preloads, script, dataDir, '--port', String(port)], {
     cwd: dataDir,
     env: { PATH: process.env.PATH, HOME: process.env.HOME, NETCAPTURE_SECRET: SECRET, ...env },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],

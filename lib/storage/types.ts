@@ -94,39 +94,40 @@ export interface ProjectSummary {
   newest: string | null;
 }
 
-/**
- * One object stored for a project, as the blobs feature's report and sweep
- * list them (lib/sweep.ts): a file or an object under captures/<project>/ or
- * blobs/<project>/.
- */
-export interface StoredObject {
-  /** Its key, slash-separated from the storage's root: `captures/<project>/...` or `blobs/<project>/...`. */
-  key: string;
+/** A blob, as one page of a listing gives it (the blobs feature). */
+export interface ListedBlob {
+  project: string;
+  digest: string;
   /** Its stored size, in bytes. */
   size: number;
   /** When it was last written, in milliseconds since the epoch, by the storage's clock. */
   written: number;
-  /**
-   * What changes whenever the object is written again, the same bytes
-   * included: two listings that give a key the same version saw the same
-   * write of it.
-   */
-  version: string;
-  /**
-   * Whether it is the temporary file of a write in progress, which the
-   * backend renames into place once it is written, where a backend has
-   * such files: one younger than a write that never finished would be.
-   */
-  pending?: boolean;
 }
 
-/** A project that has blobs, as view=blobs without a project lists it. */
-export interface BlobTotals {
-  project: string;
-  /** How many blobs it has. */
-  blobs: number;
-  /** Their stored size, in bytes. */
-  bytes: number;
+/** One bounded page of a store's blobs: `cursor` asks for the next, and is null after the last. */
+export interface BlobPage {
+  blobs: ListedBlob[];
+  cursor: string | null;
+}
+
+/** One bounded page of the keys of a project's refs objects: `cursor` asks for the next, and is null after the last. */
+export interface RefsPage {
+  keys: string[];
+  cursor: string | null;
+  /** The cursor that goes on after one of `keys`, for a page that gets no further. */
+  after(key: string): string;
+}
+
+/** A sweep's mark, as a store reads it. */
+export interface SweepMark {
+  /** The id of the sweep. */
+  sweep: string;
+  /**
+   * How many seconds a removal of the sweep still waits, for an operation
+   * under way when the mark was stored to have ended, on a store where this
+   * process cannot count them (lib/sweep.ts). 0 on any other.
+   */
+  unsettled: number;
 }
 
 export interface CaptureStore {
@@ -196,30 +197,55 @@ export interface CaptureStore {
 
   // --- the blobs feature's report and sweep (lib/sweep.ts) -------------------
   /**
-   * Every object stored for the project, from one listing of its blobs and
-   * then one of its captures, in that order, so that a refs object written
-   * while the blobs are listed is in it, with their sizes and versions:
-   * nothing is read.
-   * A write in progress is listed too, where the backend can see one (a
-   * file under its temporary name, `pending`), so that two listings tell
-   * whether anything was written between them. A listing that fails throws: one
-   * that left a refs object out would let a sweep free what it lists.
-   * Throws StorageBusy as missingBlobs does.
-   */
-  projectObjects(project: string): Promise<StoredObject[]>;
-  /**
-   * The digests a refs object lists, by the key projectObjects() gave it
+   * The digests a refs object lists, by the key refsPage() gave it
    * (refsObject()), or null when nothing is stored there any more, as when
    * its capture was deleted since it was listed. Throws when it cannot be
    * read, or holds anything but a list of digests, and for a key that is
    * not a refs object's. Throws StorageBusy as missingBlobs does.
    */
   readRefs(key: string): Promise<string[] | null>;
-  /** Every project that has blobs, with how many and their stored size, by project. */
-  blobTotals(): Promise<BlobTotals[]>;
   /**
-   * Removes these blobs of the project, and resolves to the digests of those
-   * it removed. Throws StorageBusy as writeBlob does.
+   * One page of a project's blobs, or with `project` null of every
+   * project's, in the store's order, from `cursor`, which a page before this
+   * one gave, or from the first with null. At most `limit` blobs, from one
+   * listing: what it costs does not grow with what the store holds, and a
+   * page can hold fewer, or none, and still have a next. An object stored
+   * under blobs/ at no blob's address is left out. A listing that fails
+   * throws, and StorageBusy as missingBlobs does.
+   */
+  blobPage(project: string | null, cursor: string | null, limit: number): Promise<BlobPage>;
+  /**
+   * One page of the keys of a project's refs objects, for readRefs(), from
+   * `cursor` as for blobPage(). At most `limit` keys, of at most `maxBytes`
+   * of stored refs together, or one larger object, from one listing, so that
+   * reading them is bounded too. A listing that fails throws: a refs object
+   * left out of a walk would let a sweep free what it lists. Throws
+   * StorageBusy as missingBlobs does.
+   */
+  refsPage(project: string, cursor: string | null, limit: number, maxBytes: number): Promise<RefsPage>;
+  /**
+   * Stores a sweep's mark for the project, in place of any other's, which
+   * then ends that sweep. Throws StorageBusy as writeBlob does.
+   */
+  writeSweepMark(project: string, sweep: string): Promise<void>;
+  /**
+   * The sweep whose mark the project has, or null when it has none, read
+   * past any cache: it is what a sweep checks before it removes anything.
+   * Throws when it cannot be read, and StorageBusy as missingBlobs does.
+   */
+  readSweepMark(project: string): Promise<SweepMark | null>;
+  /**
+   * Removes the project's sweep mark, if it has one, with one call and no
+   * read: every operation that can add a reference makes it. Throws
+   * StorageBusy as writeBlob does.
+   */
+  clearSweep(project: string): Promise<void>;
+  /**
+   * Removes these blobs of the project, and resolves to the digests the
+   * project no longer has: those it removed, or all of them from a backend
+   * that cannot tell whether a digest was stored. Where a backend has
+   * directories, it removes those this left empty, the project's own once
+   * nothing is left in it. Throws StorageBusy as writeBlob does.
    */
   removeBlobs(project: string, digests: string[]): Promise<string[]>;
 

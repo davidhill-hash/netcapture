@@ -14,8 +14,8 @@
 //   node reference-server/tests/too-large.test.mjs
 //   node reference-server/tests/too-large.test.mjs <base-url>
 //
-// With no argument it starts the reference server on a free port with a small
-// chunk limit, in a temporary directory it removes. Given the address of a
+// With no argument it starts the reference server on a free port of
+// 127.0.0.1 with a small chunk limit, in a temporary directory it removes. Given the address of a
 // running server, it tests that server instead, with the secret in
 // NETCAPTURE_SECRET and a chunk over the limit the server advertises, and
 // deletes the capture it wrote. CI runs it this way against the application.
@@ -68,7 +68,7 @@ let server = null;
 if (!given) {
   dir = await mkdtemp(join(tmpdir(), 'netcapture-too-large-'));
   base = `http://127.0.0.1:${await freePort()}`;
-  server = spawn(process.execPath, [SERVER, dir, '--port', new URL(base).port], {
+  server = spawn(process.execPath, [SERVER, dir, '--host', '127.0.0.1', '--port', new URL(base).port], {
     env: { ...process.env, NETCAPTURE_SECRET: SECRET, NETCAPTURE_MAX_CHUNK_BYTES: '10000' },
     stdio: 'ignore',
   });

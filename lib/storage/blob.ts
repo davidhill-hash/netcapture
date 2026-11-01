@@ -46,10 +46,12 @@ import {
   StorageBusy,
   storedArray,
   storedText,
+  sweepKey,
+  sweepOfMark,
   summariseProjects,
   unpacked,
 } from './shared';
-import type { BlobTotals, CaptureMeta, CaptureStore, HarEntry, ProjectSummary, StoredObject } from './types';
+import type { CaptureMeta, CaptureStore, HarEntry, ListedBlob, ProjectSummary } from './types';
 
 // Every key and listing prefix is built by captureKey() or projectKey(), which
 // refuse a name that is not one. A key is a string here, not a path, but the
@@ -180,31 +182,53 @@ async function listUnder(prefix: string) {
   return found.sort((a, b) => a.pathname.localeCompare(b.pathname));
 }
 
-/**
- * Every object under `prefix`, with what the report and the sweep compare
- * two listings by (lib/sweep.ts): a put changes an object's upload time and,
- * for other bytes, its ETag. Paged through to the end, one list() call a
- * thousand objects, an advanced operation each; a page that fails throws, as
- * blobFailure() gives it.
- */
-async function objectsUnder(prefix: string): Promise<StoredObject[]> {
-  const found: StoredObject[] = [];
-  let cursor: string | undefined;
-  do {
-    let page;
-    try {
-      page = await list({ prefix, cursor, limit: 1000 });
-    } catch (err) {
-      throw blobFailure(err);
-    }
-    for (const blob of page.blobs) {
-      const written = new Date(blob.uploadedAt).getTime();
-      found.push({ key: blob.pathname, size: blob.size, written, version: `${blob.size}:${written}:${blob.etag ?? ''}` });
-    }
-    cursor = page.hasMore ? page.cursor : undefined;
-  } while (cursor);
-  return found;
+/** One list() call, failing as writeJson() does. */
+async function listed(options: { prefix: string; cursor?: string; limit: number }) {
+  try {
+    return await list(options);
+  } catch (err) {
+    throw blobFailure(err);
+  }
 }
+
+/**
+ * Where a listing goes on from, or null at its end. A listing that has more
+ * and gives no cursor to it throws: taken for its end, it would leave out of
+ * a walk what it did not show, and a sweep would free what those refs list.
+ */
+function nextOf(page: { hasMore: boolean; cursor?: string }): string | null {
+  if (!page.hasMore) return null;
+  if (!page.cursor) throw new Error('a listing has more and gives no cursor to it');
+  return page.cursor;
+}
+
+/** The digests the refs object at `key` lists, read through the cache or past it, or null when that read finds none. */
+async function refsAt(key: string, useCache: boolean): Promise<string[] | null> {
+  let result;
+  try {
+    result = await get(key, { access: 'private', useCache });
+  } catch (err) {
+    if (err instanceof BlobNotFoundError || /not found|404/i.test(String(err))) return null;
+    throw readFailure(err);
+  }
+  if (!result) return null;
+  if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${key}: status ${result.statusCode}`);
+  return refsList(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer())), key);
+}
+
+/**
+ * How long a removal of a sweep waits from the sweep's mark, in seconds. An
+ * operation under way when the mark was stored may still store references the
+ * walk went past, and on Vercel it runs in a function of its own, which no
+ * other can see or count. What bounds it is the time a function may run:
+ * app/api/ingest/route.ts's maxDuration, 60 seconds, which has to stay below
+ * this. The ten beyond it are for SWEEP_MARK_PUT_MS and the clocks of two
+ * functions, which NTP keeps within a second or so of each other.
+ */
+const SWEEP_SETTLE = 70;
+
+/** The longest the put of a mark may take for the time in it to count: part of what SWEEP_SETTLE has beyond maxDuration. */
+const SWEEP_MARK_PUT_MS = 5000;
 
 /** How many blobs one del() removes: as deleteCapture() removes a capture's objects. */
 const DELETE_BATCH = 500;
@@ -301,50 +325,104 @@ export const blobStore: CaptureStore = {
     return unpacked(Readable.fromWeb(result.stream as WebReadableStream<Uint8Array>));
   },
 
-  // Two listings, the project's blobs and then its captures, one after the
-  // other: a refs object written while the blobs are listed is then in the
-  // listing of the captures (lib/sweep.ts).
-  async projectObjects(project) {
-    const blobs = await objectsUnder(blobsPrefix(project));
-    return [...blobs, ...(await objectsUnder(`${projectKey(project)}/`))];
-  },
-
   // Read through the cache, as a blob is: the bytes at a refs object's key
-  // never change, so a cached copy is the same list, and a sweep's reads cost
+  // never change, so a cached copy is the same list, and a walk's reads cost
   // no operation once the CDN has them. The listing says which refs objects
-  // there are; a cached copy of one deleted since is never asked for, and a
-  // read that finds none of one listed counts as a write (lib/sweep.ts).
+  // there are, and a cached copy of one deleted since is never asked for.
+  // A 404 from the cache says less: the same key can be put again, by a
+  // capture deleted and imported again under its id, and a 404 kept from
+  // before would drop the references of a live capture from the walk, so
+  // an object is gone only when the store itself says so.
   async readRefs(key) {
     if (!isRefsKey(key)) throw new Error(`not a refs object: ${JSON.stringify(key)}`);
+    return (await refsAt(key, true)) ?? refsAt(key, false);
+  },
+
+  // One list() call, an advanced operation, the page the service gives.
+  async blobPage(project, cursor, limit) {
+    const prefix = project === null ? `${BLOB_ROOT}/` : `${blobsPrefix(project)}sha256/`;
+    const page = await listed({ prefix, cursor: cursor ?? undefined, limit });
+    const blobs: ListedBlob[] = [];
+    for (const blob of page.blobs) {
+      const found = blobOfKey(blob.pathname);
+      if (found) blobs.push({ ...found, size: blob.size, written: new Date(blob.uploadedAt).getTime() });
+    }
+    return { blobs, cursor: nextOf(page) };
+  },
+
+  // One list() call of the project's objects, of which the refs objects are
+  // perhaps a third. It lists a thousand, more than a page reads, which costs
+  // fewer advanced operations than listing as few as it reads, so one
+  // listing can last two pages or more: the cursor is the service's for that
+  // listing, and the last key read from it. A page goes on with the first
+  // refs object after that key, by the keys and not by a position, because
+  // a capture deleted between two pages moves what is listed after it, and
+  // the key itself can go with it: this reads none twice and leaves none
+  // out, and so never gives a cursor it gave before. It is listed again for
+  // the next page because a cursor of the service's is all a page can leave
+  // behind.
+  async refsPage(project, cursor, limit, maxBytes) {
+    const [at, after = ''] = (cursor ?? '').split('\n');
+    const page = await listed({ prefix: `${projectKey(project)}/`, cursor: at || undefined, limit: 1000 });
+    const refs = page.blobs.filter((blob) => isRefsKey(blob.pathname, project) && blob.pathname > after).sort((a, b) => (a.pathname < b.pathname ? -1 : 1));
+    const within = (key: string) => `${at ?? ''}\n${key}`;
+    const keys: string[] = [];
+    let bytes = 0;
+    for (const { pathname, size } of refs) {
+      if (keys.length && (keys.length === limit || bytes + size > maxBytes)) return { keys, cursor: within(keys.at(-1)!), after: within };
+      keys.push(pathname);
+      bytes += size;
+    }
+    return { keys, cursor: nextOf(page), after: within };
+  },
+
+  // One put, an advanced operation, for each sweep. The time in the mark is
+  // what readSweepMark() counts a wait from, and it was taken before the put,
+  // so a put that took long leaves it behind the moment the mark landed: an
+  // operation that began in between could outlast the wait. Such a mark is
+  // not used: a client begins again, which replaces it.
+  async writeSweepMark(project, sweep) {
+    const key = sweepKey(project);
+    const at = Date.now();
+    try {
+      await put(key, JSON.stringify({ sweep, at }), { access: 'private', contentType: 'application/json', addRandomSuffix: false, allowOverwrite: true, cacheControlMaxAge: 0 });
+    } catch (err) {
+      throw blobFailure(err);
+    }
+    if (Date.now() - at > SWEEP_MARK_PUT_MS) throw new StorageBusy(1);
+  },
+
+  // Past the cache: the mark is what says that nothing was written, and a
+  // cached copy would still say so after a write removed it.
+  async readSweepMark(project) {
+    const key = sweepKey(project);
     let result;
     try {
-      result = await get(key, { access: 'private', useCache: true });
+      result = await get(key, { access: 'private', useCache: false });
     } catch (err) {
       if (err instanceof BlobNotFoundError || /not found|404/i.test(String(err))) return null;
       throw readFailure(err);
     }
     if (!result) return null;
     if (result.statusCode !== 200 || !result.stream) throw new Error(`read ${key}: status ${result.statusCode}`);
-    return refsList(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer())), key);
+    const mark = sweepOfMark(await storedText(Buffer.from(await new Response(result.stream).arrayBuffer())));
+    if (!mark) return null;
+    const left = Math.ceil(SWEEP_SETTLE - (Date.now() - mark.at) / 1000);
+    return { sweep: mark.sweep, unsettled: Math.min(Math.max(left, 0), SWEEP_SETTLE) };
   },
 
-  async blobTotals(): Promise<BlobTotals[]> {
-    const byProject = new Map<string, BlobTotals>();
-    for (const object of await objectsUnder(`${BLOB_ROOT}/`)) {
-      const blob = blobOfKey(object.key);
-      if (!blob) continue;
-      let row = byProject.get(blob.project);
-      if (!row) byProject.set(blob.project, (row = { project: blob.project, blobs: 0, bytes: 0 }));
-      row.blobs += 1;
-      row.bytes += object.size;
-    }
-    return [...byProject.values()].sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));
+  // A delete of an object that is not stored succeeds and is not billed, as
+  // for a seq sent without events, so every operation that can add a
+  // reference can make this one, and no read that a write could land after.
+  async clearSweep(project) {
+    await remove(sweepKey(project));
   },
 
-  // del() of an object that is not stored succeeds, so the blobs removed
-  // are those asked for. A delete is not billed. A cached read of a blob
-  // removed can still be served for a short time (docs/protocol.md,
-  // view=blob).
+  // del() of an object that is not stored succeeds and says nothing of it,
+  // and a head() of each digest would be a thousand reads a removal, so
+  // this answers every digest as no longer stored, which it is
+  // (docs/protocol.md, the sweep). A delete is not billed. A cached read of
+  // a blob removed can still be served for a short time (view=blob).
   async removeBlobs(project, digests) {
     const keys = digests.map((digest) => blobKey(project, digest));
     for (let i = 0; i < keys.length; i += DELETE_BATCH) {

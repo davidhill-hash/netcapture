@@ -22,10 +22,10 @@
 // that names it (KEPT_BLOBS), in the project zzzz-verify, the same on every
 // run. It sweeps only a project of the run's own, which it leaves with no
 // blob: a sweep of zzzz-verify could remove another run's blob between its
-// upload and the chunk that refers to it. It sends a sweep that removes
-// blobs however new (grace=0) only once a report and a sweep with the
-// default grace have answered for that project alone, so that a server
-// whose sweep reaches another project never removes a recording's blobs.
+// upload and the chunk that refers to it. A sweep removes only the digests a
+// client names, and the only digests it names are those it made up for the
+// run, so that even a server whose sweep reaches another project removes
+// nothing of a recording's.
 // It is safe to run against production. It exits non-zero if any check
 // fails.
 //
@@ -83,6 +83,8 @@ const DETAIL_MARKER = 'zzzz-verify-event-detail';
 const BLOBS_ID = 'zzzz-verify-blobs-delete-me';
 /** A capture whose chunk refers to a blob, in the project of its own the blobs section sweeps. */
 const SWEPT_ID = 'zzzz-verify-sweep-delete-me';
+/** A capture whose chunk comes in the middle of a sweep there, and refers to a blob the sweep is about to remove. */
+const DURING_ID = 'zzzz-verify-sweep-during-delete-me';
 /**
  * The digest of no bytes: one of the two blobs the blobs section uploads, to
  * PROJECT, where a server with the feature keeps them. The suite does not
@@ -252,8 +254,44 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
    * run uploaded, and leaves it no blob.
    */
   const SWEPT = `zzzz-verify-sweep-${randomUUID().slice(0, 8)}`;
-  /** Whether the blobs section found that the server sweeps the project it is given, and no other: only then is it sent a sweep with grace=0. */
-  let sweepsScoped = false;
+  /** The blobs the blobs section uploaded to SWEPT: all the cleanup may name. */
+  const sweptDigests = [];
+  /**
+   * One request of a sweep of SWEPT: `query` after the project, and a
+   * removal's body, if it has one. A 503 with Retry-After is waited out, as a
+   * client does: a server can ask a removal to wait for what was under way
+   * when the sweep began.
+   */
+  const sweeping = async (query, body) => {
+    for (let tries = 1; ; tries++) {
+      const res = await fetch(`${BASE}/api/captures?view=blobs&project=${SWEPT}${query}`, {
+        method: 'DELETE',
+        headers: { 'x-netcapture-secret': secret, ...(body ? { 'content-type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      const wait = Number(res.headers.get('retry-after'));
+      if (res.status !== 503 || !Number.isSafeInteger(wait) || wait < 1 || tries === 4) return [res, await res.json().catch(() => ({}))];
+      await new Promise((done) => setTimeout(done, Math.min(wait, 90) * 1000));
+    }
+  };
+
+  /**
+   * Every page of a walk of view=blobs, `query` after the view: the pages, and
+   * the answer that ended it, the last page's or the first that was no page.
+   * A server whose cursors never end stops at 1,000.
+   */
+  const walk = async (query) => {
+    const pages = [];
+    for (;;) {
+      const cursor = pages.at(-1)?.cursor;
+      const [res, body] = await api(`/api/captures?view=blobs${query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+      if (res.status !== 200 || typeof body !== 'object' || body === null) return { res, body, pages };
+      pages.push(body);
+      if (typeof body.cursor !== 'string' || pages.length >= 1000) return { res, body, pages };
+    }
+  };
+  /** What the last page of a whole walk of a sweep of SWEPT says, which its removals send back. */
+  const walkedBy = async (id) => (await walk(`&project=${SWEPT}&sweep=${encodeURIComponent(id)}`)).body?.walked;
 
   // The entries of the main capture's first two chunks, as sent, for the
   // sections that read them back as stored.
@@ -1299,92 +1337,163 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
     const KEEP = `zzzz-verify ${RUN} kept by the sweep`;
     const DROP = `zzzz-verify ${RUN} removed by the sweep`;
     const [KEEP_DIGEST, DROP_DIGEST] = [sha(KEEP), sha(DROP)];
+    sweptDigests.push(KEEP_DIGEST, DROP_DIGEST);
     const swept = (fields) => post({ captureId: SWEPT_ID, project: SWEPT, ...fields });
     for (const text of [KEEP, DROP]) await swept({ op: 'blob', digest: sha(text), bytes: Buffer.byteLength(text), text });
     await swept({ op: 'start', label: 'verify' });
     await swept({ op: 'chunk', seq: 1, pages: [], entries: [referring(11, ref(KEEP_DIGEST, { size: Buffer.byteLength(KEEP), mimeType: 'text/plain' }))] });
     const missingIn = async (digests) => (await swept({ op: 'have', digests }))[1]?.missing;
-    const report = (query) => api(`/api/captures?view=blobs${query}`);
-    /** A sweep of SWEPT. A 409 says the project was written while it ran, which only this run writes to: asked again a few times, a second apart. */
-    const sweep = async (query = '') => {
-      let res;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        if (attempt) await new Promise((done) => setTimeout(done, 1000));
-        res = await fetch(`${BASE}/api/captures?view=blobs&project=${SWEPT}${query}`, { method: 'DELETE', headers: { 'x-netcapture-secret': secret } });
-        if (res.status !== 409) break;
-        await res.body?.cancel();
-      }
-      return [res, res.status === 409 ? { error: 'answered 409 three times' } : await res.json().catch(() => ({}))];
-    };
     const size = (n) => Number.isSafeInteger(n) && n >= 0;
 
-    const [r1, r1Body] = await report(`&project=${SWEPT}`);
+    const rowsOf = (pages) => pages.flatMap((page) => (Array.isArray(page.blobs) ? page.blobs : []));
+    const refsOf = (pages) => pages.flatMap((page) => (Array.isArray(page.refs) ? page.refs : []));
+    const walked = await walk(`&project=${SWEPT}`);
+    const blobRows = rowsOf(walked.pages);
+    const refDigests = refsOf(walked.pages);
+    const blobRow = (digest) => blobRows.find((row) => row?.digest === digest);
     ok(
-      'view=blobs reports blob counts',
-      r1.status === 200 && isJson(r1) && hasProtocolHeader(r1) && r1Body.project === SWEPT &&
-        r1Body.blobs === 2 && r1Body.referenced === 1 && r1Body.unreferenced === 1 && r1Body.grace === 86400 && r1Body.removable === 0 &&
-        size(r1Body.bytes) && size(r1Body.unreferencedBytes) && r1Body.unreferencedBytes <= r1Body.bytes && r1Body.removableBytes === 0,
-      `${r1.status} ${JSON.stringify(r1Body).slice(0, 300)}`,
+      "view=blobs walks a project's blobs and the digests its captures refer to, in pages",
+      walked.res.status === 200 && isJson(walked.res) && hasProtocolHeader(walked.res) && walked.pages.every((page) => page.project === SWEPT && Array.isArray(page.blobs) && Array.isArray(page.refs)) &&
+        typeof walked.body.cursor === 'undefined' && blobRows.length === 2 && blobRow(KEEP_DIGEST) && blobRow(DROP_DIGEST) && refDigests.includes(KEEP_DIGEST) && !refDigests.includes(DROP_DIGEST),
+      `${walked.res.status} ${JSON.stringify(walked.body).slice(0, 300)}`,
     );
-    const [, r0Body] = await report(`&project=${SWEPT}&grace=0`);
     ok(
-      'view=blobs with grace=0 counts every unreferenced blob as one a sweep removes',
-      r0Body?.grace === 0 && r0Body.removable === 1 && size(r0Body.removableBytes) && r0Body.removableBytes === r0Body.unreferencedBytes,
-      JSON.stringify(r0Body).slice(0, 300),
+      'a blob in a page says its stored size and its age in seconds',
+      blobRows.length === 2 && blobRows.every((row) => size(row?.bytes) && size(row?.age)),
+      JSON.stringify(blobRows).slice(0, 300),
     );
-    const [totals, totalsBody] = await report('');
-    const row = Array.isArray(totalsBody?.projects) ? totalsBody.projects.find((p) => p?.project === SWEPT) : undefined;
+    const single = await walk(`&project=${SWEPT}&limit=1`);
     ok(
-      'view=blobs without a project lists every project that has blobs',
-      totals.status === 200 && row?.blobs === 2 && row.bytes === r1Body?.bytes,
-      `${totals.status} ${JSON.stringify(row ?? totalsBody).slice(0, 300)}`,
+      'view=blobs holds to a limit of 1, and its cursors reach every blob',
+      single.res.status === 200 && single.pages.every((page) => page.blobs?.length <= 1) && rowsOf(single.pages).length === 2,
+      `${single.res.status} ${JSON.stringify(single.pages.map((page) => page.blobs)).slice(0, 300)}`,
+    );
+    const [badCursor] = await api(`/api/captures?view=blobs&project=${SWEPT}&cursor=zzzz-verify`);
+    ok('view=blobs with a malformed cursor is 400', badCursor.status === 400, badCursor.status);
+    const [badLimit] = await api(`/api/captures?view=blobs&project=${SWEPT}&limit=0`);
+    ok('view=blobs with a limit of 0 is 400', badLimit.status === 400, badLimit.status);
+    const totalsOf = (pages) => pages.flatMap((page) => (Array.isArray(page.projects) ? page.projects : []));
+    const listed = await walk('');
+    const listedRows = totalsOf(listed.pages).filter((row) => row?.project === SWEPT);
+    ok(
+      'view=blobs without a project lists every project that has blobs, in pages that add up',
+      listed.res.status === 200 && listedRows.reduce((sum, row) => sum + row.blobs, 0) === 2 && listedRows.reduce((sum, row) => sum + row.bytes, 0) === blobRows.reduce((sum, row) => sum + row.bytes, 0),
+      `${listed.res.status} ${JSON.stringify(listedRows).slice(0, 300)}`,
     );
 
-    // A sweep with grace=0 removes every blob no capture refers to, those a
-    // recording has uploaded and not yet referred to among them. It is sent
-    // only once the report and a sweep with the default grace, which keeps
-    // such blobs, have shown the state of SWEPT and nothing else, so that a
-    // server whose sweep reaches another project than the one it is given
-    // is never sent one.
-    const reportsSwept = r1.status === 200 && r1Body?.project === SWEPT && r1Body.blobs === 2 && r1Body.referenced === 1;
-    if (!reportsSwept) {
-      log("  skip  the sweeps: the report of the run's own project did not show its two blobs, so a sweep could reach another project");
+    // The sweeps, in the steps a client takes: begin, which leaves a mark that
+    // whatever can add a reference removes; the walk; and removals of the
+    // digests it names. Those it names are the run's own.
+    const removal = (id, walked, digests, last) => sweeping(`&sweep=${encodeURIComponent(id)}`, { digests, walked, ...(last ? { last } : {}) });
+    const [begun, begunBody] = await sweeping('');
+    ok(
+      'a sweep begins with an id',
+      begun.status === 200 && hasProtocolHeader(begun) && begunBody.ok === true && typeof begunBody.sweep === 'string' && begunBody.sweep.length > 0,
+      `${begun.status} ${JSON.stringify(begunBody).slice(0, 200)}`,
+    );
+    if (typeof begunBody.sweep !== 'string') {
+      log('  skip  the sweeps: the server gave no id to sweep with');
       return;
     }
-    const [s1, s1Body] = await sweep();
-    const afterDefault = await missingIn([KEEP_DIGEST, DROP_DIGEST]);
-    const sweptOwn = s1.status === 200 && s1Body.ok === true && s1Body.removed === 0 && s1Body.kept === 2 && s1Body.keptBytes === r1Body.bytes;
-    ok(
-      'a sweep without a grace keeps a blob uploaded just now, and says the project has what the report counted',
-      sweptOwn && sameJson(afterDefault, []),
-      `${s1.status} ${JSON.stringify(s1Body).slice(0, 200)}; have ${JSON.stringify(afterDefault)}`,
-    );
-    if (!sweptOwn) {
-      log("  skip  the sweeps with grace=0: the sweep with the default grace did not answer for the run's own project alone");
+    const proof = await walkedBy(begunBody.sweep);
+    ok("the last page of a sweep's walk says it was walked", typeof proof === 'string' && proof.length > 0, JSON.stringify(proof));
+    if (typeof proof !== 'string') {
+      log('  skip  the removals: the server gave nothing to remove with');
       return;
     }
-    sweepsScoped = true;
-    const [s0, s0Body] = await sweep('&grace=0');
-    const afterZero = await missingIn([KEEP_DIGEST, DROP_DIGEST]);
+    const [unwalked, unwalkedBody] = await removal(begunBody.sweep, undefined, [KEEP_DIGEST, DROP_DIGEST], true);
+    const [wrongProof] = await removal(begunBody.sweep, 'zzzz-verify', [KEEP_DIGEST, DROP_DIGEST], true);
+    const afterUnwalked = await walk(`&project=${SWEPT}`);
     ok(
-      'a sweep with grace=0 removes unreferenced blobs and keeps referenced ones',
-      s0.status === 200 && hasProtocolHeader(s0) && s0Body.ok === true && s0Body.removed === 1 && s0Body.kept === 1 &&
-        size(s0Body.bytes) && size(s0Body.keptBytes) && sameJson(afterZero, [DROP_DIGEST]),
-      `${s0.status} ${JSON.stringify(s0Body).slice(0, 200)}; have ${JSON.stringify(afterZero)}`,
+      "a removal without the walk's word for it is 400, and removes nothing, whatever it names",
+      unwalked.status === 400 && wrongProof.status === 400 && rowsOf(afterUnwalked.pages).length === 2,
+      `${unwalked.status} ${JSON.stringify(unwalkedBody).slice(0, 200)}; ${wrongProof.status}; ${rowsOf(afterUnwalked.pages).length} blobs left`,
     );
+    await missingIn([]);
+    const [stopped, stoppedBody] = await removal(begunBody.sweep, proof, [DROP_DIGEST], true);
+    const [stoppedWalk] = await api(`/api/captures?view=blobs&project=${SWEPT}&sweep=${encodeURIComponent(begunBody.sweep)}`);
+    const afterStopped = await missingIn([KEEP_DIGEST, DROP_DIGEST]);
+    ok(
+      'a write to the project stops a sweep, whose removal is 409 with Retry-After and removes nothing',
+      stopped.status === 409 && size(stoppedBody.retryAfter) && stopped.headers.get('retry-after') === String(stoppedBody.retryAfter) && sameJson(afterStopped, []),
+      `${stopped.status} ${JSON.stringify(stoppedBody).slice(0, 200)}; have ${JSON.stringify(afterStopped)}`,
+    );
+    ok('a page of the walk of a stopped sweep is 409', stoppedWalk.status === 409, stoppedWalk.status);
+
+    // What the mark is there for. Each write lands with the walk done and the
+    // sweep about to remove the blob it concerns: a server whose chunk or
+    // blob left the mark alone would remove a blob a chunk refers to, and a
+    // run with no chunk in this gap would certify it.
+    const DURING = `zzzz-verify ${RUN} referred to during a sweep`;
+    const DURING_DIGEST = sha(DURING);
+    sweptDigests.push(DURING_DIGEST);
+    const stopsSweep = async (write) => {
+      const [, { sweep: during }] = await sweeping('');
+      const proved = await walkedBy(during ?? 'zzzz-verify');
+      const [written] = await write();
+      const [res] = await removal(during ?? 'zzzz-verify', proved, [DURING_DIGEST], true);
+      const left = await missingIn([DURING_DIGEST]);
+      return [written, res, left];
+    };
+    const uploadDuring = () => swept({ op: 'blob', digest: DURING_DIGEST, bytes: Buffer.byteLength(DURING), text: DURING });
+    await uploadDuring();
+    {
+      const [written, res, left] = await stopsSweep(uploadDuring);
+      ok('a blob stops a sweep: its removal is 409, and removes nothing', written === 200 && res.status === 409 && sameJson(left, []), `${written} ${res.status}; have ${JSON.stringify(left)}`);
+    }
+    {
+      made.add(`${SWEPT}/${DURING_ID}`);
+      await uploadDuring();
+      await post({ op: 'start', captureId: DURING_ID, project: SWEPT, label: 'verify' });
+      const content = ref(DURING_DIGEST, { size: Buffer.byteLength(DURING), mimeType: 'text/plain' });
+      content._blob.bytes = Buffer.byteLength(DURING);
+      const [written, res, left] = await stopsSweep(() => post({ op: 'chunk', captureId: DURING_ID, project: SWEPT, seq: 1, pages: [], entries: [referring(12, content)] }));
+      const [, read] = await api(`/api/captures/${DURING_ID}?project=${SWEPT}`);
+      const body = read?.log?.entries?.[0]?.response?.content;
+      ok(
+        'a chunk with references stops a sweep: its removal is 409, and the blob it refers to stays and reads back',
+        written === 200 && res.status === 409 && sameJson(left, []) && body?.text === DURING && !body?._blobMissing,
+        `${written} ${res.status}; have ${JSON.stringify(left)}; ${JSON.stringify(body).slice(0, 200)}`,
+      );
+      await fetch(`${BASE}/api/captures?id=${DURING_ID}&project=${SWEPT}`, { method: 'DELETE', headers: { 'x-netcapture-secret': secret } });
+    }
+
+    const [, firstBody] = await sweeping('');
+    const firstWalked = await walkedBy(firstBody.sweep ?? 'zzzz-verify');
+    const [, secondBody] = await sweeping('');
+    const [replaced] = await removal(firstBody.sweep ?? 'zzzz-verify', firstWalked, [DROP_DIGEST], true);
+    ok('a sweep begun after another stops the first', replaced.status === 409, replaced.status);
+    const id = secondBody.sweep ?? 'zzzz-verify';
+    const proved = await walkedBy(id);
+    const [noList] = await sweeping(`&sweep=${encodeURIComponent(id)}`, { digests: 'all', walked: proved });
+    ok('a removal without a list of digests is 400', noList.status === 400, noList.status);
+    const [tooMany] = await removal(id, proved, Array(1001).fill(DROP_DIGEST));
+    ok('a removal of more than 1,000 digests is 400', tooMany.status === 400, tooMany.status);
+    const [malformed] = await removal(id, proved, ['sha256:zzzz']);
+    ok('a removal of a malformed digest is 400', malformed.status === 400, malformed.status);
+    // `removed` says a digest is no longer stored, and a store whose delete
+    // succeeds either way cannot tell whether it ever was, so it may list this one.
+    const ghost = sha(`zzzz-verify ${RUN} never uploaded`);
+    const [absent, absentBody] = await removal(id, proved, [ghost]);
+    ok('a removal of a blob the project lacks removes nothing else', absent.status === 200 && Array.isArray(absentBody.removed) && absentBody.removed.every((digest) => digest === ghost), `${absent.status} ${JSON.stringify(absentBody).slice(0, 200)}`);
+    const [removed, removedBody] = await removal(id, proved, [DROP_DIGEST], true);
+    const afterRemoval = await missingIn([KEEP_DIGEST, DROP_DIGEST]);
+    ok(
+      'a removal removes the blobs it names and no other, and says which',
+      removed.status === 200 && hasProtocolHeader(removed) && removedBody.ok === true && sameJson(removedBody.removed, [DROP_DIGEST]) && sameJson(afterRemoval, [DROP_DIGEST]),
+      `${removed.status} ${JSON.stringify(removedBody).slice(0, 200)}; have ${JSON.stringify(afterRemoval)}`,
+    );
+
     await fetch(`${BASE}/api/captures?id=${SWEPT_ID}&project=${SWEPT}`, { method: 'DELETE', headers: { 'x-netcapture-secret': secret } });
-    const [last, lastBody] = await sweep('&grace=0');
-    const afterDelete = await missingIn([KEEP_DIGEST]);
-    ok(
-      "a capture's references are deleted with it, so that a sweep then removes the blobs only it referred to",
-      last.status === 200 && sameJson(afterDelete, [KEEP_DIGEST]),
-      `${last.status} ${JSON.stringify(lastBody).slice(0, 200)}; have ${JSON.stringify(afterDelete)}`,
-    );
-    const [, emptied] = await report('');
+    const afterDelete = refsOf((await walk(`&project=${SWEPT}`)).pages);
+    ok("a capture's references are deleted with it", !afterDelete.includes(KEEP_DIGEST), JSON.stringify(afterDelete).slice(0, 200));
+    const [, lastBody] = await sweeping('');
+    await removal(lastBody.sweep ?? 'zzzz-verify', await walkedBy(lastBody.sweep ?? 'zzzz-verify'), [KEEP_DIGEST, DURING_DIGEST], true);
+    const emptied = await walk('');
     ok(
       'a project whose blobs a sweep removed is no longer in view=blobs',
-      Array.isArray(emptied?.projects) && !emptied.projects.some((p) => p?.project === SWEPT),
-      JSON.stringify(emptied).slice(0, 300),
+      emptied.res.status === 200 && !totalsOf(emptied.pages).some((row) => row?.project === SWEPT),
+      JSON.stringify(emptied.body).slice(0, 300),
     );
   });
 
@@ -1518,15 +1627,12 @@ export async function verify({ base, secret, log = console.log, assume = [] }) {
       if (id === ID) ok('the delete response carries x-netcapture-protocol', hasProtocolHeader(res), res.headers.get('x-netcapture-protocol'));
     }
     // The blobs section deletes its capture in SWEPT, and sweeps SWEPT
-    // empty; again here, unchecked, in case the section stopped before. The
-    // sweep with grace=0 is sent only to a server that the section found
-    // sweeps the project it is given (sweepsScoped); a run against any
-    // other leaves SWEPT's two blobs.
+    // empty; again here, unchecked, in case the section stopped before.
     if (made.has(`${SWEPT}/${SWEPT_ID}`)) {
       await del(SWEPT, SWEPT_ID);
-      if (sweepsScoped) {
-        await fetch(`${BASE}/api/captures?view=blobs&project=${SWEPT}&grace=0`, { method: 'DELETE', headers: { 'x-netcapture-secret': secret } }).then((res) => res.body?.cancel());
-      }
+      await del(SWEPT, DURING_ID);
+      const [, { sweep: id }] = await sweeping('').catch(() => [null, {}]);
+      if (id) await sweeping(`&sweep=${encodeURIComponent(id)}`, { digests: sweptDigests, walked: await walkedBy(id).catch(() => undefined), last: true }).catch(() => {});
     }
     // Started again after its delete, a capture has none of its events.
     if (made.has(EVENTS_ID)) {

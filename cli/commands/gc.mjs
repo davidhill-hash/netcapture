@@ -8,28 +8,34 @@
 // A sweep removes the project's blobs that none of its captures refers to
 // and that were uploaded more than the grace ago, a day unless --grace says.
 // It writes on the server; --dry-run asks what it would remove, and removes
-// nothing. A server removes a bounded number of blobs a request and says
-// when there are more, and gc asks again until there are none. A server
-// that finds the project written while it sweeps, as one that is being
-// recorded is, removes nothing: gc then says when to retry, and what the
-// requests before removed, and exits 1, as for any sweep that did not
-// happen.
+// nothing.
 //
-// A report or a sweep reads every refs file of the project before the
-// server answers, and sends nothing until then: gc waits for one as long as
-// the application may take to answer it (REPORT_IDLE_MS), not the minute it
-// gives any other request.
+// What a project holds comes in pages (view=blobs): its blobs and then the
+// digests its captures refer to, each page a bounded amount of work for the
+// server, whatever the project holds. gc joins them here: it is the client
+// that holds a whole project's digests in memory, never a server. A page
+// that fails stops gc, so that nothing is decided from a part of a project.
+//
+// A sweep is the same walk, between two steps of its own. First gc asks the
+// server to begin one, which leaves a mark that any write of a reference
+// removes; then it walks, and the walk's last page says so; then it names the
+// blobs it found no capture refers to, a batch at a time, with what that page
+// said, and the server removes each batch only while the mark is there. A project that is written meanwhile, as one that is being
+// recorded is, is not swept: gc then says when to retry, and what it had
+// removed by then, and exits 1, as for any sweep that did not happen.
 
 import { fail, fetchIdle, jsonOf, refused } from '../lib/client.mjs';
 import { fmtBytes, fmtCount } from '../lib/format.mjs';
 
-/**
- * How long gc waits for the server to send something of a report, a sweep
- * or the listing of every project's blobs, in milliseconds: longer than the
- * 300 seconds the application's route may run on Vercel (maxDuration in
- * app/api/captures/route.ts), since it sends nothing until it is done.
- */
-export const REPORT_IDLE_MS = 330_000;
+/** How long a blob is kept after its upload unless --grace says, in seconds. */
+const DEFAULT_GRACE = 86_400;
+
+/** How many blobs gc names in one removal: as many as a server takes. */
+const SWEEP_BATCH = 1000;
+
+/** How many times a request the storage is too busy for is made, and the most gc waits between two, in seconds. */
+const BUSY_TRIES = 4;
+const BUSY_WAIT = 60;
 
 /** A size in parentheses after a count, or nothing for none. */
 const sized = (bytes) => (bytes ? ` (${fmtBytes(bytes)})` : '');
@@ -64,6 +70,118 @@ function retryAfter(res, body) {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
+/**
+ * The JSON answer to one request of view=blobs. A request the storage is too
+ * busy for is made again after the wait the server asks for: on a store that
+ * limits how fast it is read, a large project meets that limit as it is
+ * walked, and what these requests do is the same when made twice. `refused`
+ * says what to do with a 409, and with a 503 that lasted, which stop the
+ * command; any other refusal stops it too.
+ */
+async function request(client, query, init, stopped) {
+  const path = `/api/captures?${query}`;
+  for (let tries = 1; ; tries++) {
+    const res = await fetchIdle(`${client.base}${path}`, { ...init, headers: { ...client.auth, ...init.headers } }, { what: path });
+    if (res.ok) return jsonOf(res, path);
+    if (res.status !== 409 && res.status !== 503) await refused(res);
+    const body = await res.json().catch(() => null);
+    const wait = retryAfter(res, body);
+    if (res.status === 409 || tries === BUSY_TRIES) stopped(res.status, wait);
+    await new Promise((done) => setTimeout(done, Math.min(wait ?? 1, BUSY_WAIT) * 1000));
+  }
+}
+
+/**
+ * Every page of a walk of view=blobs, from `query`, one after the other.
+ * Stops the command on an answer that is no such page, and on a cursor it
+ * was given before, so that a server cannot keep it asking for ever.
+ */
+async function* pages(client, query, stopped) {
+  const seen = new Set();
+  let cursor;
+  do {
+    const page = await request(client, `${query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, {}, stopped);
+    yield page;
+    cursor = page?.cursor;
+    if (cursor !== undefined && (typeof cursor !== 'string' || seen.has(cursor))) fail('the server gave a cursor that does not lead on');
+    seen.add(cursor);
+  } while (cursor !== undefined);
+}
+
+/**
+ * What a project holds, from a whole walk: how many blobs and their stored
+ * size, how many of them a capture refers to, and those none does, as
+ * { digest, bytes, age }, age in seconds, and what the last page of a sweep's
+ * walk said. The two lists are joined once both are whole, so that a blob and
+ * a reference to it can come in any order.
+ */
+async function walkProject(client, query, stopped) {
+  const blobs = new Map();
+  const referred = new Set();
+  let walked;
+  for await (const page of pages(client, query, stopped)) {
+    if (!Array.isArray(page?.blobs) || !Array.isArray(page?.refs)) fail("the server's answer to view=blobs is not a page of blobs");
+    for (const blob of page.blobs) blobs.set(blob.digest, blob);
+    for (const digest of page.refs) referred.add(digest);
+    walked = page.walked;
+  }
+  const unreferenced = [...blobs.values()].filter((blob) => !referred.has(blob.digest));
+  return {
+    blobs: blobs.size,
+    bytes: sum(blobs.values()),
+    referenced: blobs.size - unreferenced.length,
+    unreferenced,
+    walked,
+  };
+}
+
+const sum = (blobs) => [...blobs].reduce((total, blob) => total + (Number(blob.bytes) || 0), 0);
+
+/** What gc says of a report it could not finish, and exits 1. */
+const noReport = (what) => (status, wait) => fail(`${what}: the server is busy; retry ${wait ? `in ${waitText(wait)}` : 'later'}`);
+
+/**
+ * What gc says of a sweep that stopped, and exits 1, with what it had removed
+ * by then: `done` is { removed, bytes } as it stands when it is asked.
+ */
+const notSwept = (project, done) => (status, wait) => {
+  const when = wait ? `; retry in ${waitText(wait)}` : '; retry later';
+  const so = done.removed ? `, after it removed ${fmtCount(done.removed)}${sized(done.bytes)}` : '';
+  const not = done.removed ? 'not swept to the end' : 'not swept';
+  if (status === 409) fail(`${not}: ${project} was written during the sweep (it may be recording)${so}${when}`);
+  fail(`${not}: the server is busy${so}${when}`);
+};
+
+/**
+ * Sweeps a project: begins, walks, and removes what the walk found, a batch
+ * at a time, the oldest first, and says so. Every batch is checked by the
+ * server against the mark begin left; the last says it is the last, which
+ * takes the mark away, an empty one when there is nothing to remove.
+ */
+async function sweep(client, project, keep) {
+  const query = `view=blobs&project=${encodeURIComponent(project)}`;
+  const done = { removed: 0, bytes: 0 };
+  const stopped = notSwept(project, done);
+  const { sweep: id } = await request(client, query, { method: 'DELETE' }, stopped);
+  if (typeof id !== 'string') fail("the server's answer to a sweep names no sweep");
+  const sweeping = `${query}&sweep=${encodeURIComponent(id)}`;
+  const report = await walkProject(client, sweeping, stopped);
+  if (typeof report.walked !== 'string') fail("the last page of the server's walk of a sweep does not say it was walked");
+  const chosen = report.unreferenced.filter((blob) => blob.age >= keep).sort((a, b) => b.age - a.age);
+  const sizes = new Map(chosen.map((blob) => [blob.digest, Number(blob.bytes) || 0]));
+  for (let at = 0; at === 0 || at < chosen.length; at += SWEEP_BATCH) {
+    const digests = chosen.slice(at, at + SWEEP_BATCH).map((blob) => blob.digest);
+    const last = at + SWEEP_BATCH >= chosen.length;
+    const body = JSON.stringify({ digests, ...(last ? { last } : {}), walked: report.walked });
+    const reply = await request(client, sweeping, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body }, stopped);
+    const removed = Array.isArray(reply?.removed) ? reply.removed : [];
+    done.removed += removed.length;
+    for (const digest of removed) done.bytes += sizes.get(digest) ?? 0;
+  }
+  const kept = report.blobs - done.removed;
+  console.log(`swept blobs/${project}: removed ${fmtCount(done.removed)}${sized(done.bytes)} · kept ${fmtCount(kept)}${sized(report.bytes - done.bytes)}`);
+}
+
 export async function gc({ client, flag, has }) {
   const list = has('list');
   const project = flag('project');
@@ -78,54 +196,36 @@ export async function gc({ client, flag, has }) {
 
   if (list) return listProjects(client);
 
-  const query = `view=blobs&project=${encodeURIComponent(project)}${grace === null ? '' : `&grace=${grace}`}`;
+  const keep = grace ?? DEFAULT_GRACE;
   if (has('dry-run')) {
-    const path = `/api/captures?${query}`;
-    const report = await jsonOf(await client.api(path, {}, { idleMs: REPORT_IDLE_MS }), path);
-    const within = report.unreferenced - report.removable;
-    const after = report.grace ? ` and uploaded more than ${graceText(report.grace)} ago` : '';
+    const report = await walkProject(client, `view=blobs&project=${encodeURIComponent(project)}`, noReport('no report'));
+    const removable = report.unreferenced.filter((blob) => blob.age >= keep);
+    const within = report.unreferenced.length - removable.length;
+    const after = keep ? ` and uploaded more than ${graceText(keep)} ago` : '';
     if (!report.blobs) return console.log(`blobs/${project}: no blobs`);
     console.log(
       `blobs/${project}: ${plural(report.blobs, 'blob', 'blobs')}${sized(report.bytes)} · ` +
-        `${fmtCount(report.removable)} unreferenced${after}${sized(report.removableBytes)} would be removed` +
-        (within > 0 ? `; ${fmtCount(within)} more, uploaded within ${graceText(report.grace)}, would be kept` : ''),
+        `${fmtCount(removable.length)} unreferenced${after}${sized(sum(removable))} would be removed` +
+        (within > 0 ? `; ${fmtCount(within)} more, uploaded within ${graceText(keep)}, would be kept` : ''),
     );
     return;
   }
 
-  // A server removes a bounded number of blobs a sweep, and says `more`
-  // when it left some: gc sweeps again until it has none, or it removed
-  // nothing, so that a server that says more and removes nothing cannot
-  // keep it asking.
-  const path = `/api/captures?${query}`;
-  let removed = 0;
-  let bytes = 0;
-  for (;;) {
-    const res = await fetchIdle(`${client.base}${path}`, { method: 'DELETE', headers: client.auth }, { what: path, idleMs: REPORT_IDLE_MS });
-    if (res.status === 409 || res.status === 503) {
-      const body = await res.json().catch(() => null);
-      const wait = retryAfter(res, body);
-      const when = wait ? `; retry in ${waitText(wait)}` : '; retry later';
-      const so = removed ? `, after it removed ${fmtCount(removed)}${sized(bytes)}` : '';
-      const not = removed ? 'not swept to the end' : 'not swept';
-      if (res.status === 409) fail(`${not}: ${project} was written during the sweep (it may be recording)${so}${when}`);
-      fail(`${not}: the server is busy${so}${when}`);
-    }
-    if (!res.ok) await refused(res);
-    const swept = await jsonOf(res, path);
-    removed += Number(swept.removed) || 0;
-    bytes += Number(swept.bytes) || 0;
-    if (swept.more === true && swept.removed > 0) continue;
-    console.log(`swept blobs/${project}: removed ${fmtCount(removed)}${sized(bytes)} · kept ${fmtCount(swept.kept)}${sized(swept.keptBytes)}`);
-    return;
-  }
+  return sweep(client, project, keep);
 }
 
 /** Every project that has blobs, and those of them that have no capture left, which view=projects does not list. */
 async function listProjects(client) {
-  const path = '/api/captures?view=blobs';
-  const { projects: rows } = await jsonOf(await client.api(path, {}, { idleMs: REPORT_IDLE_MS }), path);
-  if (!rows?.length) return console.log('no project has blobs');
+  const totals = new Map();
+  for await (const page of pages(client, 'view=blobs', noReport('no list'))) {
+    if (!Array.isArray(page?.projects)) fail("the server's answer to view=blobs is not a page of projects");
+    for (const { project, blobs, bytes } of page.projects) {
+      const row = totals.get(project) ?? { project, blobs: 0, bytes: 0 };
+      totals.set(project, { project, blobs: row.blobs + blobs, bytes: row.bytes + bytes });
+    }
+  }
+  const rows = [...totals.values()].sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));
+  if (!rows.length) return console.log('no project has blobs');
   const caps = await client.capabilities();
   let withCaptures = null;
   if (Array.isArray(caps?.views) && caps.views.includes('projects')) {

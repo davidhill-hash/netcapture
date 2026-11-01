@@ -703,12 +703,16 @@ that time, in seconds or with a unit, as in `--grace 90m` or `--grace 7d`;
 `--grace 0` removes every blob no capture refers to, however new, which a
 client recording to the project can be about to refer to. `--dry-run` says
 what a sweep would remove, and removes nothing. `--project` is required:
-there is no default project to sweep. A server removes a bounded number of
-blobs a sweep, and says when it left some; `gc` then sweeps again, until it
-has removed them all, and says what all its sweeps removed. A server sends
-nothing of a report or a sweep until it has read every reference the
-project keeps, so `gc` waits 330 seconds for it to send something, where
-other commands wait a minute.
+there is no default project to sweep.
+
+A server answers a page at a time, however large the project is: `gc`
+reads the project's blobs and every reference its captures keep, in as many
+requests as that takes, and works out here what no capture refers to, so
+it can take minutes on a large project, and holds what it read in memory, about
+270 MB for a million blobs and as many references. It then asks the server to remove them, 1,000 a
+request, the oldest first. A request the storage is too busy for it asks
+again, after the wait the server asks for, four times at most; any other
+failure stops it, and nothing is removed on the strength of part of a project.
 
 ```
 $ netcapture gc --project blog --dry-run
@@ -718,9 +722,13 @@ swept blobs/blog: removed 88 (41.0M) · kept 1,124 (260.4M)
 ```
 
 A project that is written while the sweep runs, as one that is being
-recorded is, is not swept: the server removes nothing, and `gc` says when to
-ask again and exits 1, as it does when the server is too busy to sweep. When
-earlier sweeps of the same `gc` removed blobs, it says how many.
+recorded with bodies stored as blobs is, is not swept: `gc` stops, says when to ask again and exits 1,
+as it does when the server stays too busy. A server can ask a removal to wait
+for uploads already under way when the sweep began, as the application does on
+Vercel Blob for up to 70 seconds, and `gc` waits and goes on. When it had
+removed blobs by then,
+it says how many: those it removed stay removed, and the blobs a write
+refers to are kept.
 
 ```
 $ netcapture gc --project blog

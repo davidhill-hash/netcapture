@@ -57,23 +57,22 @@ last line names what the run exercised.
 | 11 | `GET /api/captures/{id}`: `chunks` and `chunk` (optional) | `chunk views` (`--assume chunks` before you list them) |
 | 12 | Feature `policy` (optional): `features` in the handshake, `policy` kept with a `start` | `handshake`, `policy` (`--assume policy` before you list it) |
 | 13 | Feature `events` (optional): a chunk's `events` kept by `seq` and counted in its reply, `view=events` and `view=event`, the join fields on index rows, `log._events` in the download, a `finish`'s count | `handshake`, `events`, `cleanup` (`--assume events` before you list it) |
-| 14 | Feature `blobs` (optional): `have`, and `blob` checked against its length and digest before it is stored, per project; the `refs` count in every chunk reply, and each `seq`'s references kept; bodies put back in the HAR download and `view=entry`, `view=blob`, `view=search&blobs=on`, and `blob` on index rows; `view=blobs`, and the sweep, which removes nothing while its project is written | `handshake`, `blobs` (`--assume blobs`) |
+| 14 | Feature `blobs` (optional): `have`, and `blob` checked against its length and digest before it is stored, per project; the `refs` count in every chunk reply, and each `seq`'s references kept; bodies put back in the HAR download and `view=entry`, `view=blob`, `view=search&blobs=on`, and `blob` on index rows; `view=blobs` a bounded page at a time, and the sweep, which removes nothing once its project is written | `handshake`, `blobs` (`--assume blobs`) |
 
 The `blobs` section uploads two blobs a server must keep to the suite's
 project, which every run stores at the same addresses: the empty one, as
 text and as data, and a short text it reads back in the download,
 `view=entry`, a search and `view=blob`. Otherwise it checks what a server
 must refuse, the references a chunk counts, and references to blobs no one
-uploads, and, in a project of the run's own, `view=blobs` and sweeps: one
-without a grace, which keeps a blob just uploaded, one with `grace=0`,
-which removes the blob no capture refers to and keeps the one a capture
-does, and one after that capture is deleted, which removes that blob too.
-It sends the sweeps with `grace=0` only when the report and the sweep
-without a grace have answered for the run's project alone, its two blobs
-and their size, and otherwise says it skips them: a sweep that reached
-another project with `grace=0` would remove what a recording there has
-uploaded and not yet referred to. It checks what a sweep removed with `have`. It cannot make a write land
-while a sweep runs, so test the `409` yourself. Check that blobs of every size and kind you accept are stored, at
+uploads, and, in a project of the run's own, `view=blobs`, a page at a time and
+with a `limit` of 1, and sweeps: that a chunk with references, a `blob` and a
+`have`, each landing with the walk done, stop one with `409`, and a blob that
+chunk refers to reads back, that a second sweep stops the first, that a
+removal needs a whole walk, what else it refuses, and that it removes what it
+names and no other, and after the capture is deleted, the
+blob the capture referred to. Those it names are blobs the run uploaded,
+never another project's. It checks what a sweep removed with `have`.
+Check that blobs of every size and kind you accept are stored, at
 their address and whole, and read back, with tests of your own, as
 `reference-server/tests/blobs.test.mjs` and
 `reference-server/tests/blob-reads.test.mjs` do for the servers in this
@@ -202,35 +201,70 @@ MB a request, and no blob further than its reference says). Index rows of an ent
 blob say `hasBody` or `posted`, and `blob: true`.
 
 **Sweep only when asked, and never a project that is being written.** A
-sweep removes the project's blobs that no reference it keeps lists and that
-were stored more than its grace ago. Nothing else removes a blob: not
-deleting a capture, and not a timer. On a filesystem or an object store,
-list the project's objects, its blobs' and then its captures', read every
-refs object the listing names, choose, and immediately before you remove
-anything list the project again, in the same order: a refs object written
-while you list the blobs is then in your listing of the captures. Remove
-a bounded number of the blobs you chose a request, the oldest first, and
-answer `more: true` when you left some (both servers here remove at most
-1,000), so that the time from your check to your last removal, in which a
-write goes unseen, does not grow with what the project has to remove.
-Choose only blobs stored before the sweep
-began, with `grace=0` too. When an object was stored at or after the
-moment the sweep began, by its time, as one the first listing found
-already can have been, was added or written again between the two
-listings, or the second finds a write still in progress, where your
-storage lists one, remove nothing and answer `409` with `Retry-After`. Compare a version that
-every write changes, the same bytes written again included: the size, the
-modification time in nanoseconds and the inode on a filesystem, where a
-rename into place gives a name a new inode, and the upload time and ETag on
-an object store; on a filesystem, list the temporary files of writes in
-progress too (an object store such as Vercel Blob lists an object only once
-its write is complete). Fail
-the sweep, and remove nothing, when a listing or a refs object cannot be
-read: one read as listing nothing would free the blobs its chunk refers to.
-The report, `view=blobs`, is the same census without the removal. Test the
-races by holding a sweep between its two listings, as
-`reference-server/tests/blob-sweep.test.mjs` does with a FIFO in place of a
-refs file, and writing to the project meanwhile.
+sweep removes blobs a client names, after it has walked the project, and
+nothing else removes a blob: not deleting a capture, and not a timer. A server
+cannot tell what a whole project refers to in one request, but it can hold a
+client to having made the walk: put the sweep's id in the walk's cursors, so
+that a walk of a sweep runs from its first page, and say `walked` on its last
+page, as both servers here do with an HMAC of the project and the sweep's id
+under the secret, which costs no storage. Refuse a removal without it with
+`400`. Do not store that the walk ended by writing the mark again: a write that
+removed the mark while the last page was read would be undone. A store that can
+tell what is referred to in one query, as a database can, should check that
+too: see the `NOT EXISTS` below. Every
+request of it, like every request you serve, does a bounded amount of work,
+however much the project holds. Answer `view=blobs` a page at a time: at most
+a listing's worth of blobs, or one listing of the project's objects and a
+bounded number of refs objects, with a `cursor` that says where the next page
+begins (both servers here read at most 200 refs objects, and 2 MB of them, or
+one larger). Put in the cursor only what you need to go on from: the last
+key you gave, not a position, which a capture deleted between two pages
+would move. A page that fails to read a refs object fails, with no rows
+from it: one read as listing nothing would free the blobs its chunk refers to.
+A store's rate limit is the exception, as it says nothing of what is stored: a
+page that has read some answers those with a cursor after the last it read,
+or a first walk of a large project would read one page again and again,
+spending the limit on what it has read already.
+A refs object that is gone when you read it belonged to a capture deleted
+since you listed it: leave it out, but only on the word of the store itself.
+A cache can keep a not-found for a key that has been written again, so read
+past the cache before you take a listed object for gone. A listing that says
+it has more and gives no way to it fails the page too.
+
+A second walk cannot show that nothing was written during the first, as it
+takes as long, so a sweep keeps a mark: one small object at a fixed key, with
+the sweep's id. Beginning a sweep stores it. A `chunk` with references, a
+`blob` and a `have` remove it, unconditionally and with no read: when they
+begin, and the first two again once they have stored what they carry, before
+the chunk is. A `start`, a `finish` and a `chunk` with no references cannot
+add a reference, and need make no call for a sweep: on a store that limits how
+fast it is called, that is a call a recording does not spend.
+The second removal is what stops a sweep that began while the write was under
+way, whose walk may have gone past where its refs landed. Store the blob or
+the refs first, then remove the mark, in that order, and fail the operation
+when the removal fails: a chunk that was not stored refers to nothing. A
+removal reads the mark, past any cache, immediately before it removes
+anything, and answers `409` with `Retry-After` when it is gone or another
+sweep's; reading it as there when it could not be read would remove blobs on
+no evidence, so fail the request instead. Remove at most 1,000 blobs a
+request.
+
+That second removal has to come before the sweep's last check, and nothing
+makes a slow write hurry, so a sweep has to wait out every operation that began
+before its mark. With one process, count the operations of each project from
+when you have read the request to when you answer, and answer a removal `409`
+while the count is not zero: both servers here do, so run one of them per
+directory. Where processes cannot see each other, as on a serverless platform,
+wait out the longest one can run: keep the time in the mark, and answer `503`
+with `Retry-After` until that has passed, as the application does on Vercel
+Blob, where the wait is the 60 seconds a function may run and ten more. Then
+take that time before you store the mark and refuse a mark that took long to
+store, or a write that began in between outlasts the wait.
+
+Test the races by making a write in each gap of a sweep, as
+`reference-server/tests/blob-sweep.test.mjs` does over HTTP, and before each
+storage call, as `lib/tests/blob-sweep.test.mjs` does, and hold a write at the
+store while a whole sweep runs beside it, as both of them do.
 
 **Replace chunks; never append.** Store each chunk at
 `(project, captureId, seq)` and overwrite on a repeated `seq`. In a relational
@@ -370,13 +404,17 @@ is already there is not an error: the digest names the same bytes. Set
 `uploaded_at` again when it is uploaded again, so that a sweep's grace
 counts from its last upload.
 
-A sweep removes nothing when the project was written while it ran, as on
-any storage ([protocol](protocol.md#delete-apicapturesviewblobs-sweep-blobs)):
-count the project's writes, and take a lock that every write of the
-project takes too, such as `pg_advisory_xact_lock(hashtext(project))`, so
-that a write being made when the sweep checks is committed before it, its
-references with it, or made after. Every `start`, `chunk`, `finish` and
-`blob` of the project, in its transaction:
+A page of `view=blobs` is a query with a key to go on from: `SELECT digest,
+octet_length(data), uploaded_at FROM blobs WHERE project = $1 AND digest > $2
+ORDER BY digest LIMIT 1000`, and then the distinct digests of `refs` the same
+way, with what you last gave as the cursor.
+
+A sweep's mark is a number here. Count the project's writes, and take a lock
+that every write of the project takes too, such as
+`pg_advisory_xact_lock(hashtext(project))`, so that a write being made when
+the sweep checks is committed before it, its references with it, or made
+after. Every `chunk` with references, `have` and `blob` of the project, in
+its transaction:
 
 ```sql
 SELECT pg_advisory_xact_lock(hashtext($1));
@@ -385,29 +423,22 @@ INSERT INTO project_writes (project, writes) VALUES ($1, 1)
 ```
 
 with `project_writes (project text PRIMARY KEY, writes bigint NOT NULL)`,
-a count that nothing lists projects from. A sweep reads the project's
-`writes` when it begins, 0 when it has no row, and then, in one
-transaction, takes the lock and reads it again: when it differs, a write
-was committed since the sweep began, so roll back and answer `409` with
-`Retry-After`. Otherwise remove, in the same transaction, the oldest blobs
-no reference lists that were uploaded more than the grace before the
-sweep began (`$3`), at most 1,000, and answer `more: true` when it removed
-that many, as there may be more:
+a count that nothing lists projects from. Beginning a sweep adds one to that
+count, so that a second sweep stops the first, and answers it, as a string, as
+the sweep's id. A removal, in one transaction, takes the lock and
+reads the count again: when it differs, a write was committed since the sweep
+began, so roll back and answer `409` with `Retry-After`. Otherwise remove
+what the client named, and since you can, what it named and something does
+refer to stays:
 
 ```sql
-WITH chosen AS (
-  SELECT b.digest FROM blobs b
-   WHERE b.project = $1
-     AND b.uploaded_at < $3 - make_interval(secs => $2)
-     AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.project = b.project AND r.digest = b.digest)
-   ORDER BY b.uploaded_at, b.digest
-   LIMIT 1000)
-DELETE FROM blobs b USING chosen c
- WHERE b.project = $1 AND b.digest = c.digest
-RETURNING b.digest, octet_length(b.data);
+DELETE FROM blobs b
+ WHERE b.project = $1 AND b.digest = ANY($2)
+   AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.project = b.project AND r.digest = b.digest)
+RETURNING b.digest;
 ```
 
-A write that arrives while the sweep holds the lock waits for it, and is
+A write that arrives while the removal holds the lock waits for it, and is
 the write after the last check that no sweep sees, as on the other
 storages: a chunk then refers to a blob the project lacks, which reads
 mark `_blobMissing`.
