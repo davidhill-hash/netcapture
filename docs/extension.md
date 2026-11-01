@@ -1026,9 +1026,9 @@ recording took more than its budget allows. It judges by the median and
 by most calls, never by one: a shared machine can pause any one call far
 past the budget, so the first call and the largest are notes. These are numbers of fast
 hardware, and the slowed run an estimate: the serializer is still to be
-measured on a mid-range Windows machine, which design risk 3 asks for
-before release 1.3.0, the first to offer the Full site preset, is tagged,
-and which has not been done yet.
+measured on a mid-range Windows machine, which design risk 3 asks for.
+Release 1.3.0, the first to offer the Full site preset, went out without
+that measurement, and the preset is one a user has to choose.
 
 With the **Full site** preset, every stream on at once, the `full-site`
 browser test's walk of the snapshot cases page took its four snapshots,

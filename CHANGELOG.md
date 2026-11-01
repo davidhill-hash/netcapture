@@ -6,6 +6,11 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-10-31
+
+The first release since 1.0.0: it holds what 1.0.1, 1.1.0 and 1.2.0 were
+planned to, and those were never tagged.
+
 ### Added
 
 - Entries carry Chrome's request id (`_requestId`), which the hops of a
@@ -1432,7 +1437,7 @@ project uses [Semantic Versioning](https://semver.org/).
   application's now shows what recorded pages wrote, in the Timeline (see
   Added).
 
-## [1.0.1] - UNRELEASED-DATE
+## 1.0.1 - never released, shipped in 1.3.0
 
 ### Fixed
 
@@ -1617,6 +1622,6 @@ Initial public release.
   `status`, `verify`.
 - Protocol specification, conformance suite and a single-file reference server.
 
-[Unreleased]: https://github.com/davidhill-hash/netcapture/compare/v1.0.1...HEAD
-[1.0.1]: https://github.com/davidhill-hash/netcapture/compare/v1.0.0...v1.0.1
+[Unreleased]: https://github.com/davidhill-hash/netcapture/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/davidhill-hash/netcapture/compare/v1.0.0...v1.3.0
 [1.0.0]: https://github.com/davidhill-hash/netcapture/releases/tag/v1.0.0
