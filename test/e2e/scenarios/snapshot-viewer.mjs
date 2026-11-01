@@ -305,8 +305,10 @@ await h.scenario('snapshot-viewer', async (t) => {
   await h.sleep(2200);
   const SCROLLED = 340;
   await page.evaluate((y) => window.scrollTo(0, y), SCROLLED);
+  // Closed first: bringing a page to the front closes the toolbar popup a moment later.
+  await ext.closePopup();
   await page.bringToFront();
-  await ext.snapshotNow('scrolled');
+  await ext.snapshotNow('scrolled', { page });
   const manual = await eventOf((e) => e.kind === 'snapshot' && e.reason === 'manual' && !e.skipped, 'the snapshot scrolled down');
   await h.sleep(2200);
   await page.goto(site.url(`/archive?token=${token}&visit=1`));
