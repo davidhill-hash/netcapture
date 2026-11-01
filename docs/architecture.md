@@ -238,7 +238,10 @@ reads them from it as a folder.
   folder uses, resolved against where it was served from. It reads by hand,
   in time linear in the sheet, as what a page writes runs on the server's one
   thread here, and a sheet past 5 MB is served as stored, which the policy
-  keeps from loading what it names.
+  keeps from loading what it names. All but a document are sent as
+  attachments, which what loads them takes no notice of, as an image can be a
+  document with links of its own: an SVG, or any type of `+xml`, opened by
+  itself is saved, not shown.
 - **What contains it.** Every response has `viewCsp()`
   (`lib/security-headers.mjs`), a `sandbox` whose sources are the token's own
   paths on the origin the request reached, `nosniff`, no Referer and no DNS

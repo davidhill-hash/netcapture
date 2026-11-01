@@ -169,6 +169,7 @@ setTimeout(() => { try { top.location = ${JSON.stringify(sink('top'))}; } catch 
 <h1 id="heading">Hostile page</h1>
 <p class="part-styled" id="part-styled">Styled by its part</p>
 <img id="own-image" src="../w/https/blog.example.test/assets/dot.png" alt="own">
+<img id="own-svg" src="../w/https/blog.example.test/assets/logo.svg" alt="own">
 <audio id="own-audio" src="../w/https/blog.example.test/media/tone.wav" preload="auto"></audio>
 <img id="proxied-image" src="../w/https/blog.example.test/proxy%3Fu=https://cdn.example.test/dot.png" alt="own">
 <img id="doubled-image" src="../w/https/blog.example.test//assets/dot.png" alt="own">
@@ -304,8 +305,10 @@ await h.scenario('snapshot-viewer', async (t) => {
   await h.sleep(2200);
   const SCROLLED = 340;
   await page.evaluate((y) => window.scrollTo(0, y), SCROLLED);
+  // Closed first: bringing a page to the front closes the toolbar popup a moment later.
+  await ext.closePopup();
   await page.bringToFront();
-  await ext.snapshotNow('scrolled');
+  await ext.snapshotNow('scrolled', { page });
   const manual = await eventOf((e) => e.kind === 'snapshot' && e.reason === 'manual' && !e.skipped, 'the snapshot scrolled down');
   await h.sleep(2200);
   await page.goto(site.url(`/archive?token=${token}&visit=1`));
@@ -528,6 +531,7 @@ await h.scenario('snapshot-viewer', async (t) => {
     part: Buffer.from('.part-styled { color: rgb(1, 2, 3) }'),
     png: PNG,
     wav: WAV,
+    svg: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><a id="svg-file" href="${sink('svg-file')}"><rect width="20" height="20" fill="red"/></a></svg>`),
     api: Buffer.from(`{"token":"api-body-${token}"}`),
     pageBody: Buffer.from(`<!DOCTYPE html><p>another document ${token}</p>`),
     script: Buffer.from(`window.pwned = "${token}"`),
@@ -558,6 +562,7 @@ await h.scenario('snapshot-viewer', async (t) => {
       parts: [ref('part', 'text/css')],
       resources: [
         { url: 'https://blog.example.test/assets/dot.png', ...ref('png', 'image/png') },
+        { url: 'https://blog.example.test/assets/logo.svg', ...ref('svg', 'image/svg+xml') },
         { url: 'https://blog.example.test/media/tone.wav', ...ref('wav', 'audio/wav') },
         { url: 'https://blog.example.test/proxy?u=https://cdn.example.test/dot.png', ...ref('png', 'image/png') },
         { url: 'https://blog.example.test//assets/dot.png', ...ref('png', 'image/png') },
@@ -600,12 +605,13 @@ await h.scenario('snapshot-viewer', async (t) => {
     moved: document.querySelectorAll('[data-nc-live-href]').length,
     styled: getComputedStyle(document.getElementById('part-styled')).color,
     ownImage: document.getElementById('own-image').naturalWidth,
+    ownSvg: document.getElementById('own-svg').naturalWidth,
     redirected: ['proxied-image', 'doubled-image', 'slash-image'].map((id) => document.getElementById(id).naturalWidth),
     baseHref: document.baseURI,
   }));
   t.check(
     "the viewer serves it with no refresh and no live link, and what is the event's own still loads: its part, and an image of its map",
-    inFrame.refresh === 0 && inFrame.hrefs === 0 && inFrame.moved === 6 + BEHIND_LINKS.length && inFrame.styled === 'rgb(1, 2, 3)' && inFrame.ownImage > 0,
+    inFrame.refresh === 0 && inFrame.hrefs === 0 && inFrame.moved === 6 + BEHIND_LINKS.length && inFrame.styled === 'rgb(1, 2, 3)' && inFrame.ownImage > 0 && inFrame.ownSvg > 0,
     JSON.stringify(inFrame),
   );
   t.check('and a resource whose URL Next.js redirects, as one with a URL in its query, is found where the redirect sends the frame', inFrame.redirected.every((w) => w > 0), JSON.stringify(inFrame.redirected));
@@ -695,6 +701,18 @@ await h.scenario('snapshot-viewer', async (t) => {
   await h.sleep(500);
   t.check('its links and forms do nothing, and no request reaches a fixture host', direct.url() === directSrc && hostileSeen().length === 0, JSON.stringify({ url: direct.url(), seen: hostileSeen().slice(0, 10) }));
   await direct.close();
+
+  // A resource alone in a tab: an SVG is a document, whose links no policy stops.
+  const svgTab = await h.openPage(browser, site.url('/blank'));
+  const downloads = await browser.target().createCDPSession();
+  await downloads.send('Browser.setDownloadBehavior', { behavior: 'deny' });
+  await svgTab.goto(new URL('../w/https/blog.example.test/assets/logo.svg', docUrl).href).catch(() => null);
+  await h.sleep(500);
+  const svgShown = await svgTab.evaluate(() => document.documentElement.localName === 'svg' || document.querySelectorAll('a').length > 0);
+  await downloads.send('Browser.setDownloadBehavior', { behavior: 'default' });
+  await downloads.detach();
+  t.check('an SVG of the resource map opened as a tab of its own is not shown, so none of its links can be clicked', !svgShown);
+  await svgTab.close();
 
   // The same document with nothing in its way: so that the checks above mean something.
   const control = await h.openPage(browser, site.url('/blank'));

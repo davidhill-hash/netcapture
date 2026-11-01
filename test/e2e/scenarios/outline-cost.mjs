@@ -40,7 +40,7 @@ const RUNS = Number(process.env.OUTLINE_COST_RUNS) || 30;
 /** The time budget of a walk, and how far past it the median walk may go: it is checked every 32 elements, and a slow name read can fall between. */
 const BUDGET_MS = 30;
 const OVER_MS = 15;
-/** How long the 95th percentile call may take: four times the budget, far past what a step beyond it costs, so only a walk that stalls reaches it. Not the slowest call: a walk that stalls does so again, and a pause of a shared machine lands on one call of a run (122.7 ms slowed, its median 31.5 ms). That the time budget stops a walk is checked exactly, with a clock that jumps, in the outline scenario. */
+/** How long the second slowest call may take: four times the budget, far past what a step beyond it costs, so only a walk that stalls reaches it. Not the slowest: a walk that stalls does so again, and a pause of a shared machine lands on one call of a run (122.7 ms and 154.6 ms slowed, their medians 31.5 ms and 31.4 ms). Not a percentile: the slowest is the 95th of the ten calls of a slowed run. That the time budget stops a walk is checked exactly, with a clock that jumps, in the outline scenario. */
 const RUNAWAY_MS = 120;
 /** How many times slower the slowed calls run: a step past the budget takes that much longer too. */
 const SLOWDOWN = 4;
@@ -125,6 +125,7 @@ await h.scenario('outline-cost', async (t) => {
                 mean: times.reduce((a, b) => a + b, 0) / n,
                 p50: at(0.5),
                 p95: at(0.95),
+                second: times.at(-2),
                 max: times.at(-1),
                 nodes: last.nodes.length,
                 walked: last.walked,
@@ -214,11 +215,11 @@ await h.scenario('outline-cost', async (t) => {
   t.note(`${chromeVersion}, ${process.platform} ${process.arch}, ${report.cpus}`);
 
   t.check(
-    `the median walk stops within ${OVER_MS} ms of its ${BUDGET_MS} ms as is, and within ${SLOWDOWN} times that slowed ${SLOWDOWN} times; the 95th percentile call took at most ${RUNAWAY_MS} ms`,
-    Object.values(alone).every((s) => s.p50 <= BUDGET_MS + OVER_MS && s.p95 <= RUNAWAY_MS) &&
-      Object.values(slowed).every((s) => s.p50 <= BUDGET_MS + SLOWDOWN * OVER_MS && s.p95 <= RUNAWAY_MS),
+    `the median walk stops within ${OVER_MS} ms of its ${BUDGET_MS} ms as is, and within ${SLOWDOWN} times that slowed ${SLOWDOWN} times; the second slowest call took at most ${RUNAWAY_MS} ms`,
+    Object.values(alone).every((s) => s.p50 <= BUDGET_MS + OVER_MS && s.second <= RUNAWAY_MS) &&
+      Object.values(slowed).every((s) => s.p50 <= BUDGET_MS + SLOWDOWN * OVER_MS && s.second <= RUNAWAY_MS),
     Object.entries(alone)
-      .map(([name, s]) => `${name} median/p95/max ${ms(s.p50)}/${ms(s.p95)}/${ms(s.max)}, slowed ${ms(slowed[name].p50)}/${ms(slowed[name].p95)}/${ms(slowed[name].max)}`)
+      .map(([name, s]) => `${name} median/second/max ${ms(s.p50)}/${ms(s.second)}/${ms(s.max)}, slowed ${ms(slowed[name].p50)}/${ms(slowed[name].second)}/${ms(slowed[name].max)}`)
       .join('; '),
   );
   t.check(

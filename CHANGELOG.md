@@ -904,7 +904,9 @@ project uses [Semantic Versioning](https://semver.org/).
   token for one snapshot event, and the routes under `/view/<token>/` serve
   that event's documents, its parts and the stylesheets, images, fonts and
   media of its resource map, and nothing else, each with a sandbox
-  Content-Security-Policy that lets it load only the token's own paths. View
+  Content-Security-Policy that lets it load only the token's own paths, and
+  all but a document as attachments, so that an SVG opened by itself is saved,
+  not shown with its links. View
   frames one in an `<iframe>` with an empty sandbox, at the viewport it was
   recorded with, scaled to the width there is, opened where it was scrolled
   to, with a switcher for the frames stitched into it. A token is an HMAC
