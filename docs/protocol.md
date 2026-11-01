@@ -501,6 +501,7 @@ secret from an address that is not a netcapture server.
 | `views` | Supported views: `index`, `entry` and `search` of a capture, which every server supports; `chunks` and `chunk` of a capture and `projects` of the listing, which are optional; `events` and `event` of a capture, which a server lists with the [`events`](#events) feature; and `blob` of a capture and `blobs` of the listing, which it lists with the [`blobs`](#blobs) feature. A client checks this list before it uses an optional view. |
 | `features` | Optional. The [features](#features) the server offers. Absent means none. |
 | `ui` | Optional. Path of the [web UI](#web-ui-optional). Omitted when there is none. |
+| `viewOrigin` | Optional. An origin, `scheme://host[:port]` with `http` or `https` and nothing after it, on which the server shows what captures recorded, other than its own: the application's snapshot viewer when `NETCAPTURE_VIEW_ORIGIN` sets one. A client records nothing there, as it records nothing on the server's own origin. A client ignores any other value, and a client of 1.0, which does not know the field, ignores it too. Omitted when there is none, as both servers in this repository omit it by default. |
 
 `maxChunkBytes` must not exceed what the hosting platform or reverse proxy in
 front of the server accepts. A platform that rejects large bodies does so
@@ -1223,6 +1224,13 @@ The page shows what recorded pages wrote. A server should serve it with a
 other sites from framing it (`frame-ancestors 'none'`), and with
 `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`, as
 both servers in this repository do. Clients do not depend on these headers.
+
+The application's snapshot viewer, `GET /view-token` and the routes under
+`/view/`, is no part of the protocol: no client depends on it, the
+conformance suite does not check it, and the reference server has none and
+answers both with `404`. It is described in
+[docs/architecture.md](architecture.md#snapshot-viewer) and
+[SECURITY.md](../SECURITY.md).
 
 ## Storage layout
 

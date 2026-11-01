@@ -1064,6 +1064,45 @@ const agentRecorder = (overrides = {}) => {
   check('nor after Stop', () => assert.deepEqual(events, []));
 }
 
+// --- the view origin -------------------------------------------------------------------
+{
+  // Where the server serves its snapshot viewer from, when it names another
+  // origin: the capture's own check, as the recorder is given it, covers it
+  // as it covers the server's origin (design 4.2).
+  const VIEW = 'https://view.example.test';
+  const capture = new Capture({ config: { ...DEFAULTS, serverBase: SERVER }, matches: () => true, excluded: () => false, send: async () => ({}), onEntry: () => {} });
+  capture.addServerOrigin(VIEW);
+  const onServer = (url) => capture.onServer(url);
+  {
+    const { recorder, events, env } = makeRecorder({ onServer });
+    await navigated(recorder, { url: `${VIEW}/view/token/s/abc` });
+    await contentLoaded(recorder);
+    await sleep(80);
+    await recorder.settled();
+    env.tabs.set(11, { url: `${VIEW}/view/token/s/abc`, title: 'a snapshot' });
+    await recorder.existing(11);
+    check('no navigate for the view origin, in a tab or a tab open at Start', () => assert.deepEqual(events, []));
+    recorder.track(7);
+    await recorder.tabOpened({ id: 21, openerTabId: 7, pendingUrl: `${VIEW}/view/token/s/abc` }, { recorded: false });
+    check('a tab opened there is reported as one not recorded, with no word of where it went', () =>
+      assert.deepEqual(events.map(rowOf), [{ id: events[0].id, kind: 'tab', t: env.clock, tab: 21, what: 'opened', opener: 7 }]));
+    env.tabs.clear();
+  }
+  {
+    const { recorder, events } = agentRecorder({ onServer });
+    const may = (topUrl, frameUrl = topUrl, frameOrigin = undefined) => recorder.agentMayArm({ topUrl, frameUrl, frameOrigin });
+    recorder.agentAction({ ...TOP, frameId: 4, url: `${VIEW}/view/token/s/abc` }, { kind: 'click', at: 1, target: SAVE });
+    check('no agent arms on the view origin, in a tab or a frame, and nothing it sends is recorded', () => {
+      assert.equal(may(`${VIEW}/view/token/s/abc`), false);
+      assert.equal(may('https://blog.example.com/admin', `${VIEW}/view/token/s/abc`), false);
+      assert.equal(may('https://blog.example.com/admin', 'about:blank', VIEW), false);
+      assert.equal(may('https://blog.example.com/admin', 'https://pay.example.test/card'), true);
+      assert.deepEqual(events, []);
+    });
+    await recorder.drain();
+  }
+}
+
 {
   // An action carries the URL its document had when it happened: it is
   // checked by that, and recorded with it.

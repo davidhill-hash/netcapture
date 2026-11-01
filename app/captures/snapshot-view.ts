@@ -1,17 +1,20 @@
-// What the capture view's Snapshots tab reads of a capture, apart from how
-// it draws it: whether the tab is shown, its rows, and the folder of a
-// snapshot, built by the same module as `netcapture snapshot --out`
-// (cli/lib/snapshot-folder.mjs) and zipped (cli/lib/zip-store.mjs), since a
-// browser saves a file and not a folder. Pure but for the blobs it is
-// handed, so that it is tested on its own (lib/tests/snapshot-view.test.mjs).
+// What the capture view's Snapshots tab and event panel read of a capture,
+// apart from how they draw it: whether the tab is shown, its rows, the
+// folder of a snapshot, built by the same module as `netcapture snapshot
+// --out` (cli/lib/snapshot-folder.mjs) and zipped (cli/lib/zip-store.mjs),
+// since a browser saves a file and not a folder, what the viewer asks for
+// and shows, and which snapshot and screenshot are nearest an event. Pure but
+// for the blobs it is handed, so that it is tested on its own
+// (lib/tests/snapshot-view.test.mjs).
 //
-// A snapshot is the HTML of a page as it was, its scripts removed: the web
-// UI never renders it, here or anywhere, until the sandboxed viewer of
-// design 10.3. It lists the snapshots and gives each as a ZIP to download.
-// Every string here came from a page or a client; the component renders it
-// as React text.
+// A snapshot is the HTML of a page as it was, its scripts removed. This page
+// never reads or renders it: it lists the snapshots, gives each as a ZIP to
+// download, and frames one only by a URL of the viewer's routes, in a
+// sandbox of its own origin (snapshots.tsx, lib/view.ts, design 10.3). Every
+// string here came from a page or a client; the component renders it as
+// React text.
 
-import { clock, printable, type EventRow } from '../../cli/lib/events.mjs';
+import { clock, nearestTaken, printable, type EventRow } from '../../cli/lib/events.mjs';
 import { buildSnapshotFolder, type SnapshotFolder } from '../../cli/lib/snapshot-folder.mjs';
 import { zipFiles } from '../../cli/lib/zip-store.mjs';
 
@@ -33,6 +36,8 @@ export interface SnapshotRow {
   skipped: string | null;
   /** Whether a screenshot of the same trigger follows it. */
   screenshot: boolean;
+  /** What asks for its viewer's token: the seq of its events file and its id; null for one that was not taken, or a row without them. */
+  view: { seq: number; event: string } | null;
 }
 
 /** Whether a capture shows a Snapshots tab: its policy records snapshots, or its rows hold one. */
@@ -62,7 +67,92 @@ export function snapshotRows(rows: readonly EventRow[]): SnapshotRow[] {
       truncated: typeof row.truncated === 'string' ? printable(row.truncated, 20) : null,
       skipped: typeof row.skipped === 'string' ? printable(row.skipped, 20) : null,
       screenshot: shots.has(`${row.tab}:${typeof row.of === 'string' ? row.of : ''}:${row.reason}`),
+      view: viewOf(row),
     }));
+}
+
+/** What asks for the token of snapshot `row`: null for one that was not taken, or a row without them. */
+export function viewOf(row: EventRow): { seq: number; event: string } | null {
+  return typeof row.skipped !== 'string' && Number.isSafeInteger(row.seq) && (row.seq as number) >= 1 && typeof row.id === 'string' && row.id ? { seq: row.seq as number, event: row.id } : null;
+}
+
+// --- the viewer -------------------------------------------------------------------
+
+/** The size a snapshot that recorded none is shown at: as wide as a screenshot is at most, and of the usual proportions. */
+const DEFAULT_VIEWPORT = { w: 1280, h: 800 };
+/** A document's URL of the viewer, on this server or the view origin: nothing else is ever framed. */
+const FRAME_SRC = /^(?:https?:\/\/[^/?#\s]+)?\/view\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\/s\/[0-9a-f]{64}$/;
+
+/** One document of a snapshot, as the viewer's frame switcher lists it. */
+export interface ViewFrame {
+  /** The frame's path of indexes from the top, [] for the top frame. */
+  path: number[];
+  url: string;
+  /** Its URL in the viewer, to open at its scroll position. */
+  src: string;
+}
+
+/** What GET /view-token gave for a snapshot, as the viewer shows it. */
+export interface ViewGrant {
+  frames: ViewFrame[];
+  viewport: { w: number; h: number };
+  /** When the token stops being accepted, in ms since the epoch. */
+  expires: number;
+}
+
+/** Where a snapshot's token is asked for: GET /view-token, with the secret. */
+export function viewTokenPath(project: string, id: string, { seq, event }: { seq: number; event: string }): string {
+  return `/view-token?${new URLSearchParams({ project, id, seq: String(seq), event })}`;
+}
+
+/**
+ * What GET /view-token answered, as the viewer shows it, or null for an
+ * answer it cannot show. The frames that remain are only ever documents of
+ * the viewer's routes, each opened at the anchor a snapshot marks its
+ * scroll position with: `src` is the one value of a capture's that this
+ * page puts in an attribute that loads something.
+ */
+export function viewGrantOf(value: unknown): ViewGrant | null {
+  if (!isObject(value) || !Array.isArray(value.frames)) return null;
+  const expires = Date.parse(String(value.expires));
+  if (!Number.isFinite(expires)) return null;
+  const frames: ViewFrame[] = [];
+  for (const frame of value.frames) {
+    if (!isObject(frame) || typeof frame.src !== 'string' || !FRAME_SRC.test(frame.src)) continue;
+    if (!Array.isArray(frame.path) || !frame.path.every((i) => Number.isSafeInteger(i) && i >= 0)) continue;
+    frames.push({ path: frame.path as number[], url: typeof frame.url === 'string' ? frame.url : '', src: `${frame.src}#nc-scroll` });
+  }
+  if (!frames.length) return null;
+  const viewport = isObject(value.viewport) && num(value.viewport.w) && num(value.viewport.h) && value.viewport.w >= 1 && value.viewport.h >= 1 ? { w: value.viewport.w, h: value.viewport.h } : DEFAULT_VIEWPORT;
+  return { frames, viewport, expires };
+}
+
+/** A frame as the frame switcher names it: its place and its URL, printable. */
+export function frameLabel({ path, url }: { path: number[]; url: string }): string {
+  const place = path.length ? `Frame ${path.join('.')}` : 'Top frame';
+  return url ? `${place}: ${printable(url, 120)}` : place;
+}
+
+/** How far a snapshot of `viewport` is scaled to fit `width`: down, never up, and not at all before the width is known. */
+export function viewScale(viewport: { w: number; h: number }, width: number): number {
+  return width > 0 ? Math.min(1, width / viewport.w) : 1;
+}
+
+/**
+ * The snapshot or screenshot (`kind`) nearest event `row`: itself when it is
+ * one, or the first of its tab taken at or after it, as `netcapture
+ * snapshot` and `screenshot` open for an event. Null for none.
+ */
+export function shotFor(rows: readonly EventRow[], row: EventRow, kind: 'snapshot' | 'screenshot'): EventRow | null {
+  if (row.kind === kind) return typeof row.skipped === 'string' ? null : row;
+  return num(row.t) ? nearestTaken(rows, kind, row.t, row.tab ?? null) : null;
+}
+
+/** The digest of a screenshot's image, from its event as view=event gives it, or null for one that names none. */
+export function screenshotDigest(event: unknown): string | null {
+  if (!isObject(event) || !isObject(event.detail) || !isObject(event.detail.image) || !isObject(event.detail.image._blob)) return null;
+  const { digest } = event.detail.image._blob;
+  return typeof digest === 'string' && /^sha256:[0-9a-f]{64}$/.test(digest) ? digest : null;
 }
 
 /** The file name a snapshot's ZIP is saved under. */

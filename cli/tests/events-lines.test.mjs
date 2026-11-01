@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 
-import { clock, describe, eventLine, eventRef, filterRows, idsOf, listOf, printable, quote, token } from '../lib/events.mjs';
+import { clock, describe, eventLine, eventRef, filterRows, idsOf, listOf, nearestTaken, printable, quote, token } from '../lib/events.mjs';
 
 const results = [];
 const check = (name, fn) => {
@@ -276,4 +276,24 @@ check('an event is named e<n>, or by its n', () => {
 });
 
 console.log('events lines');
+check('the nearest snapshot or screenshot is the first of a top frame in the tab taken at or after a moment, one not taken skipped', () => {
+  const rows = [
+    { n: 1, kind: 'snapshot', t: 100, tab: 3 },
+    { n: 2, kind: 'snapshot', t: 200, tab: 3, skipped: 'rate' },
+    { n: 3, kind: 'snapshot', t: 300, tab: 3, top: false },
+    { n: 4, kind: 'snapshot', t: 400, tab: 4 },
+    { n: 6, kind: 'snapshot', t: 500, tab: 3 },
+    { n: 5, kind: 'snapshot', t: 500, tab: 3 },
+    { n: 7, kind: 'screenshot', t: 550, tab: 3 },
+    null,
+    { n: 8, kind: 'snapshot', tab: 3 },
+  ];
+  assert.equal(nearestTaken(rows, 'snapshot', 150, 3)?.n, 5);
+  assert.equal(nearestTaken(rows, 'snapshot', 100, 3)?.n, 1);
+  assert.equal(nearestTaken(rows, 'snapshot', 150)?.n, 4);
+  assert.equal(nearestTaken(rows, 'screenshot', 0, 3)?.n, 7);
+  assert.equal(nearestTaken(rows, 'snapshot', 600, 3), null);
+  assert.equal(nearestTaken(rows, 'snapshot', undefined, 3), null);
+});
+
 console.log(results.join('\n'));

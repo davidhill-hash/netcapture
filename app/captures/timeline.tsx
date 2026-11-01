@@ -7,9 +7,9 @@
 // gaps are warnings; it is filtered by kind of event, by which requests are
 // shown, and by text. Clicking an event opens its panel: its members and its
 // target's descriptor as tables, its value or that it was masked, the
-// requests that started after it, where its value was sent, and the outline
-// nearest it, as `netcapture outline` prints it. Clicking a request opens
-// its entry.
+// requests that started after it, where its value was sent, the outline
+// nearest it, as `netcapture outline` prints it, and the snapshot and
+// screenshot nearest it (snapshots.tsx). Clicking a request opens its entry.
 //
 // Every line, and every value in a panel, came from a recorded page, server
 // or client. The lines are the CLI's, which quote and escape what a page
@@ -18,12 +18,14 @@
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { EventRow } from '../../cli/lib/events.mjs';
-import { quote, token } from '../../cli/lib/events.mjs';
+import { clock, quote, token } from '../../cli/lib/events.mjs';
 import { outlineLines } from '../../cli/lib/outline.mjs';
 import { policyLine } from '../../cli/lib/policy.mjs';
 import { TRIGGERS, activityRecorded, summaryLines, type Timeline, type TimelineLine, type TimelineRequest } from '../../cli/timeline.mjs';
 import { ApiError, apiJson } from './api';
 import { EntryPanel } from './entry';
+import { shotFor, viewOf } from './snapshot-view';
+import { ScreenshotView, SnapshotViewer } from './snapshots';
 import {
   descriptorRows,
   eventKinds,
@@ -96,6 +98,7 @@ export function TimelineTab({
   id,
   meta,
   timeline,
+  blobs,
   eventCount,
   requestCount,
   refreshing,
@@ -108,6 +111,8 @@ export function TimelineTab({
   id: string;
   meta: CaptureMeta;
   timeline: Timeline;
+  /** Whether the server serves blobs (view=blob), which an event's panel shows its screenshot and snapshot from. */
+  blobs: boolean;
   eventCount: number;
   requestCount: number;
   refreshing: boolean;
@@ -214,7 +219,7 @@ export function TimelineTab({
             const drawn = [<Line key={lineKey(line)} line={line} open={open} onToggle={toggle} />];
             if (open && i === panelAt.at) {
               if (open.type === 'event') {
-                drawn.push(<EventPanel key={`panel:e${open.n}`} secret={secret} base={base} id={id} timeline={timeline} n={open.n} onRefused={onRefused} />);
+                drawn.push(<EventPanel key={`panel:e${open.n}`} secret={secret} base={base} project={project} id={id} timeline={timeline} blobs={blobs} n={open.n} onRefused={onRefused} />);
               } else if (panelAt.request) {
                 drawn.push(
                   <div key={`panel:r${open.r}`} style={{ padding: '0 10px', fontFamily: 'inherit' }}>
@@ -310,15 +315,19 @@ type OutlineRead = { lines: string[]; after: boolean } | { error: string; after:
 function EventPanel({
   secret,
   base,
+  project,
   id,
   timeline,
+  blobs,
   n,
   onRefused,
 }: {
   secret: string;
   base: string;
+  project: string;
   id: string;
   timeline: Timeline;
+  blobs: boolean;
   n: number;
   onRefused: () => void;
 }) {
@@ -328,6 +337,8 @@ function EventPanel({
   const [error, setError] = useState<string | null>(null);
   // The request open in the panel, by its r, looked up in the timeline of this render, as Requests does.
   const [entryR, setEntryR] = useState<number | null>(null);
+  // Whether the nearest snapshot is open in the viewer.
+  const [viewing, setViewing] = useState(false);
   const entry = entryR === null ? null : (timeline.byRow.get(entryR) ?? null);
   const setEntry = (request: TimelineRequest | null) => setEntryR(request ? request.r : null);
   // What the reads go by, as values: a Refresh rebuilds the timeline, and a
@@ -408,6 +419,15 @@ function EventPanel({
 
   if (!row) return null;
   const value = valueText(row);
+  const shot = shotFor(timeline.events, row, 'screenshot');
+  const snapshot = shotFor(timeline.events, row, 'snapshot');
+  // Without blobs a server has neither to show, and answers view=blob with its HAR download.
+  const snapshotView = snapshot && blobs ? viewOf(snapshot) : null;
+  const noBlobs = (
+    <p style={{ ...NOTE, margin: '4px 0' }} data-panel-no-blobs>
+      This server does not serve blobs now (its handshake lists no <code>view=blob</code>), so this cannot be shown.
+    </p>
+  );
   const listed = listedUnder(timeline, n);
   const sent = sentIn(timeline, n);
   const detail = event?.detail;
@@ -478,6 +498,34 @@ function EventPanel({
         <pre style={PRE} data-outline>
           {outline.lines.join('\n')}
         </pre>
+      ) : null}
+
+      {snapshot ? (
+        <>
+          <div style={H}>{snapshot === row ? 'This snapshot' : 'The nearest snapshot'}</div>
+          <div style={{ fontSize: 12 }} data-panel-snapshot={snapshot.n as number}>
+            {snapshot === row ? null : <span style={{ ...MONO, marginRight: 8 }}>e{snapshot.n as number} at {clock(snapshot.t)}</span>}
+            {snapshotView ? (
+              <button type="button" style={QUIET_BUTTON} aria-pressed={viewing} onClick={() => setViewing(!viewing)} data-panel-view>
+                View
+              </button>
+            ) : null}
+          </div>
+          {blobs ? null : noBlobs}
+          {viewing && snapshotView ? <SnapshotViewer secret={secret} project={project} id={id} view={snapshotView} onClose={() => setViewing(false)} onRefused={onRefused} /> : null}
+        </>
+      ) : null}
+
+      {shot ? (
+        <>
+          <div style={H}>{shot === row ? 'This screenshot' : 'The nearest screenshot'}</div>
+          {shot === row ? null : (
+            <div style={{ ...MONO, fontSize: 12, marginBottom: 4 }}>
+              e{shot.n as number} at {clock(shot.t)}
+            </div>
+          )}
+          {blobs ? <ScreenshotView secret={secret} base={base} n={shot.n as number} onRefused={onRefused} /> : noBlobs}
+        </>
       ) : null}
     </div>
   );

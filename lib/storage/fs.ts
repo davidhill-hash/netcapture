@@ -556,6 +556,14 @@ export function createFsStore(rootDir: string): CaptureStore {
       return path ? readText(path) : null;
     },
 
+    async readSeqEvents(project, id, seq) {
+      // Routes refuse any other seq; no key is built from one.
+      if (!Number.isSafeInteger(seq) || seq < 1) return null;
+      const path = eventsPath(project, id, seq);
+      const text = await readText(path);
+      return text === null ? null : storedArray(text, path);
+    },
+
     async listChunks(project, id) {
       return chunkRows(await listUnder(dir(project, id)));
     },

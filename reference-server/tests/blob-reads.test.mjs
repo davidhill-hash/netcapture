@@ -528,6 +528,15 @@ try {
       const server = await startReferenceServer({ secret: SECRET, env, name: 'netcapture-blob-reads-' });
       try {
         await featureChecks(label, server.base, server.dir, { events });
+        // The snapshot viewer is the application's, and no part of the protocol.
+        const caps = await (await fetch(`${server.base}/api/ingest`)).json();
+        const token = await fetch(`${server.base}/view-token?project=blog&id=x&seq=1&event=e1`, { headers: { 'x-netcapture-secret': SECRET } });
+        const view = await fetch(`${server.base}/view/a.b/s/${'0'.repeat(64)}`);
+        check(`${label}: it has no snapshot viewer: /view-token and /view are 404, and the handshake names no viewOrigin`, () => {
+          assert.equal(token.status, 404);
+          assert.equal(view.status, 404);
+          assert.equal('viewOrigin' in caps, false);
+        });
       } finally {
         await server.stop();
       }

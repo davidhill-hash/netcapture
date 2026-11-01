@@ -9,7 +9,7 @@ import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 import { fail, fetchIdle, jsonOf, withProject } from '../lib/client.mjs';
-import { clock, idsOf, printable } from '../lib/events.mjs';
+import { clock, idsOf, nearestTaken, printable } from '../lib/events.mjs';
 import { fmtBytes } from '../lib/format.mjs';
 import { policyLine } from '../lib/policy.mjs';
 import { buildSnapshotFolder } from '../lib/snapshot-folder.mjs';
@@ -60,17 +60,15 @@ async function pick(client, id, ref, kind) {
     moment = Date.parse(row.at);
     tab = row.tab;
   }
-  const taken = list
-    .filter((row) => row?.kind === kind && typeof row.skipped !== 'string' && row.top !== false && typeof row.t === 'number' && row.t >= moment && (tab == null || row.tab === tab))
-    .sort((a, b) => a.t - b.t || a.n - b.n);
-  if (!taken.length) {
+  const taken = nearestTaken(list, kind, moment, tab);
+  if (!taken) {
     if (!list.some((row) => row?.kind === kind)) {
       const index = await jsonOf(await client.api(withProject(id, project, '&view=index')), 'view=index');
       fail(`${kind}s not recorded (policy: ${policyLine(index.capture)})`);
     }
     fail(`no ${kind} at or after ${ref}${tab != null ? ` in tab ${tab}` : ''} in ${id}`);
   }
-  return { row: taken[0], rows: list, ids, project };
+  return { row: taken, rows: list, ids, project };
 }
 
 /** A blob of the capture's project, its bytes checked against its digest; null when the server lacks it. */

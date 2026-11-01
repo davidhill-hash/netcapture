@@ -16,8 +16,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { cssUrls, rewriteCssUrls, unescapeCss } from '../lib/css-urls.mjs';
-import { SNAPSHOT_CSP, buildSnapshotFolder, extensionOf, originalUrl, resourcePath, snapshotParts } from '../lib/snapshot-folder.mjs';
+import { cssUrls, rewriteCssUrls, scanCssUrls, unescapeCss } from '../lib/css-urls.mjs';
+import { SNAPSHOT_CSP, buildSnapshotFolder, extensionOf, inertDocument, layoutKey, layoutSheet, originalUrl, resourcePath, snapshotParts } from '../lib/snapshot-folder.mjs';
 import { crc32, zipFiles } from '../lib/zip-store.mjs';
 
 const results = [];
@@ -49,13 +49,58 @@ check('url() in its three forms and @import with a string are rewritten against 
     '@import "<https://blog.example.com/css/a.css>"; @import "<https://blog.example.com/css/b.css>" print; .x { background: url("<https://blog.example.com/css/img/x.png?v=1>") } .y { background: url("<https://blog.example.com/y.png#h>") } .z { mask: url(\'#m\') } .d { background: url(data:image/png;base64,AA==) }',
   );
   assert.deepEqual(cssUrls(css, 'https://blog.example.com/css/site.css'), [
-    'https://blog.example.com/css/img/x.png?v=1',
-    'https://blog.example.com/y.png',
     'https://blog.example.com/css/a.css',
     'https://blog.example.com/css/b.css',
+    'https://blog.example.com/css/img/x.png?v=1',
+    'https://blog.example.com/y.png',
   ]);
   assert.equal(rewriteCssUrls('a { b: url(x.png) }', 'https://blog.example.com/', () => null), 'a { b: url(x.png) }');
   assert.equal(unescapeCss('\\3c /style\\3e \\"'), '</style>"');
+});
+
+// What a recorded stylesheet holds is the page's, and may be written to cost as
+// much as it can: reading it looks at each character a few times at most,
+// whatever it is, so that a sheet cannot stall a server, a tab or the CLI.
+{
+  const SIZE = 1 << 20;
+  const fill = (unit) => unit.repeat(Math.ceil(SIZE / unit.length));
+  const sheets = {
+    'url(': fill('url('),
+    'url(a': fill('url(a'),
+    'url( ': fill('url( '),
+    'url(" then no close': fill('url("'),
+    'url(\' and url(" in turn': fill(`url('url("`),
+    'url("\\': fill('url("\\'),
+    'a space run': `url(${' '.repeat(SIZE)}`,
+    'space runs after each url(': fill(`url(${' '.repeat(512)}`),
+    'a space run before no )': `url(a${' '.repeat(SIZE)}`,
+    'a string never closed': `url("${'a'.repeat(SIZE)}`,
+    'backslashes': `url("${'\\'.repeat(SIZE)}`,
+    '@import': fill('@import '),
+    '@import "': fill('@import "'),
+    '@import and a space run': `@import${' '.repeat(SIZE)}`,
+    '@import, a space run, and again': fill(`@import${' '.repeat(512)}`),
+  };
+  for (const [name, text] of Object.entries(sheets)) {
+    check(`a sheet of ${name} is read in time linear in its length`, () => {
+      const { steps } = scanCssUrls(text);
+      assert.ok(steps <= 4 * text.length, `${steps} steps for ${text.length} characters`);
+    });
+  }
+  // Such a sheet of 1 MB is a matter of hours to a backtracking pattern: run apart, to be stopped.
+  const module = new URL('../lib/css-urls.mjs', import.meta.url).href;
+  const script = `import { rewriteCssUrls } from ${JSON.stringify(module)}; rewriteCssUrls('url('.repeat(262144), 'https://blog.example.com/a.css', () => 'x'); rewriteCssUrls('url(' + ' '.repeat(1048576), 'https://blog.example.com/a.css', () => 'x');`;
+  check('and rewritten, whole, within a minute on the slowest machine', () => {
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 60_000, stdio: 'pipe' });
+  });
+}
+check('a url() is read as a browser reads it: a bare one ends at white space, ( or a quote, a string at its quote, past its escapes', () => {
+  const names = (css) => scanCssUrls(css).tokens.map((t) => t.raw);
+  assert.deepEqual(names('url(a.png) URL( b.png ) url("c\\".png") url(\'d)e.png\') url()'), ['a.png', 'b.png', 'c\\".png', 'd)e.png', '']);
+  assert.deepEqual(names('url(a(b.png) url(a b.png) url(a"b.png) url("a\nb.png") url("a" b)'), []);
+  assert.deepEqual(names('@import "a.css"; @import\n\'b.css\'; @import url(c.css); @import d.css; @import"e.css"'), ['a.css', 'b.css', 'c.css']);
+  assert.deepEqual(names('url("unclosed url(ok.png)'), ['ok.png']);
+  assert.equal(rewriteCssUrls('@import\t"a.css"; b { c: url( \'d.png\' ) }', 'https://blog.example.com/', (abs) => abs.slice(8)), '@import\t"blog.example.com/a.css"; b { c: url("blog.example.com/d.png") }');
 });
 
 // --- the layout -------------------------------------------------------------------
@@ -68,6 +113,102 @@ check("the resource layout is the extension's, reversible, a query after %3F, a 
   assert.equal(originalUrl('../w/ftp/x/y'), null);
   assert.deepEqual([extensionOf('text/css; charset=utf-8'), extensionOf('font/woff2'), extensionOf('image/svg+xml'), extensionOf('application/x-unknown')], ['css', 'woff2', 'svg', 'bin']);
 });
+
+// --- what the snapshot viewer serves (lib/view.ts) ------------------------------------
+check('a path of the layout as a browser asks for it is the key the viewer finds it by, whether its query came after %3F or as a real one', () => {
+  const written = resourcePath('https://blog.example.com:8443/a/b.css?v=1&t={2}`x')?.slice('../w/'.length);
+  // A browser percent-encodes in a path what a query keeps as it is.
+  const asked = new URL(written, 'https://netcapture.example.com/view/t/w/').pathname.slice('/view/t/w/'.length);
+  assert.notEqual(asked, written);
+  assert.equal(layoutKey(written), layoutKey(asked));
+  assert.equal(layoutKey('https/blog.example.com:8443/a/b.css', '?v=1&t={2}`x'), layoutKey(written));
+  assert.equal(layoutKey('http/cdn.example.com/x', '?y?z'), layoutKey('http/cdn.example.com/x%3Fy%3Fz'));
+  assert.equal(layoutKey('https/blog.example.com/a/../b.css'), 'https/blog.example.com/b.css');
+  // Nothing outside w/.
+  assert.equal(layoutKey('../s/abc'), null);
+  assert.equal(layoutKey('https/../../s/abc'), null);
+  assert.equal(layoutKey(''), null);
+});
+check("a stylesheet the viewer serves names every URL it holds in the layout under the viewer's path, resolved where it was served from, a fragment kept, data: and what is not http(s) left", () => {
+  const css = `@import "theme.css"; .a { background: url(../img/a.png?v=2#x) } .b { background: url(/root.png) } .c { src: url(https://cdn.example.com/f.woff2) } .d { background: url(data:image/png;base64,AA==) } .e { mask: url('#m') } .f { background: url(chrome://x/y) }`;
+  const out = layoutSheet(css, 'https://cdn.example.com/moved/css/site.css', '/view/T/w/');
+  assert.equal(
+    out,
+    `@import "/view/T/w/https/cdn.example.com/moved/css/theme.css"; .a { background: url("/view/T/w/https/cdn.example.com/moved/img/a.png%3Fv=2#x") } .b { background: url("/view/T/w/https/cdn.example.com/root.png") } .c { src: url("/view/T/w/https/cdn.example.com/f.woff2") } .d { background: url(data:image/png;base64,AA==) } .e { mask: url('#m') } .f { background: url(chrome://x/y) }`,
+  );
+});
+check('a document the viewer serves has no <meta http-equiv>, in any case, and no live link: <a> and <area> keep their href as data-nc-live-href', () => {
+  const html = `<!DOCTYPE html><meta charset="utf-8"><META HTTP-EQUIV=refresh content="0;url=https://evil.example.com/"><meta http-equiv="Content-Security-Policy" content="default-src *"><a data-nc-href="https://blog.example.com/a">kept</a><A HREF="https://evil.example.com/x">live</A><a\nhref='/y' title="t">y</a><area shape=rect href=https://evil.example.com/z><svg><a xlink:href="https://evil.example.com/s"><text>s</text></a></svg><abbr href="x">not a link</abbr><!-- <a title=" --><a href="https://evil.example.com/after-comment">c</a><link rel=stylesheet href="../b/x.css">`;
+  const out = inertDocument(html);
+  assert.ok(!/http-equiv/i.test(out), out);
+  assert.ok(!/<(?:a|area)\b[^>]*\s(?:xlink:)?href=/i.test(out), out);
+  assert.equal((out.match(/data-nc-live-href/g) ?? []).length, 5, out);
+  for (const kept of ['data-nc-href="https://blog.example.com/a"', '<abbr href="x">', '<link rel=stylesheet href="../b/x.css">', '<meta charset="utf-8">', 'data-nc-live-href="https://evil.example.com/x"']) assert.ok(out.includes(kept), kept);
+  // A document page/snapshot.js wrote comes out as it went in.
+  const clean = '<!DOCTYPE html><meta charset="utf-8"><a data-nc-href="https://blog.example.com/">a</a><form data-nc-action="https://blog.example.com/x"></form>';
+  assert.equal(inertDocument(clean), clean);
+});
+check('nor an animation that would give a link an href, however it is spelled; any other animation is left alone', () => {
+  const html = `<svg><a><animate attributeName="href" to="https://evil.example.com/a"/><text>a</text></a><a><set attributename=xlink:href to=https://evil.example.com/b /><text>b</text></a><a><ANIMATE AttributeName='hr&#101;f' to="https://evil.example.com/c"/><text>c</text></a><rect><animate attributeName="opacity" values="0;1" dur="1s"/></rect></svg>`;
+  const out = inertDocument(html);
+  assert.ok(!/attributename=["']?(?:xlink:)?hr/i.test(out), out);
+  assert.equal((out.match(/data-nc-live-animated/g) ?? []).length, 3, out);
+  assert.ok(out.includes('<animate attributeName="opacity" values="0;1" dur="1s"/>'), out);
+});
+
+// What only the tree a parser builds could tell: whether a browser reads a
+// tag at all depends on what comes before it, a comment, raw text or a quote,
+// and each of these is one a scan that follows the tags would pass over.
+{
+  const url = 'https://evil.example.com/x';
+  const link = `<a href=${url}>x</a>`;
+  const hidden = {
+    'an abrupt comment': `<!-->${link}`,
+    'an abrupt comment with a dash': `<!--->${link}`,
+    'a comment that ends --!>': `<!-- a --!>${link}`,
+    'a comment opening in a title': `<title><!--</title>${link}`,
+    'a comment opening in a style': `<style>/*<!--*/</style>${link}`,
+    'a comment opening in an attribute': `<img alt="<!--">${link}`,
+    'a tag opening in an attribute': `<img alt="<a x='">${link}<img alt="'>">`,
+    'a tag opening in a single-quoted attribute': `<p title='<a x="'>${link}`,
+    'a tag opening in a textarea': `<textarea><a x='</textarea>${link}'`,
+    'a tag opening in a script': `<script>'<a x="'</script>${link}<p title='"'>`,
+    'a style of SVG, which is no raw text there': `<svg><style></svg>${link}`,
+    'a style of SVG, then a comment opening in a style': `<svg><style></svg><style><!--</style>${link}`,
+    'a CDATA section of SVG holding a comment': `<svg><![CDATA[ > <!-- ]]>${link}</svg>`,
+    'a bogus comment': `<!a x='>${link}'`,
+    'an attribute with no space before it': `<a id="a"href=${url}>x</a>`,
+    'a slash before it': `<a/href=${url}>x</a>`,
+  };
+  for (const [name, html] of Object.entries(hidden)) {
+    check(`a live link after ${name} is renamed`, () => {
+      const out = inertDocument(html);
+      assert.ok(out.includes(`data-nc-live-href=${url}`), out);
+      assert.ok(!/[\s/"']href=/i.test(out.replaceAll('data-nc-live-href=', '')), out);
+    });
+  }
+  check('and a refresh or a policy behind a quote, a comment or a title loses its http-equiv, in the folder too', () => {
+    for (const html of [`<p title='<meta x="'><meta http-equiv=refresh content="0;url=${url}">`, `<!--><meta http-equiv=refresh content="0;url=${url}">`, `<title><!--</title><META HTTP-EQUIV=refresh content="0;url=${url}">`]) {
+      assert.ok(!/http-equiv/i.test(inertDocument(html)), html);
+    }
+  });
+  check('and one that would only appear once another was taken out of the middle of it is no tag either', () => {
+    const out = inertDocument(`<me<meta http-equiv=x>ta http-equiv=refresh content="0;url=${url}"><a hr<meta http-equiv=x>ef=${url}>`);
+    assert.ok(!/<meta[\s/][^>]*http-equiv/i.test(out) && !/<a\s[^>]*\shref=/i.test(out), out);
+  });
+  const animated = inertDocument(`<svg><!--><a><set attributeName=href to=${url} /></a></svg>`);
+  check('and an animation of an href behind any of them', () => assert.ok(animated.includes('data-nc-live-animated=href'), animated));
+  check('what a document holds as text is not read for what is not a tag', () => {
+    const clean = '<p title="href=x">a href=b</p><abbr href="x">c</abbr><image href="d"></image><link href="e">';
+    assert.equal(inertDocument(clean), clean);
+  });
+  // Written to cost as much as a scan can be made to: it holds all of it in one pass, or takes hours.
+  const module = new URL('../lib/snapshot-folder.mjs', import.meta.url).href;
+  const hostile = [`'<a '.repeat(350000)`, `'<a/a='.repeat(170000)`, `'<a x="'.repeat(170000)`, `'<a/x=\\''.repeat(150000)`, `'<meta '.repeat(170000)`, `'<set/attributeName='.repeat(50000)`, `'<a x=\\'"'.repeat(120000)`];
+  check('and a document of a million characters written against it is read in time linear in its length', () => {
+    execFileSync(process.execPath, ['--input-type=module', '-e', `import { inertDocument } from ${JSON.stringify(module)}; for (const text of [${hostile.join(',')}]) inertDocument(text);`], { timeout: 60_000, stdio: 'pipe' });
+  });
+}
 
 // --- a folder ---------------------------------------------------------------------
 const B = 'https://blog.example.com';
@@ -218,7 +359,7 @@ check('every document carries the CSP of the folder, before any of its own marku
     // The CSP's own, and the word in the page's text.
     assert.equal(httpEquivs(movedOut), 2, movedOut);
     assert.ok(movedOut.includes('<p>http-equiv in text stays</p>') && movedOut.includes('<meta charset="utf-8"><meta name="nc-snapshot"'), movedOut);
-    assert.ok(!/refresh|Set-Cookie/i.test(movedOut), movedOut);
+    assert.ok(!/http-equiv=["']?(?:refresh|Set-Cookie)/i.test(movedOut), movedOut);
     assert.equal(httpEquivs(quirksOut), 1, quirksOut);
   });
 }

@@ -20,6 +20,8 @@ services:
       # Optional. The protocol features to offer, comma separated, or "none".
       # Empty means every feature the server implements.
       NETCAPTURE_FEATURES: ${NETCAPTURE_FEATURES:-}
+      # Optional. A second hostname of this server to serve the snapshot viewer from.
+      NETCAPTURE_VIEW_ORIGIN: ${NETCAPTURE_VIEW_ORIGIN:-}
     volumes:
       - netcapture-data:/data
     restart: unless-stopped

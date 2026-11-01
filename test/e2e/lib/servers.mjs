@@ -69,8 +69,9 @@ export async function startReferenceServer({ dataDir, env = {}, script = REFEREN
  * Start the application (`next start`) on a free port of 127.0.0.1 with
  * filesystem storage in `dataDir`. It must have been built (`npm run
  * build`). NETCAPTURE_DIR and NETCAPTURE_SECRET are set here, and override
- * any value Next.js would load from an .env file in the checkout. Resolves to
- * { url, port, dataDir, pid, logFile, stop }.
+ * any value Next.js would load from an .env file in the checkout; `env` adds
+ * variables, and may be a function of the port, for one that names the
+ * server's address. Resolves to { url, port, dataDir, pid, logFile, stop }.
  */
 export async function startApp({ dataDir, env = {} } = {}) {
   if (!dataDir) throw new Error('startApp: dataDir is required');
@@ -92,7 +93,7 @@ export async function startApp({ dataDir, env = {} } = {}) {
       NEXT_TELEMETRY_DISABLED: '1',
       NETCAPTURE_SECRET: SECRET,
       NETCAPTURE_DIR: dataDir,
-      ...env,
+      ...(typeof env === 'function' ? env(port) : env),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

@@ -24,10 +24,10 @@
 // its redirects (`final` in the map), as a browser resolves them, and
 // rewritten the same way (css-urls.mjs). Every document gets a
 // Content-Security-Policy of its own (SNAPSHOT_CSP), first, where the
-// parser puts it in the head whatever the page did with its own, and loses
-// any <meta http-equiv> it holds, as a refresh, which no CSP governs:
-// nothing in the folder loads from the network or runs, even if the
-// serializer missed something.
+// parser puts it in the head whatever the page did with its own, and any
+// <meta http-equiv> it holds has that attribute renamed, as a refresh, which
+// no CSP governs: nothing in the folder loads from the network or runs, even
+// if the serializer missed something.
 //
 // With `urls: 'original'` the folder is a reading copy for an agent
 // instead: the links, actions and srcsets the extension moved to data-nc-*
@@ -104,6 +104,52 @@ export function resourcePath(url) {
   return `../w/${parsed.protocol.slice(0, -1)}/${parsed.host}${parsed.pathname || '/'}${query}`;
 }
 
+/**
+ * A path of the resource layout after its `w/` (`https/blog.example.com/a.css%3Fv=1`)
+ * as a browser asks for it: its segments resolved and its characters
+ * percent-encoded as a URL's path is, so that the path page/snapshot.js
+ * wrote and the one a browser requests from it are the same string. The
+ * snapshot viewer finds a resource of a snapshot's map by it (lib/view.ts):
+ * from resourcePath() of each URL the map names, and from what a request
+ * asks for, its query, should it have a real one, after %3F as the layout
+ * writes one. Null for a path that leads out of `w/`.
+ *
+ * Repeated slashes are one and a last one is none, in both: Next.js
+ * redirects a request for such a path before the route sees it, so that a
+ * query holding a URL, as an image proxy's does, is found where a browser is
+ * sent. Two URLs that differ only in that are one key, the first one's.
+ */
+export function layoutKey(path, query = '') {
+  const tail = query ? `%3F${String(query).replace(/^\?/, '').replace(/\?/g, '%3F')}` : '';
+  let pathname;
+  try {
+    pathname = new URL(`${path}${tail}`, 'http://layout.invalid/w/').pathname;
+  } catch {
+    return null;
+  }
+  if (!pathname.startsWith('/w/') || pathname.length <= 3) return null;
+  return pathname.slice(3).replace(/\/{2,}/g, '/').replace(/\/$/, '') || null;
+}
+
+/**
+ * The text of a stylesheet of a snapshot's resource map as the snapshot
+ * viewer serves it (lib/view.ts): served from `base`, the URL its body came
+ * from, past its redirects, with every url() and @import it names made
+ * absolute against it, as a browser resolves them, and written as `prefix`
+ * and the path of the resource layout they stand for, their fragment kept,
+ * so that the viewer resolves each through the snapshot's map as it does
+ * what the snapshot's documents name. A URL that is not http(s) is left as
+ * written, as are a data: URL and a fragment alone (css-urls.mjs).
+ */
+export function layoutSheet(text, base, prefix) {
+  return rewriteCssUrls(text, base, (abs) => {
+    const path = resourcePath(abs);
+    if (!path) return null;
+    const hash = abs.indexOf('#');
+    return `${prefix}${path.slice('../w/'.length)}${hash === -1 ? '' : abs.slice(hash)}`;
+  });
+}
+
 /** The URL a path of the resource layout stands for, its fragment apart: [url, fragment], or null for one that is not of the layout. */
 export function originalUrl(path) {
   const m = /^\.\.\/w\/(https?)\/([^/]+)(\/[^#]*)?(#.*)?$/.exec(path);
@@ -118,60 +164,128 @@ export function originalUrl(path) {
   }
 }
 
+/** What attributesFrom() has read at a position of the text, for one kind of tag: an attribute there, a value there, an unquoted value through it. */
+const READ_ATTRIBUTE = 1;
+const READ_VALUE = 2;
+const READ_BARE = 4;
+
+/** Whether `c` ends a tag's name, an attribute's name or an unquoted value in the HTML tokenizer: white space. */
+const isHtmlSpace = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r';
+
 /**
- * Where the tag whose name ends at `from` (just after `<meta`) ends, and
- * the names of its attributes, read as the HTML tokenizer reads them: a
- * quote opens a value only after `=`, an unquoted value ends at white
- * space or `>`. The end is the text's length for a tag the text does not
- * close, which a parser drops.
+ * Each attribute of the tag whose name ends at `from`, read as the HTML
+ * tokenizer reads them, given to `visit(name, start, value)`, `name` in lower
+ * case, `start` where it begins and `value` as written, '' for none, and null
+ * for one another reading has read: a quote opens a value only after `=`, an
+ * unquoted value ends at white space or `>`. `seen` is shared by the readings of a
+ * text: a reading stops where an earlier one has been, in the same state,
+ * as all that follows is what that one found. That is what keeps reading
+ * from every tag linear, as a tag can hold the rest of the document in a
+ * value, and the next tag start in it be read as well.
  */
-function tagAt(text, from) {
-  const names = [];
-  const space = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r';
+function attributesFrom(text, from, seen, visit) {
   let i = from;
   for (;;) {
-    while (i < text.length && (space(text[i]) || text[i] === '/')) i += 1;
-    if (i >= text.length) return { end: text.length, names };
-    if (text[i] === '>') return { end: i + 1, names };
+    while (i < text.length && (isHtmlSpace(text[i]) || text[i] === '/')) i += 1;
+    if (i >= text.length || text[i] === '>' || seen[i] & READ_ATTRIBUTE) return;
+    seen[i] |= READ_ATTRIBUTE;
     // A name: up to white space, `/`, `>` or `=`, a leading `=` its own.
     const start = i;
     i += 1;
-    while (i < text.length && !space(text[i]) && text[i] !== '/' && text[i] !== '>' && text[i] !== '=') i += 1;
-    names.push(text.slice(start, i).toLowerCase());
-    while (i < text.length && space(text[i])) i += 1;
-    if (text[i] !== '=') continue;
+    while (i < text.length && !isHtmlSpace(text[i]) && text[i] !== '/' && text[i] !== '>' && text[i] !== '=') i += 1;
+    const name = text.slice(start, i).toLowerCase();
+    while (i < text.length && isHtmlSpace(text[i])) i += 1;
+    if (text[i] !== '=') {
+      visit(name, start, '');
+      continue;
+    }
     i += 1;
-    while (i < text.length && space(text[i])) i += 1;
+    while (i < text.length && isHtmlSpace(text[i])) i += 1;
+    if (seen[i] & READ_VALUE) return visit(name, start, null);
+    seen[i] |= READ_VALUE;
     const quote = text[i];
     if (quote === '"' || quote === "'") {
       const close = text.indexOf(quote, i + 1);
-      if (close === -1) return { end: text.length, names };
+      visit(name, start, close === -1 ? text.slice(i + 1) : text.slice(i + 1, close));
+      if (close === -1) return;
       i = close + 1;
     } else {
-      while (i < text.length && !space(text[i]) && text[i] !== '>') i += 1;
+      const begin = i;
+      while (i < text.length && !isHtmlSpace(text[i]) && text[i] !== '>') {
+        if (seen[i] & READ_BARE) return visit(name, start, null);
+        seen[i] |= READ_BARE;
+        i += 1;
+      }
+      visit(name, start, text.slice(begin, i));
     }
   }
 }
 
 /**
- * `text` with every <meta http-equiv> taken out, in any letter case: a
+ * `text` with each attribute `live(name, value)` picks, of every tag `tags`
+ * finds, renamed `to`, in place, so that taking something out never joins what
+ * was around it into a new tag.
+ *
+ * Every place a tag could start is read as one, whatever comes before it,
+ * as there is no knowing from the text whether a browser reads it as a tag:
+ * that depends on the comments, raw text, CDATA and quotes before it, and what
+ * some of those are on the tree a parser builds, as a <style> of SVG is no raw
+ * text. What a tag holds, once it is one, depends on nothing before it. So what
+ * only looks like a tag, in a script's text or an attribute's value, can
+ * change too, which changes nothing a browser loads.
+ */
+function renamedAttributes(text, tags, live, to) {
+  const seen = new Uint8Array(text.length + 1);
+  const found = new Map();
+  for (const m of text.matchAll(tags)) {
+    attributesFrom(text, m.index + m[0].length, seen, (name, start, value) => {
+      if (live(name, value)) found.set(start, name.length);
+    });
+  }
+  let out = '';
+  let from = 0;
+  for (const [start, length] of [...found].sort((a, b) => a[0] - b[0])) {
+    out += text.slice(from, start) + to;
+    from = start + length;
+  }
+  return out + text.slice(from);
+}
+
+/** The attribute a live link's href becomes in a document the snapshot viewer serves (inertDocument()). */
+const LIVE_HREF = 'data-nc-live-href';
+/** And an animation's attributeName, for an animation that would give a link an href. */
+const LIVE_ANIMATED = 'data-nc-live-animated';
+/** And a <meta>'s http-equiv. */
+const LIVE_EQUIV = 'data-nc-live-equiv';
+
+/**
+ * `text` with the http-equiv of every <meta> renamed, in any letter case: a
  * snapshot has none (the extension removes them), and one that is there
  * anyway, as a refresh, which no Content-Security-Policy governs, must
  * neither navigate the folder nor set what it allows.
  */
 function withoutHttpEquiv(text) {
-  const open = /<meta(?=[\s/>])/gi;
-  let out = '';
-  let from = 0;
-  for (let m = open.exec(text); m; m = open.exec(text)) {
-    const tag = tagAt(text, m.index + m[0].length);
-    if (tag.names.includes('http-equiv')) {
-      out += text.slice(from, m.index);
-      from = tag.end;
-    }
-    open.lastIndex = Math.max(open.lastIndex, tag.end);
-  }
-  return from ? out + text.slice(from) : text;
+  return renamedAttributes(text, /<meta(?=[\s/>])/gi, (name) => name === 'http-equiv', LIVE_EQUIV);
+}
+
+/**
+ * A snapshot's document as the snapshot viewer serves it (lib/view.ts):
+ * every <meta http-equiv> made inert, as withoutHttpEquiv() does in a
+ * folder's, the `href` and `xlink:href` of every <a> and <area>, in any
+ * letter case, renamed data-nc-live-href, and the attributeName of a <set>
+ * or <animate> that animates an href renamed, which could otherwise give a
+ * link one. page/snapshot.js moves a link's href to data-nc-href, and
+ * removes every <meta http-equiv> and such animation, so that a snapshot it
+ * wrote holds none and comes out as it went in; this is for one that holds
+ * them all the same, from a serializer's bug or a client that wrote its own.
+ * A Content-Security-Policy stops no navigation: a live link, clicked, would
+ * take the viewer's frame to its site, and a refresh would without a click.
+ * Read as renamedAttributes() reads, with no parsing.
+ */
+export function inertDocument(text) {
+  const links = renamedAttributes(withoutHttpEquiv(String(text)), /<(?:a|area)(?=[\s/>])/gi, (name) => name === 'href' || name === 'xlink:href', LIVE_HREF);
+  // An entity could spell `href` in the value, so one is taken for it, and a value not read for it too.
+  return renamedAttributes(links, /<(?:set|animate)(?=[\s/>])/gi, (name, value) => name === 'attributename' && (value === null || /href|&/i.test(value)), LIVE_ANIMATED);
 }
 
 /**

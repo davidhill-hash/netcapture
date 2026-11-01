@@ -83,4 +83,11 @@ export interface Capabilities {
    * a server without one leaves it out.
    */
   ui?: string;
+  /**
+   * The origin of a second hostname this server shows recorded content from,
+   * the application's snapshot viewer when NETCAPTURE_VIEW_ORIGIN sets one.
+   * Optional. A client records nothing there, as it records nothing on the
+   * server's own origin.
+   */
+  viewOrigin?: string;
 }

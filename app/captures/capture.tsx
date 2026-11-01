@@ -3,8 +3,9 @@
 // One capture: a header card with what it was recorded with (the policy
 // line, as `netcapture index` prints it), then its Timeline and its
 // Requests, and for a capture that recorded snapshots its Snapshots, each
-// to download as a folder, never shown (snapshots.tsx). The Timeline is the CLI's (cli/timeline.mjs), and needs a
-// server with the events views; without them, the Requests are all there
+// to view in a sandbox or download as a folder (snapshots.tsx). The Timeline
+// is the CLI's (cli/timeline.mjs), and needs a server with the events views;
+// without them, the Requests are all there
 // is, as before. A capture opens on its Timeline when it recorded page
 // activity, on its Requests otherwise (timeline-view.ts, openingTab()).
 //
@@ -255,7 +256,7 @@ export function Capture({
           </button>
         </div>
       ) : shown === 'snapshots' ? (
-        <SnapshotsTab secret={secret} base={base} id={id} rows={read.events ?? []} blobs={blobs} onRefused={onRefused} />
+        <SnapshotsTab secret={secret} base={base} project={project} id={id} rows={read.events ?? []} blobs={blobs} onRefused={onRefused} />
       ) : shown === 'timeline' ? (
         <TimelineTab
           secret={secret}
@@ -264,6 +265,7 @@ export function Capture({
           id={id}
           meta={meta}
           timeline={timeline}
+          blobs={blobs}
           eventCount={read.eventCount}
           requestCount={read.index.count}
           refreshing={refreshing}

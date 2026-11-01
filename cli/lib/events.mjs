@@ -104,6 +104,22 @@ export function clock(t) {
   return date.toISOString().slice(11, 23);
 }
 
+/**
+ * The nearest event of `kind` (snapshot or screenshot) taken at or after
+ * `moment`: of the tab `tab` unless it is null, of a top frame, and not one
+ * that was skipped. What `netcapture snapshot` and `screenshot` open for an
+ * event or a request, and the web UI's event panel shows. Null for none.
+ */
+export function nearestTaken(rows, kind, moment, tab = null) {
+  let best = null;
+  for (const row of rows) {
+    if (row?.kind !== kind || typeof row.skipped === 'string' || row.top === false || typeof row.t !== 'number' || !(row.t >= moment)) continue;
+    if (tab != null && row.tab !== tab) continue;
+    if (best === null || row.t < best.t || (row.t === best.t && row.n < best.n)) best = row;
+  }
+  return best;
+}
+
 /** A typed value as recorded: a string, or { masked: reason }, which is printed as such. */
 function value(v) {
   if (v && typeof v === 'object' && typeof v.masked === 'string') return `<masked ${token(v.masked)}>`;

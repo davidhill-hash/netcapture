@@ -367,6 +367,21 @@ try {
     }
   }
 
+  {
+    const named = await proxy(reference.base, { caps: (caps) => ({ ...caps, viewOrigin: 'https://view.example.test:8443' }) });
+    const bad = await proxy(reference.base, { caps: (caps) => ({ ...caps, viewOrigin: 'https://view.example.test/view' }) });
+    try {
+      const result = await run(named.base);
+      const refused = await run(bad.base);
+      check('a viewOrigin that is an origin passes, and the suite asks nothing of a viewer', () => assert.deepEqual(failing(result.lines), []));
+      check('one that is not fails the handshake, and nothing else', () =>
+        assert.deepEqual(failing(refused.lines).map((line) => line.replace(/:.*$/, '')), ['  FAIL viewOrigin, when present, is an http(s) origin']));
+    } finally {
+      await named.close();
+      await bad.close();
+    }
+  }
+
   // --- the events feature ------------------------------------------------------
   {
     const result = await run(reference.base);

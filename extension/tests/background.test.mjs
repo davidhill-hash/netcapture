@@ -339,6 +339,8 @@ const server = {
   handshakes: 0,
   /** A server that does not implement the handshake: GET /api/ingest is 404. */
   noHandshake: false,
+  /** The origin the handshake says the snapshot viewer is served from, or none. */
+  viewOrigin: null,
   /** The optional protocol features the handshake lists, or none for a server of 1.0. */
   features: null,
   /** 413s answered */
@@ -447,7 +449,7 @@ globalThis.fetch = async (_url, init = {}) => {
   if ((init.method || 'GET') === 'GET') {
     server.handshakes += 1;
     if (server.noHandshake) return new Response('Not Found', { status: 404 });
-    return Response.json({ protocol: 1, maxChunkBytes: server.maxChunkBytes, ...(server.features && { features: server.features }) });
+    return Response.json({ protocol: 1, maxChunkBytes: server.maxChunkBytes, ...(server.features && { features: server.features }), ...(server.viewOrigin && { viewOrigin: server.viewOrigin }) });
   }
   if (!server.up) return new Response('unavailable', { status: 503 });
   if (init.body.byteLength > server.proxyMaxBytes) {
@@ -582,6 +584,30 @@ const drained = async (captureId, ms = 10_000) => {
   }
 };
 /**
+ * Restart the worker into the capture it records, and resolve to the status
+ * once it has resumed, which a flush waits for (see serially()). It resumes
+ * from the state stored, and the workers earlier checks replaced still run
+ * here, as none would in Chrome, so that what they still write can lie over
+ * that state just then, at no moment a test could wait for: a restart that
+ * found another capture's is tried again, with this one's put back.
+ */
+const restartInto = async (captureId, tag) => {
+  const deadline = Date.now() + 30_000;
+  let state = await store.getMeta('state', {});
+  while (state.captureId !== captureId && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    state = await store.getMeta('state', {});
+  }
+  for (let tries = 1; tries <= 5; tries += 1) {
+    await import(`../background.js?${tag}-${tries}`);
+    await send({ type: 'flush' });
+    const status = await send({ type: 'status' });
+    if (status.recording && status.captureId === captureId) return status;
+    await store.setMeta('state', state);
+  }
+  throw new Error(`the worker did not resume ${captureId}`);
+};
+/**
  * Stop, and wait for the uploads it leaves to the drain. Resolves to the
  * status then, which is what Stop answered with before its upload moved out
  * of its message.
@@ -614,7 +640,9 @@ const check = (name, fn) => {
  * Bounded, so that a regression which means it never holds fails the run with
  * a message instead of leaving it spinning until CI's job timeout.
  */
-const until = async (cond, what, ms = 5_000) => {
+// The limit is long, as it is what a slow shared runner has to stay within, and
+// a wait that is answered does not come near it.
+const until = async (cond, what, ms = 30_000) => {
   const deadline = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > deadline) throw new Error(`${what} did not happen within ${ms / 1000} s`);
@@ -1055,8 +1083,12 @@ const entry = (path) => ({
   const before = server.posts.length;
   alarmFires();
   await until(() => server.posts.slice(before).some((p) => p.op === 'finish' && p.captureId === first.captureId), 'the finish');
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  const drained = await send({ type: 'status' });
+  let drained = await send({ type: 'status' });
+  const finishing = Date.now() + 30_000;
+  while ((drained.waiting.length || scheduled.has('har-flush')) && Date.now() < finishing) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    drained = await send({ type: 'status' });
+  }
 
   check('the alarm does not try a stopped capture again before it is due', () => assert.equal(madeEarly, 0));
   check('each failed try waits twice as long before the next', () => {
@@ -2528,6 +2560,262 @@ const entry = (path) => ({
   check('and is recorded once it goes elsewhere', () => assert.ok(later));
 }
 
+// The origin the server serves its snapshot viewer from, when its handshake
+// names one, is held to everything above: it shows what earlier captures
+// recorded, and a capture of it would be a copy of them (design 4.2).
+{
+  const VIEW = 'https://view.example.test';
+  const VIEW_PAGE = `${VIEW}/view/token/s/abc`;
+  const OTHER = structuredClone(tabs[1]);
+  server.viewOrigin = VIEW;
+  // Known from the handshake the popup asked for as it opened, once what
+  // the last one said has gone stale.
+  delete storage.serverFeatures;
+  await send({ type: 'projects' });
+  const remembered = structuredClone(storage.serverFeatures);
+  tabs.push({ id: 41, url: VIEW_PAGE });
+  const calls = attached.length;
+  const sentBefore = commands.length;
+  const capture = await send({ type: 'start', label: 'view-origin', project: 'acme-shop' });
+  const atStart = attached.slice(calls);
+  tabs.push({ id: 43, url: '', pendingUrl: VIEW_PAGE });
+  listeners.tabCreated({ id: 43, url: '', pendingUrl: VIEW_PAGE });
+  bodies.view1 = '<p>a snapshot</p>';
+  bodies.view2 = '{"ok":true}';
+  const request = (id, url) => {
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.requestWillBeSent', {
+      requestId: id,
+      wallTime: 1_756_000_000,
+      timestamp: 1000,
+      type: 'Fetch',
+      request: { url, method: 'GET', headers: {} },
+    });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+    listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1 });
+  };
+  request('view1', VIEW_PAGE);
+  request('view2', 'https://example.com/api/cart');
+  listeners.debuggerEvent({ tabId: 7 }, 'Target.attachedToTarget', { sessionId: 'S-view', targetInfo: { type: 'iframe', url: VIEW_PAGE } });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const childCommands = commands.slice(sentBefore).filter((c) => c.target.tabId === 7);
+
+  // A recorded tab goes there, and comes back.
+  Object.assign(tabs[1], { url: VIEW_PAGE });
+  listeners.tabUpdated(9, { status: 'loading', url: VIEW_PAGE }, structuredClone(tabs[1]));
+  const letGo = await until(() => !held.has(9), 'the tab at the view origin let go', 1_000).then(() => true, () => false);
+  Object.assign(tabs[1], OTHER);
+  listeners.tabUpdated(9, { status: 'loading', url: OTHER.url }, structuredClone(tabs[1]));
+  const back = await until(() => held.has(9), 'the tab attached again', 1_000).then(() => true, () => false);
+
+  listeners.debuggerEvent({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'F7', url: VIEW_PAGE } });
+  const letGoOnCommit = await until(() => !held.has(7), 'the tab let go on its commit', 1_000).then(() => true, () => false);
+  const stopped = await stopAndDrain();
+  tabs.splice(tabs.findIndex((t) => t.id === 41), 1);
+  tabs.splice(tabs.findIndex((t) => t.id === 43), 1);
+  const urls = chunks(capture.captureId).flatMap((c) => c.entries).map((e) => e.request.url);
+
+  check('a handshake that names a view origin is kept with what the server offers, for the next Start', () => assert.equal(remembered?.viewOrigin, VIEW));
+  check('a tab showing the view origin is not attached at Start, nor one opened there, and neither is reported as refused', () => {
+    assert.ok(!attached.slice(calls).includes(41) && !attached.slice(calls).includes(43), `attached ${attached.slice(calls)}`);
+    assert.ok(atStart.includes(7) && atStart.includes(9), `attached ${atStart}`);
+    assert.deepEqual(stopped.attachErrors, []);
+  });
+  check('a frame of the view origin is detached, and nothing is enabled on it', () => {
+    const own = childCommands.filter((c) => c.target.sessionId === 'S-view' || c.params?.sessionId === 'S-view');
+    assert.deepEqual(own.map((c) => [c.target.sessionId ?? null, c.method, c.params?.sessionId]), [[null, 'Target.detachFromTarget', 'S-view']]);
+  });
+  check('a recorded tab that goes there is let go, recorded again once it leaves, and one that commits a page there is let go before any tab event', () => assert.ok(letGo && back && letGoOnCommit));
+  check('a request to the view origin is not uploaded, one to another site is', () => assert.deepEqual(urls, ['https://example.com/api/cart']));
+
+  // Named by the handshake a capture's Start makes, for the first time: a tab
+  // that shows it, attached before the answer came, is let go when it comes.
+  const VIEW2 = 'https://view2.example.test';
+  server.viewOrigin = VIEW2;
+  Object.assign(tabs[1], { url: `${VIEW2}/view/token/s/abc` });
+  const held2 = server.delay;
+  server.delay = 40;
+  const late = await send({ type: 'start', label: 'view-origin-late', project: 'acme-shop' });
+  const lateHeld = held.has(9);
+  const lateGone = await until(() => !held.has(9), 'the tab at the new view origin let go', 1_000).then(() => true, () => false);
+  server.delay = held2;
+  await stopAndDrain();
+  Object.assign(tabs[1], OTHER);
+  check('a view origin the Start did not know is held to the same once a handshake names it, and what shows it let go', () => {
+    assert.ok(late.captureId);
+    assert.ok(lateGone, `attached at once: ${lateHeld}`);
+    assert.equal(storage.serverFeatures.viewOrigin, VIEW2);
+  });
+
+  // A server that names none any more is forgotten by the next handshake's record.
+  server.viewOrigin = null;
+  await send({ type: 'start', label: 'view-origin-gone', project: 'acme-shop' });
+  await stopAndDrain();
+  check('and a handshake that names none clears what was kept', () => assert.equal(storage.serverFeatures.viewOrigin, null));
+}
+
+// A Start the server has not said where it shows snapshots to, by a message,
+// with no popup that asked: a tab showing the view origin, with a token in
+// its URL, is not attached, as the answer is waited for.
+{
+  const VIEW = 'https://view.example.test';
+  const VIEW_PAGE = `${VIEW}/view/live-token/s/abc`;
+  server.viewOrigin = VIEW;
+  server.delay = 150;
+  for (const [name, features] of [
+    ['no word from this server', null],
+    ['an old word from it', { serverBase: storage.serverBase, features: [], maxChunkBytes: null, viewOrigin: null, at: Date.now() - 11 * 60_000 }],
+    ["only another server's word", { serverBase: 'https://other.example.test', features: [], maxChunkBytes: null, viewOrigin: null, at: Date.now() }],
+  ]) {
+    if (features) storage.serverFeatures = features;
+    else delete storage.serverFeatures;
+    tabs.push({ id: 41, url: VIEW_PAGE });
+    const calls = attached.length;
+    const capture = await send({ type: 'start', label: 'held', project: 'acme-shop' });
+    const atStart = attached.slice(calls);
+    await stopAndDrain();
+    tabs.splice(tabs.findIndex((t) => t.id === 41), 1);
+    const sent = JSON.stringify(chunks(capture.captureId));
+    check(`with ${name}, a new capture waits for the server's answer, and a tab on the view origin is never attached`, () => {
+      assert.ok(!atStart.includes(41), JSON.stringify(atStart));
+      assert.ok(atStart.includes(7), JSON.stringify(atStart));
+      assert.ok(!sent.includes('live-token'));
+    });
+  }
+  server.delay = 0;
+  // Bounded: a server that does not answer holds nothing up for long.
+  delete storage.serverFeatures;
+  const calls = attached.length;
+  server.stalls = (init) => (init.method || 'GET') === 'GET';
+  const askedAt = Date.now();
+  const silent = send({ type: 'start', label: 'silent', project: 'acme-shop' });
+  await until(() => attached.slice(calls).includes(7), 'the tab attached in spite of the silence', 15_000);
+  const waited = Date.now() - askedAt;
+  server.stalls = false;
+  answer();
+  await silent;
+  await stopAndDrain();
+  check('a server that does not answer holds a Start for seconds, not for as long as it stays silent', () => assert.ok(waited >= 2_500, `${waited} ms`));
+  // With a word from it that is current, nothing waits.
+  storage.serverFeatures = { serverBase: storage.serverBase, features: [], maxChunkBytes: null, viewOrigin: null, at: Date.now() };
+  const callsCurrent = attached.length;
+  server.viewOrigin = null;
+  server.stalls = (init) => (init.method || 'GET') === 'GET';
+  const current = send({ type: 'start', label: 'current', project: 'acme-shop' });
+  await until(() => attached.slice(callsCurrent).includes(7), 'the tab attached without waiting', 1_500);
+  server.stalls = false;
+  answer();
+  await current;
+  await stopAndDrain();
+  check('and with a current word from it, Start attaches as it always did, without waiting', () => assert.ok(attached.slice(callsCurrent).includes(7)));
+}
+
+// A view origin that only comes with a handshake after the tab was attached,
+// as when an operator added it within the minutes a word from the server
+// holds: what was recorded there goes, a request under way among it, and with
+// it the token its URL holds.
+{
+  const VIEW = 'https://view.example.test';
+  const VIEW_PAGE = `${VIEW}/view/live-token/s/abc`;
+  storage.serverFeatures = { serverBase: storage.serverBase, features: ['policy', 'events'], maxChunkBytes: null, viewOrigin: null, at: Date.now() };
+  server.features = ['policy', 'events'];
+  server.viewOrigin = VIEW;
+  server.delay = 0;
+  server.stalls = (init) => (init.method || 'GET') === 'GET';
+  tabs.push({ id: 41, url: VIEW_PAGE, title: 'A snapshot' });
+  const started = send({ type: 'start', label: 'late-origin', project: 'acme-shop' });
+  await until(() => held.has(41), 'the tab attached before the answer');
+  bodies.lateDone = '{"view":1}';
+  bodies.lateKept = '{"ok":true}';
+  const request = (id, tabId, url) => {
+    listeners.debuggerEvent({ tabId }, 'Network.requestWillBeSent', { requestId: id, loaderId: 'L1', wallTime: 1_756_000_000, timestamp: 1000, type: 'Fetch', request: { url, method: 'GET', headers: {} } });
+    listeners.debuggerEvent({ tabId }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+  };
+  request('lateDone', 41, `${VIEW}/view/live-token/b/done`);
+  listeners.debuggerEvent({ tabId: 41 }, 'Network.loadingFinished', { requestId: 'lateDone', timestamp: 1000.1 });
+  const lateCapture = (await send({ type: 'status' })).captureId;
+  const queuedBefore = Date.now() + 5_000;
+  while (!(await store.counts(lateCapture)).entries && Date.now() < queuedBefore) await new Promise((resolve) => setTimeout(resolve, 1));
+  const queuedThere = await store.counts(lateCapture);
+  // Under way as the answer comes, and let go with the tab, a frame of it in a recorded page.
+  request('lateFrame', 7, `${VIEW}/view/live-token/b/under-way`);
+  server.stalls = false;
+  answer();
+  const capture = await started;
+  await until(() => !held.has(41), 'the tab let go once the origin was learnt');
+  bodies.lateFrame = '{"view":2}';
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'lateFrame', timestamp: 1000.2 });
+  request('lateKept', 7, 'https://example.com/api/kept');
+  listeners.debuggerEvent({ tabId: 7 }, 'Network.loadingFinished', { requestId: 'lateKept', timestamp: 1000.3 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const stopped = await stopAndDrain();
+  tabs.splice(tabs.findIndex((t) => t.id === 41), 1);
+  server.viewOrigin = null;
+  server.features = null;
+  const sent = chunks(capture.captureId);
+  const urls = sent.flatMap((c) => c.entries).map((e) => e.request.url);
+  const finish = server.posts.find((p) => p.op === 'finish' && p.captureId === capture.captureId);
+  check('what was recorded on a view origin learnt late is taken back before anything is uploaded, entries, pages and all, its token with it', () => {
+    assert.ok(urls.includes('https://example.com/api/kept'), JSON.stringify(urls));
+    assert.ok(!urls.some((url) => url.startsWith(VIEW)), JSON.stringify(urls));
+    assert.ok(!JSON.stringify(sent).includes('live-token') && !JSON.stringify(sent).includes('A snapshot'), JSON.stringify(sent).slice(0, 400));
+    assert.equal(finish.entries, urls.length);
+  });
+  check('it had been queued, and the capture went on as it was, its tab let go', () => {
+    assert.ok(queuedThere.entries > 0 && queuedThere.pages > 0, JSON.stringify(queuedThere));
+    assert.deepEqual(stopped.attachErrors, []);
+  });
+}
+
+// The same when the first answer comes with an upload's handshake, after the
+// Start's found no server, and a write is under way, so that what is taken
+// back waits behind it: the upload goes after it.
+{
+  const VIEW = 'https://view.example.test';
+  storage.serverFeatures = { serverBase: storage.serverBase, features: ['policy', 'events'], maxChunkBytes: null, viewOrigin: null, at: Date.now() };
+  server.features = ['policy', 'events'];
+  server.viewOrigin = VIEW;
+  server.delay = 0;
+  server.stalls = false;
+  const answering = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    if ((init.method || 'GET') === 'GET') throw new TypeError('Failed to fetch');
+    return answering(url, init);
+  };
+  tabs.push({ id: 42, url: `${VIEW}/view/held-token/s/abc`, title: 'A held snapshot' });
+  const capture = await send({ type: 'start', label: 'late-origin-held', project: 'acme-shop' });
+  await until(() => held.has(42), 'the tab attached with no answer yet');
+  bodies.heldThere = '{"view":1}';
+  bodies.heldWrite = '{"ok":true}';
+  const finished = (id, tabId, url) => {
+    listeners.debuggerEvent({ tabId }, 'Network.requestWillBeSent', { requestId: id, loaderId: 'L1', wallTime: 1_756_000_000, timestamp: 1000, type: 'Fetch', request: { url, method: 'GET', headers: {} } });
+    listeners.debuggerEvent({ tabId }, 'Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, mimeType: 'application/json', headers: {} } });
+    listeners.debuggerEvent({ tabId }, 'Network.loadingFinished', { requestId: id, timestamp: 1000.1 });
+  };
+  finished('heldThere', 42, `${VIEW}/view/held-token/b/done`);
+  const queuedBefore = Date.now() + 5_000;
+  while (!(await store.counts(capture.captureId)).entries && Date.now() < queuedBefore) await new Promise((resolve) => setTimeout(resolve, 1));
+  const writing = idb.hold((name, method) => name === 'entries' && method === 'add');
+  finished('heldWrite', 7, 'https://example.com/api/held');
+  await writing.reached;
+  globalThis.fetch = answering;
+  const pushed = alarmFires();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  writing.release();
+  await pushed;
+  await until(() => !held.has(42), 'the tab let go once the origin was learnt');
+  await stopAndDrain();
+  tabs.splice(tabs.findIndex((t) => t.id === 42), 1);
+  server.viewOrigin = null;
+  server.features = null;
+  const sent = chunks(capture.captureId);
+  const urls = sent.flatMap((c) => c.entries).map((e) => e.request.url);
+  check('an upload whose handshake learns the view origin goes after what that takes back, and a write under way, its token not with it', () => {
+    assert.ok(urls.includes('https://example.com/api/held'), JSON.stringify(urls));
+    assert.ok(!urls.some((url) => url.startsWith(VIEW)), JSON.stringify(urls));
+    assert.ok(!JSON.stringify(sent).includes('held-token') && !JSON.stringify(sent).includes('A held snapshot'), JSON.stringify(sent).slice(0, 400));
+  });
+}
+
 // --- one tab attached by two tab events at once -----------------------------
 {
   // A tab opened from a link: Chrome reports it created, then loading, before
@@ -2642,6 +2930,8 @@ const entry = (path) => ({
   const sentBefore = commands.length;
   await import('../background.js?child-restart');
   await until(() => server.handshakes > handshakes, "the restarted worker's resume");
+  // A flush waits for the rest of it (see serially()).
+  await send({ type: 'flush' });
   const CARD = { tabId: 7, sessionId: 'S-card' };
   bodies.card1 = '{"token":1}';
   listeners.debuggerEvent(CARD, 'Network.requestWillBeSent', {
@@ -2685,11 +2975,7 @@ const entry = (path) => ({
   // The worker restarts, and the tab has lost what Chrome refused it for, so
   // the resumed capture records it.
   forbidden.delete(13);
-  await import('../background.js?refused-before-restart');
-  // A flush waits for the resume to finish (see serially()), its attaches
-  // included.
-  await send({ type: 'flush' });
-  const resumed = await send({ type: 'status' });
+  const resumed = await restartInto(before.captureId, 'refused-before-restart');
   // Another tab is refused after the restart.
   forbidden.add(15);
   tabs.push({ id: 15, url: 'https://example.com/framed' });
@@ -3820,6 +4106,33 @@ const SAVE_BUTTON = { role: 'button', name: 'Save', tag: 'button', rect: [10, 20
     assert.deepEqual(hello, { arm: false });
   });
   server.features = null;
+}
+
+{
+  // The view origin, known as Start comes or learnt as it waits, is left out
+  // of the agent's registration with the server's own origin.
+  const VIEW = 'https://view.example.test:8443';
+  server.features = ['policy', 'events'];
+  server.viewOrigin = VIEW;
+  storage.record = ACTIONS;
+  const excludedAfter = async (features) => {
+    if (features) storage.serverFeatures = features;
+    else delete storage.serverFeatures;
+    await send({ type: 'start', label: 'agent-view-origin', project: 'blog' });
+    const excluded = registered.get('netcapture-page')?.excludeMatches;
+    await stopAndDrain();
+    return excluded;
+  };
+  const known = await excludedAfter({ serverBase: storage.serverBase, features: server.features, maxChunkBytes: null, viewOrigin: VIEW, at: Date.now() });
+  const learnt = await excludedAfter(null);
+  server.viewOrigin = null;
+  delete storage.record;
+  delete storage.serverFeatures;
+  const both = ['https://netcapture.example.test/*', `${VIEW}/*`];
+  check("the agent is registered off the view origin as well as the server's, whether Start knew it or waited to learn it", () => {
+    assert.deepEqual(known, both);
+    assert.deepEqual(learnt, both);
+  });
 }
 
 {
@@ -5739,7 +6052,13 @@ const carries = (captureId, path) => chunks(captureId).find((c) => c.entries.som
     server.up = true;
     server.delay = 100;
     await send({ type: 'stop' });
-    await until(() => server.posts.some((p) => p.captureId === captureId && p.op === 'blob'), 'the first blob uploaded');
+    // A run this short can end before its first blob on a slow machine: the alarm starts another.
+    const uploading = () => server.posts.some((p) => p.captureId === captureId && p.op === 'blob');
+    const firstBlob = Date.now() + 30_000;
+    while (!uploading() && Date.now() < firstBlob) {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      if (!uploading()) alarmFires();
+    }
     await new Promise((resolve) => setTimeout(resolve, 700));
     const firstRun = server.posts.filter((p) => p.captureId === captureId && p.op === 'blob').length;
     const present = (await store.blobRows(captureId, DEADLINE.map((b) => sha256(Buffer.from(b))))).filter((r) => r?.state === 'present').length;

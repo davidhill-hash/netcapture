@@ -53,6 +53,20 @@ export const TIMEOUTS = {
 const slowLinks = new Map();
 
 /**
+ * `value` when it is an http(s) origin written as one, `scheme://host[:port]`
+ * with nothing after it, as a handshake's viewOrigin is; null otherwise.
+ */
+export function originOrNull(value) {
+  if (typeof value !== 'string' || value.length > 300 || !/^https?:\/\/[^/?#\s]+$/i.test(value)) return null;
+  try {
+    const url = new URL(value);
+    return url.origin === value && !url.username && !url.password ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * fetch(), given up after `ms`. The limit covers reading the response body
  * too, which rejects once it is up.
  */
@@ -87,6 +101,8 @@ export class Uploader {
     this.serverProtocol = null;
     /** Path of the server's web UI, when it advertises one. */
     this.ui = null;
+    /** The origin of the server's snapshot viewer, when its handshake names one other than its own. See handshake(). */
+    this.viewOrigin = null;
     /**
      * The optional protocol features the server lists (docs/protocol.md,
      * Features), from the last handshake that answered. None until then.
@@ -136,6 +152,7 @@ export class Uploader {
     if (caps === null || typeof caps !== 'object' || Array.isArray(caps)) {
       this.serverProtocol = null;
       this.ui = null;
+      this.viewOrigin = null;
       this.features = [];
       return {};
     }
@@ -144,6 +161,10 @@ export class Uploader {
     // Accept only a same-server path: the value ends up in a link the popup
     // opens.
     this.ui = typeof caps.ui === 'string' && /^\/[^/\\]/.test(caps.ui) ? caps.ui : null;
+    // The origin the server shows recorded snapshots from, when it is not the
+    // server's own, which a capture records nothing on either: an http(s)
+    // origin, written as one, or nothing.
+    this.viewOrigin = originOrNull(caps.viewOrigin);
     // Absent, as from a server of 1.0, means none; so does anything that is
     // not a list of names.
     this.features = Array.isArray(caps.features) ? caps.features.filter((f) => typeof f === 'string') : [];

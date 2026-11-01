@@ -2120,6 +2120,109 @@ async function exchange(capture, { id, url, method = 'GET', type = 'Fetch', head
 }
 
 {
+  // The origin the server shows its snapshot viewer from, when it names one
+  // (design 4.2): every check above that the server's origin passes holds
+  // for it too, once it is added to the capture's origins.
+  const SERVER = 'https://captures.example.test';
+  const VIEW = 'https://view.example.test:8443';
+  const { capture, entries, pages } = makeCapture({ serverBase: SERVER }, { V1: '<p>page</p>', V2: '<p>a snapshot</p>', V5: 'body{}', V6: '{"ok":true}' });
+  const before = capture.onServer(`${VIEW}/view/t/s/a`);
+  const added = capture.addServerOrigin(VIEW);
+  const again = capture.addServerOrigin(VIEW);
+  const refused = ['https://view.example.test:8443/', 'https://view.example.test:8443/view', 'https://u:p@other.example.test', 'ftp://other.example.test', 'other.example.test', '', null, undefined, 42, {}].filter((value) => capture.addServerOrigin(value));
+  const request = (id, url, { type = 'Fetch', documentURL = url, frameId = 'F1' } = {}) =>
+    capture.handleEvent(TAB, 'Network.requestWillBeSent', {
+      requestId: id,
+      loaderId: type === 'Document' ? id : undefined,
+      frameId,
+      documentURL,
+      wallTime: 1_756_000_900,
+      timestamp: 9100,
+      type,
+      request: { url, method: 'GET', headers: {} },
+    });
+  const finish = async (id, mimeType = 'application/json') => {
+    await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: id, response: { status: 200, mimeType, headers: {} } });
+    await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: id, timestamp: 9100.1 });
+  };
+  await request('V1', 'https://shop.example.test/', { type: 'Document' });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'V1', url: 'https://shop.example.test/' } });
+  await finish('V1', 'text/html');
+  // A frame of the viewer in a recorded page, what it loads, a request to it, and a WebSocket to it.
+  await request('V2', `${VIEW}/view/token/s/abc`, { type: 'Document', frameId: 'F2' });
+  await finish('V2', 'text/html');
+  await request('V3', `${VIEW}/view/token/w/https/shop.example.test/app.css`, { type: 'Stylesheet', documentURL: `${VIEW}/view/token/s/abc`, frameId: 'F2' });
+  await finish('V3', 'text/css');
+  await request('V4', 'https://cdn.example.test/loaded-by-the-frame.png', { type: 'Image', documentURL: `${VIEW}/view/token/s/abc`, frameId: 'F2' });
+  await finish('V4', 'image/png');
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'V7', url: 'wss://view.example.test:8443/socket' });
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'V7', timestamp: 9101 });
+  // The same host on another port is another origin, and recorded.
+  await request('V6', 'https://view.example.test/api/other');
+  await finish('V6');
+  await request('V5', 'https://shop.example.test/app.css', { type: 'Stylesheet' });
+  await finish('V5', 'text/css');
+  // Then the tab goes there.
+  await request('V8', `${VIEW}/view/token/s/abc`, { type: 'Document' });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'V8', url: `${VIEW}/view/token/s/abc` } });
+  await finish('V8', 'text/html');
+  await capture.drain();
+
+  check('a view origin is on the server once it is added, and not before', () => {
+    assert.equal(before, false);
+    assert.equal(added, true);
+    assert.equal(capture.onServer(`${VIEW}/view/t/s/a`), true);
+    assert.equal(capture.onServer(`${SERVER}/captures`), true);
+    assert.equal(capture.onServer('https://view.example.test/'), false);
+    assert.equal(capture.onServer('http://view.example.test:8443/'), false);
+    assert.deepEqual([...capture.serverOrigins], [SERVER, VIEW]);
+  });
+  check('adding one known says it is not new, and what is not an http(s) origin is not added', () => {
+    assert.equal(again, false);
+    assert.deepEqual(refused, []);
+  });
+  check("no request, frame, resource or WebSocket of the view origin is recorded, nor what its frame loads from elsewhere, and the page around them is", () =>
+    assert.deepEqual(entries.map((e) => e.request.url), ['https://shop.example.test/', 'https://view.example.test/api/other', 'https://shop.example.test/app.css']));
+  check('a navigation to the view origin opens no page', () => assert.deepEqual([...new Set(pages.map((p) => p.title))], ['https://shop.example.test/']));
+}
+
+{
+  // An origin learnt once the capture has been recording: a request under
+  // way there, a socket and a page's later timing are not handed on, and the
+  // caller can tell which pages it opened.
+  const VIEW = 'https://view.example.test';
+  const { capture, entries, pages } = makeCapture({ serverBase: 'https://captures.example.test' }, { L1: '<p>a snapshot</p>', L2: '{"a":1}', L3: '{"b":2}' });
+  const document = `${VIEW}/view/token/s/abc`;
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', { requestId: 'L1', loaderId: 'L1', frameId: 'F1', documentURL: document, wallTime: 1_756_000_900, timestamp: 9100, type: 'Document', request: { url: document, method: 'GET', headers: {} } });
+  await capture.handleEvent(TAB, 'Page.frameNavigated', { frame: { id: 'F1', loaderId: 'L1', url: document } });
+  const opened = pages.length;
+  await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: 'L1', response: { status: 200, mimeType: 'text/html', headers: {} } });
+  await capture.handleEvent(TAB, 'Network.requestWillBeSent', { requestId: 'L2', frameId: 'F1', documentURL: document, wallTime: 1_756_000_900, timestamp: 9100, type: 'Fetch', request: { url: `${VIEW}/view/token/b/x`, method: 'GET', headers: {} } });
+  await capture.handleEvent(TAB, 'Network.responseReceived', { requestId: 'L2', response: { status: 200, mimeType: 'application/json', headers: {} } });
+  await capture.handleEvent(TAB, 'Network.webSocketCreated', { requestId: 'L4', url: 'wss://view.example.test/socket' });
+  const statsBefore = { ...capture.stats };
+  const added = capture.addServerOrigin(VIEW);
+  const onServer = [...capture.pagesOnServer()];
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'L1', timestamp: 9100.1 });
+  await capture.handleEvent(TAB, 'Network.loadingFinished', { requestId: 'L2', timestamp: 9100.1 });
+  await capture.handleEvent(TAB, 'Network.webSocketClosed', { requestId: 'L4', timestamp: 9101 });
+  await capture.handleEvent(TAB, 'Page.domContentEventFired', { timestamp: 9102 });
+  const pagesAfter = pages.length;
+  await capture.drain();
+  check('a request or a socket under way on an origin added meanwhile is not kept, nor counted, and its body goes back to the budget', () => {
+    assert.equal(added, true);
+    assert.deepEqual(entries.map((e) => e.request.url), []);
+    assert.equal(capture.stats.entries, statsBefore.entries);
+    assert.equal(capture.filing.size, 0);
+  });
+  check('a page opened there says which it was, and files nothing more', () => {
+    assert.equal(onServer.length, 1);
+    assert.equal(pages.at(-1)?.id, onServer[0]);
+    assert.equal(pagesAfter, opened);
+  });
+}
+
+{
   // No server configured: nothing is taken for one.
   const { capture, entries } = makeCapture({ serverBase: '' });
   await xhr(capture, { id: '920.1', url: 'https://captures.example.test/api/captures' });

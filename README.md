@@ -59,7 +59,8 @@ It consists of three parts:
   stores about 50–150 MB an hour, needs a server whose operator enables
   its `blobs` feature for the snapshots and screenshots, and is never
   chosen but by a person.
-  `netcapture snapshot` writes a snapshot as a folder to open from disk.
+  `netcapture snapshot` writes a snapshot as a folder to open from disk, and
+  the application's web UI shows one in a sandbox where it runs nothing.
 - Captures upload in compressed chunks while recording. Entries are kept in the
   browser until the server acknowledges them, so a network failure does not
   lose data.

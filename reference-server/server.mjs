@@ -20,6 +20,12 @@
 // server keeps captures on the machine that recorded them. The implementation
 // is kept deliberately small (node:http, JSON files on disk, one shared secret)
 // so it can be read alongside docs/protocol.md.
+//
+// It stores snapshots and serves their blobs, with the blobs feature, and has
+// no snapshot viewer: GET /view-token and /view/<token>/... are the
+// application's (lib/view.ts), no part of the protocol, and 404 here, and
+// its handshake names no viewOrigin. `netcapture snapshot` reads a snapshot
+// from it all the same, as a folder.
 
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';

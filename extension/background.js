@@ -41,6 +41,12 @@ const REATTACH_DELAY_MS = 500;
 /** How long Start waits for the tabs to be attached before it goes on without the slow ones. See start(). */
 const ATTACH_WAIT_MS = 5_000;
 /**
+ * How long a Start with no current word from its server on where it shows
+ * snapshots waits for the server's answer before it attaches anything. See
+ * start().
+ */
+const VIEW_ORIGIN_WAIT_MS = 3_000;
+/**
  * How the drain is paced. `runMs` is how long one run goes on starting
  * uploads: each request keeps its own time limit (see upload.js), and the
  * next alarm goes on where it stopped. See drain(). Exported for the tests.
@@ -367,11 +373,12 @@ async function attachTab(tabId, url, { existing = false } = {}) {
   // Not while stopping: stop() has detached, or is about to, and nothing
   // detaches a tab attached after that, so it would stay under the debugger.
   if (!ctx || ctx.stopping) return;
-  // Nothing on the netcapture server's origin is recorded (see
-  // Capture.onServer): its web UI sends the secret with every request. A tab
-  // showing it is treated as one Chrome would not let the extension debug,
-  // and a recorded tab that goes there is let go. The tab events attach it
-  // again once it loads a page elsewhere.
+  // Nothing on the netcapture server's origins is recorded (see
+  // Capture.onServer): its web UI sends the secret with every request, and
+  // its snapshot viewer shows what earlier captures recorded. A tab showing
+  // either is treated as one Chrome would not let the extension debug, and a
+  // recorded tab that goes there is let go. The tab events attach it again
+  // once it loads a page elsewhere.
   if (url && ctx.capture.onServer(url)) return letGo(ctx, tabId);
   if (ctx.attached.has(tabId) || ctx.refused.has(tabId)) return;
   // Chrome detached it a moment ago, and it is attached again when the wait is over.
@@ -429,7 +436,7 @@ async function attachTab(tabId, url, { existing = false } = {}) {
     }
     // A tab can go to the server while it is being attached, and its tab
     // event then finds it not attached yet, with nothing to let go of.
-    if (ctx.capture.serverOrigin) {
+    if (ctx.capture.serverOrigins.size) {
       const tab = await chrome.tabs.get(tabId).catch(() => null);
       if (tab && ctx.capture.onServer(tab.pendingUrl || tab.url)) await letGo(ctx, tabId);
     }
@@ -668,14 +675,14 @@ function fromExtensionPage(sender) {
   return typeof sender?.url === 'string' && sender.url.startsWith(chrome.runtime.getURL(''));
 }
 
-/** The agent as a content script for every frame of every page, the netcapture server's excepted. */
+/** The agent as a content script for every frame of every page, the netcapture server's origins excepted. */
 function agentScript(run) {
-  const server = run.capture.serverOrigin;
+  const own = [...run.capture.serverOrigins];
   return {
     id: AGENT.id,
     js: [...AGENT.files],
     matches: ['<all_urls>'],
-    ...(server ? { excludeMatches: [`${server}/*`] } : {}),
+    ...(own.length ? { excludeMatches: own.map((origin) => `${origin}/*`) } : {}),
     allFrames: true,
     matchOriginAsFallback: true,
     runAt: 'document_start',
@@ -1341,6 +1348,16 @@ async function start({ label, project = null, windowId = null, resume = null, st
   // begun by release 1.0, is given none.
   const pinsPolicy = !resume || (!prior?.policy && Boolean(prior?.unsentStart));
   const uploader = new Uploader(config);
+  // Where this server shows snapshots from, by its last handshake that
+  // answered, which the popup asks for as it opens, and read before anything
+  // is attached: nothing is recorded there either (see Capture.onServer). A
+  // handshake that names a new one adds it (see viewOriginLearnt()). With no
+  // word from it, or an old one, a new capture attaches nothing until the
+  // server has answered, for VIEW_ORIGIN_WAIT_MS at most.
+  const { serverFeatures } = await chrome.storage.local.get({ serverFeatures: null });
+  const lastWord = serverFeatures?.serverBase === config.serverBase ? serverFeatures : null;
+  const knownViewOrigin = lastWord?.viewOrigin ?? null;
+  const askFirst = !resume && !(lastWord && Date.now() - lastWord.at < FEATURES_KEPT_MS);
   // Page activity, as the policy pins it, or will: a resumed capture records
   // what its policy says, and one given no policy records none. Until the
   // server answers, what it offers is unknown, which leaves snapshots and
@@ -1436,6 +1453,8 @@ async function start({ label, project = null, windowId = null, resume = null, st
     inflight: new Set(),
     /** Serialises IndexedDB writes, which must stay ordered. */
     writes: Promise.resolve(),
+    /** What a view origin learnt late is taking back, which an upload goes after (see viewOriginLearnt()). */
+    takingBack: null,
     /** What it could not keep, as the state counts it (see notKept()), from before a restart for a resume. */
     notKept: resume?.notKept ?? null,
     stopping: false,
@@ -1569,6 +1588,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
     cookies: storage,
   });
 
+  run.capture.addServerOrigin(knownViewOrigin);
   if (resume) {
     run.capture.stats.entries = resume.entries || 0;
     run.capture.stats.bytes = resume.bytes || 0;
@@ -1744,12 +1764,15 @@ async function start({ label, project = null, windowId = null, resume = null, st
   );
 
   // Ask what the server accepts and offers, and pin the policy once it has
-  // answered, or failed to. Asked now, while the tabs are attached, rather
-  // than before: nothing recorded yet depends on the answer, and a server
-  // slow to answer would hold up recording for as long. Uploads wait for it
-  // (see uploadQueued()), so the first chunk is not held to the conservative
-  // default limit, and the start carries the policy to a server that keeps
-  // it. A resumed capture keeps the policy it pinned, or has it pinned now
+  // answered, or failed to. Asked now, as the tabs are attached, rather than
+  // waited for: a server slow to answer would hold up recording for as long.
+  // What is recorded depends on the answer only for the origin it shows
+  // snapshots from, which is waited for a moment when it is not known (see
+  // askFirst above), and taken back when it is learnt later (see
+  // viewOriginLearnt()). Uploads wait for it (see uploadQueued()), so the
+  // first chunk is not held to the conservative default limit, and the start
+  // carries the policy to a server that keeps it, and goes after what is
+  // taken back. A resumed capture keeps the policy it pinned, or has it pinned now
   // when its start has not gone yet (see pinsPolicy above), and one whose
   // start went without one, begun by an earlier version, is given none: part
   // of it may have been recorded with settings that version did not keep.
@@ -1790,6 +1813,7 @@ async function start({ label, project = null, windowId = null, resume = null, st
   await syncKeepalive();
   // Registered before the tabs are attached, which then get it injected; a
   // resumed capture registers it again, as an extension reload drops it.
+  if (askFirst) await unlessStopped(stopSignal, () => waitAtMost(VIEW_ORIGIN_WAIT_MS, handshake(ctx)));
   if (run.agents) await registerAgent(run);
   // A tab whose page does not answer is attached when it does, and is not
   // waited for: Start, and the Stop or Push now queued behind it, would
@@ -2452,6 +2476,7 @@ async function contextFor(record) {
       maxChunkBytes: learnt.maxChunkBytes,
       serverProtocol: learnt.serverProtocol,
       ui: learnt.ui,
+      viewOrigin: learnt.viewOrigin,
       features: learnt.features,
     });
   }
@@ -2479,7 +2504,8 @@ function handshake(ctx) {
     .then(async (caps) => {
       ctx.handshaken = Boolean(caps);
       ctx.maxBatchBytes = Math.min(ctx.maxBatchBytes, ctx.uploader.maxChunkBytes);
-      if (caps) rememberFeatures(ctx.config.serverBase, ctx.uploader.features, ctx.uploader.maxChunkBytes);
+      if (caps) rememberFeatures(ctx.config.serverBase, ctx.uploader);
+      if (caps) viewOriginLearnt(ctx.config.serverBase, ctx.uploader.viewOrigin);
       if (caps && !ctx.uploader.features.includes('blobs')) await blobsWithdrawn(ctx);
     })
     .finally(() => {
@@ -2516,11 +2542,51 @@ const FEATURES_KEPT_MS = 10 * 60_000;
  * Keep what a server said it offers, for the popup, which says before Start
  * when page activity would stay in this browser, and when snapshots and
  * screenshots would not be kept and how large a body the server takes (see
- * paintPageNote() in popup.js): its features and its request limit.
+ * paintPageNote() in popup.js): its features and its request limit; and for
+ * the next Start, the origin of its snapshot viewer when it names one.
  * Best-effort.
  */
-function rememberFeatures(serverBase, features, maxChunkBytes = null) {
-  return chrome.storage.local.set({ serverFeatures: { serverBase, features, maxChunkBytes: Number.isSafeInteger(maxChunkBytes) ? maxChunkBytes : null, at: Date.now() } }).catch(() => {});
+function rememberFeatures(serverBase, { features, maxChunkBytes = null, viewOrigin = null }) {
+  return chrome.storage.local.set({ serverFeatures: { serverBase, features, maxChunkBytes: Number.isSafeInteger(maxChunkBytes) ? maxChunkBytes : null, viewOrigin, at: Date.now() } }).catch(() => {});
+}
+
+/**
+ * Record nothing on `origin` from now on, when a handshake of the live
+ * capture's server names it as where its snapshot viewer is served from and
+ * the capture did not know it: tabs showing it now are let go, as a tab that
+ * goes there is (see attachTab()), a frame of it in a recorded page has
+ * nothing kept (see Capture.onServer), and what was queued there meanwhile,
+ * a token in its URLs among it, goes (see takeBackServerPages()), before any
+ * upload (see uploadQueued()). The agent's registration stays as it is: no
+ * agent is armed there, and the next Start excludes it.
+ */
+function viewOriginLearnt(serverBase, origin) {
+  const run = live;
+  if (!origin || !run?.capture || run.config.serverBase !== serverBase || !run.capture.addServerOrigin(origin)) return;
+  run.takingBack = takeBackServerPages(run);
+  chrome.tabs
+    .query({})
+    .then((tabs) => Promise.all(tabs.filter((tab) => tab.id != null && run.capture.onServer(tab.pendingUrl || tab.url)).map((tab) => letGo(run, tab.id))))
+    .catch((err) => console.warn('[har] view origin', String(err)));
+}
+
+/**
+ * Take out of a capture's queue what was recorded on the origins it records
+ * nothing on, one of which it has just learnt: entries, pages and events, by
+ * their URLs and the pages they were filed under. After the writes under way.
+ * The first handshake comes before the first upload, so this is all there is.
+ */
+function takeBackServerPages(run) {
+  const pages = run.capture.pagesOnServer();
+  return queueWrite(run, async () => {
+    const entries = await store.dropQueued(run.captureId, {
+      entry: (entry) => pages.has(entry.pageref) || run.capture.onServer(entry.request?.url),
+      page: (page) => pages.has(page.id),
+      event: (event) => pages.has(event.page) || run.capture.onServer(event.url),
+    });
+    run.capture.stats.entries -= entries;
+    await writeState({ entries: run.capture.stats.entries }, { captureId: run.captureId });
+  });
 }
 
 /**
@@ -2531,7 +2597,10 @@ async function learnFeatures(config) {
   const { serverFeatures } = await chrome.storage.local.get({ serverFeatures: null });
   if (serverFeatures?.serverBase === config.serverBase && Date.now() - serverFeatures.at < FEATURES_KEPT_MS) return;
   const uploader = new Uploader(config);
-  if (await uploader.handshake()) await rememberFeatures(config.serverBase, uploader.features, uploader.maxChunkBytes);
+  if (await uploader.handshake()) {
+    await rememberFeatures(config.serverBase, uploader);
+    viewOriginLearnt(config.serverBase, uploader.viewOrigin);
+  }
 }
 
 /** Chrome's major version, for the policy. */
@@ -2679,6 +2748,8 @@ async function uploadQueued(captureId, { final = false, deadline = Infinity } = 
     await ctx.pinning;
     record = (await store.getCapture(captureId)) ?? record;
   }
+  // What the handshake took back waits behind the writes under way, and goes first.
+  if (live?.captureId === captureId) await live.takingBack;
   // Whether the events go, as this handshake says, kept for the popup.
   record = await noteServerEvents(record, ctx);
 

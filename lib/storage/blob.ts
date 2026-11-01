@@ -415,6 +415,14 @@ export const blobStore: CaptureStore = {
     return readText(key);
   },
 
+  async readSeqEvents(project, id, seq) {
+    // Routes refuse any other seq; no key is built from one.
+    if (!Number.isSafeInteger(seq) || seq < 1) return null;
+    const pathname = eventsPath(project, id, seq);
+    const text = await readText(pathname);
+    return text === null ? null : storedArray(text, pathname);
+  },
+
   async listChunks(project, id) {
     return chunkRows(await listUnder(`${dir(project, id)}/`));
   },
