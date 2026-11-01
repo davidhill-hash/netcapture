@@ -286,7 +286,7 @@ export function eventRows(objects: { pathname: string }[]): EventsKey[] {
 export function harHeader(meta: CaptureMeta | null, pages: unknown[]) {
   return {
     version: '1.2',
-    creator: { name: 'netcapture', version: '1.0.1', _protocol: PROTOCOL_VERSION },
+    creator: { name: 'netcapture', version: '1.3.0', _protocol: PROTOCOL_VERSION },
     browser: { name: 'Chrome', version: meta?.userAgent ?? '' },
     pages,
     _capture: meta ?? undefined,
